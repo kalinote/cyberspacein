@@ -194,6 +194,7 @@ const entityTypes = ref([])
 const sortBy = ref('time')
 const categoryOptions = [
   { value: 'forum', label: '论坛' },
+  { value: 'post', label: '贴文' },
   { value: 'article', label: '文章' }
 ]
 const mobileCategories = [{ value: '', label: '全部' }, ...categoryOptions]
@@ -333,7 +334,7 @@ async function loadData() {
  */
 async function cancelHighlight(result) {
   const entityType = String(result.entity_type || '').toLowerCase()
-  if (!active || result._highlightLoading || !['article', 'forum'].includes(entityType) || !result.uuid || !hasAll([PERM.pages.target.highlights.access, PERM.operations.target.highlight.update])) return
+  if (!active || result._highlightLoading || !['article', 'forum', 'post'].includes(entityType) || !result.uuid || !hasAll([PERM.pages.target.highlights.access, PERM.operations.target.highlight.update])) return
   result._highlightLoading = true
   try {
     const res = await highlightApi.setHighlight(entityType, result.uuid, { is_highlighted: false })

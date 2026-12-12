@@ -32,6 +32,7 @@ from app.service.auth.service import has_backend_permissions
 CONTENT_PERMISSIONS = {
     "article": "operation:content:article:read",
     "forum": "operation:content:forum:read",
+    "post": "operation:content:post:read",
     "wiki": "operation:target:wiki:read",
 }
 ENTITY_FIELDS = [

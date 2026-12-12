@@ -44,7 +44,7 @@
                     </el-tag>
                 </template>
                 <template #extra>
-                    <AddToEvidenceButton v-if="!isPost" :entity="{ ...articleData, entity_type: 'article' }" />
+                    <AddToEvidenceButton :entity="{ ...headerEntity, entity_type: props.entityType }" />
                     <el-link v-if="sourceUrl" :href="sourceUrl" target="_blank" type="primary" class="text-sm">
                         <template #icon>
                             <Icon icon="mdi:open-in-new" />
@@ -299,18 +299,6 @@
                                 class="flex h-full min-h-0 flex-col gap-6"
                                 :class="hasCenterBottomExtraCards ? 'overflow-y-auto overflow-x-hidden' : 'overflow-hidden'"
                             >
-                            <div v-if="isPost" class="shrink-0 bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                                <h3 class="text-xl font-bold text-gray-900 mb-4 flex items-center"><Icon icon="mdi:chart-box-outline" class="text-blue-600 mr-2" />贴文<span class="text-blue-500">信息</span></h3>
-                                <dl v-if="postMetrics.length" class="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                                    <div v-for="metric in postMetrics" :key="metric.key"><dt class="text-sm text-gray-500">{{ metric.label }}</dt><dd class="mt-1 text-xl font-bold text-gray-900">{{ metric.value.toLocaleString() }}</dd></div>
-                                </dl>
-                                <p v-else class="text-sm text-gray-400">暂无互动数据</p>
-                                <dl v-if="articleData.parent_id || articleData.mentions?.length || articleData.ip_location" class="mt-4 pt-4 border-t border-gray-100 space-y-3 text-sm">
-                                    <div v-if="articleData.parent_id"><dt class="text-gray-500">关联原帖 ID</dt><dd class="mt-1 break-all">{{ articleData.parent_id }}</dd></div>
-                                    <div v-if="articleData.mentions?.length"><dt class="text-gray-500">提及用户 ID</dt><dd class="mt-1 break-all">{{ articleData.mentions.join('、') }}</dd></div>
-                                    <div v-if="articleData.ip_location"><dt class="text-gray-500">IP 属地</dt><dd class="mt-1">{{ articleData.ip_location }}</dd></div>
-                                </dl>
-                            </div>
                             <Timeline
                                 v-if="showArticleTimeline"
                                 :fill-height="!hasCenterBottomExtraCards && workbenchHeightEnabled"
@@ -423,8 +411,6 @@
                                     :agent-options="analyzeOptions"
                                     :default-injection-param="defaultInjectionParam"
                                     :analyzing="analyzing"
-                                    :show-analysis-action="!isPost"
-                                    :show-priority-action="!isPost"
                                     :is-priority-target="isPriorityTarget"
                                     :selected-keywords="selectedKeywords"
                                     :keyword-colors="keywordColors"
@@ -478,8 +464,8 @@
         </div>
 
         <MobileDetailActions
-            v-if="!isPost && isMobile && articleData && !loading && !error"
-            :entity="{ ...articleData, entity_type: 'article' }"
+            v-if="isMobile && articleData && !loading && !error"
+            :entity="{ ...headerEntity, entity_type: props.entityType }"
             :is-priority-target="isPriorityTarget"
             :highlight-loading="highlightLoading"
             :analyzing="analyzing"
@@ -899,18 +885,12 @@ const hasArticleInfoTags = computed(() => {
 })
 
 const showArticleTimeline = computed(
-    () => !isPost.value && Boolean(articleData.value?.entity_type && articleData.value?.source_id),
+    () => Boolean(articleData.value?.entity_type && articleData.value?.source_id),
 )
-
-const postMetricLabels = { likes: '点赞', comments: '评论', shares: '转发', views: '浏览', bookmarks: '收藏', replies: '回复', reposts: '转发', quotes: '引用' }
-const postMetrics = computed(() => Object.entries(articleData.value?.metrics || {})
-    .filter(([, value]) => typeof value === 'number' && Number.isFinite(value) && value >= 0)
-    .map(([key, value]) => ({ key, label: postMetricLabels[key] || key, value })))
 
 const hasCenterBottomExtraCards = computed(() => {
     const d = articleData.value
     if (!d) return false
-    if (isPost.value) return true
     if (d.emotion !== null && d.emotion !== undefined) return true
     if (d.political_bias?.length) return true
     if (d.confidence !== null && d.confidence !== undefined) return true
@@ -949,7 +929,12 @@ const articleInfoItems = computed(() => {
     if (d.crawled_at) {
         push({ key: 'crawled_at', label: '采集时间', value: formatDateTime(d.crawled_at) })
     }
-    if (isValidMetric(d.likes)) {
+    if (isPost.value) {
+        for (const [key, label] of [['likes', '点赞'], ['comments', '评论'], ['shares', '转发']]) {
+            const value = d.metrics?.[key]
+            if (isValidMetric(value)) push({ key, label, value: value.toLocaleString() })
+        }
+    } else if (isValidMetric(d.likes)) {
         push({ key: 'likes', label: '点赞', value: d.likes.toLocaleString() })
     }
     if (isPost.value && d.post_type) {
@@ -1116,9 +1101,9 @@ watch(editableSafeRawContent, () => {
 
 onMounted(() => {
     loadArticleDetail()
-    if (!isPost.value) loadAnalyzeOptions()
+    loadAnalyzeOptions()
     setupEventListeners()
-    if (!isPost.value) restoreAgentSessionFromQuery()
+    restoreAgentSessionFromQuery()
     window.addEventListener('keydown', handleContentFullscreenKeydown)
     document.addEventListener('selectionchange', handleMobileSelectionChange)
 })

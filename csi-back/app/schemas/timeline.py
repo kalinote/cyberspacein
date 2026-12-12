@@ -1,6 +1,8 @@
 from datetime import datetime
 from pydantic import BaseModel, Field
+
 from app.schemas.constants import EntityType
+
 
 class TimelineDiffCompareResponseSchema(BaseModel):
     raw_content: str = Field(description="原始内容，用于变更对比")

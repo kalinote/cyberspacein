@@ -153,8 +153,8 @@
 
       <MobileSheet v-model="mobileResultActionsVisible" title="情报操作">
         <div v-if="mobileSelectedResult" class="mobile-result-actions">
-          <AddToEvidenceButton v-if="mobileSelectedResult.entity_type !== 'post'" :entity="mobileSelectedResult" />
-          <el-button v-if="mobileSelectedResult.entity_type !== 'post'" text :disabled="!hasPerm(PERM_HIGHLIGHT?.update)" :loading="mobileSelectedResult._highlightLoading"
+          <AddToEvidenceButton :entity="mobileSelectedResult" />
+          <el-button text :disabled="!hasPerm(PERM_HIGHLIGHT?.update)" :loading="mobileSelectedResult._highlightLoading"
             @click="toggleHighlight(mobileSelectedResult)">
             <Icon :icon="mobileSelectedResult.is_highlighted ? 'mdi:star' : 'mdi:star-outline'" />
             {{ mobileSelectedResult.is_highlighted ? '取消重点目标' : '设置重点目标' }}
@@ -477,9 +477,8 @@
                   <span v-else class="font-medium">{{ result.author_name }}</span>
                 </span>
                 <div class="flex items-center space-x-4">
-                  <AddToEvidenceButton v-if="result.entity_type !== 'post'" :entity="result" />
-                  <el-button 
-                    v-if="result.entity_type !== 'post'"
+                  <AddToEvidenceButton :entity="result" />
+                  <el-button
                     type="primary" 
                     link
                     @click="toggleHighlight(result)"

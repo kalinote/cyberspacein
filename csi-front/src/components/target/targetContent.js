@@ -14,6 +14,6 @@ export function plainExcerpt(content, maxLength) {
 export function entityDetailPath(entity) {
   const type = String(entity.entity_type || '').toLowerCase()
   const permission = PERM.operations.content[type]?.read
-  if (!entity.uuid || !['article', 'forum'].includes(type) || !permission || !hasAll([PERM.pages.search.access, permission])) return ''
+  if (!entity.uuid || !['article', 'forum', 'post'].includes(type) || !permission || !hasAll([PERM.pages.search.access, permission])) return ''
   return `/details/${type}/${encodeURIComponent(entity.uuid)}`
 }

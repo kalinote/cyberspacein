@@ -7,7 +7,7 @@ class EvidenceEntityRef(BaseModel):
     """指向全局数据对象，不复制正文。"""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    entity_type: Literal["article", "forum", "wiki"]
+    entity_type: Literal["article", "forum", "post", "wiki"]
     uuid: str = Field(min_length=1, max_length=128, pattern=r"^[\w.:-]+$")
 
 
@@ -15,7 +15,7 @@ class EvidenceVersionSource(BaseModel):
     """以来源平台和原始数据标识检索全部版本。"""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    entity_type: Literal["article", "forum"]
+    entity_type: Literal["article", "forum", "post"]
     source_id: str = Field(min_length=1, max_length=1024)
     platform: str = Field(min_length=1, max_length=300)
 

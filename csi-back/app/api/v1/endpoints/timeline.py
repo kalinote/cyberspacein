@@ -2,9 +2,9 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Path
 
 from app.db.elasticsearch import get_es
-from app.schemas.constants import EntityType
 from app.schemas.general import PageParamsSchema, PageResponseSchema
 from app.schemas.response import ApiResponseSchema
+from app.schemas.constants import EntityType
 from app.schemas.timeline import TimelineDiffCompareResponseSchema, TimelineResponseSchema
 from app.utils.date_time import parse_datetime
 
@@ -17,7 +17,7 @@ router = APIRouter(
 
 @router.get("/{entity_type}/{source_id}", response_model=PageResponseSchema[TimelineResponseSchema], summary="获取指定source_id的所有时间线数据")
 async def get_timeline(
-    entity_type: EntityType = Path(..., description="实体类型：article 或 forum"),
+    entity_type: EntityType = Path(..., description="实体类型：article、forum 或 post"),
     source_id: str = Path(..., description="实体source_id"),
     params: PageParamsSchema = Depends(),
 ):
@@ -61,7 +61,7 @@ async def get_timeline(
             source_id=source_data.get("source_id", source_id),
             last_edit_at=last_edit_at,
             crawled_at=parse_datetime(source_data.get("crawled_at")),
-            title=source_data.get("title", ""),
+            title=source_data.get("title") or "",
             clean_content=source_data.get("clean_content"),
             confidence=source_data.get("confidence"),
             is_highlighted=source_data.get("is_highlighted"),
@@ -72,7 +72,7 @@ async def get_timeline(
 
 @router.get("/{entity_type}/{uuid}/diff-compare", response_model=ApiResponseSchema[TimelineDiffCompareResponseSchema], summary="获取指定uuid的raw_content用于变更对比")
 async def get_timeline_diff_compare(
-    entity_type: EntityType = Path(..., description="实体类型：article 或 forum"),
+    entity_type: EntityType = Path(..., description="实体类型：article、forum 或 post"),
     uuid: str = Path(..., description="实体uuid"),
 ):
     es = get_es()
@@ -80,11 +80,11 @@ async def get_timeline_diff_compare(
         return ApiResponseSchema.error(code=250001, message="Elasticsearch连接未初始化")
 
     index_name = entity_type.value
-    result = await es.get(index=index_name, id=uuid, _source_includes=["raw_content", "last_edit_at", "title"])
+    result = await es.get(index=index_name, id=uuid, _source_includes=["raw_content", "last_edit_at", "title", "update_at", "crawled_at"])
     source_data = result.get("_source", {})
     last_edit_at = parse_datetime(source_data.get("last_edit_at")) or parse_datetime(source_data.get("update_at")) or parse_datetime(source_data.get("crawled_at"))
     return ApiResponseSchema.success(data=TimelineDiffCompareResponseSchema(
-        raw_content=source_data.get("raw_content", ""),
+        raw_content=source_data.get("raw_content") or "",
         last_edit_at=last_edit_at,
-        title=source_data.get("title", ""),
+        title=source_data.get("title") or "",
     ))

@@ -9,7 +9,7 @@
         <el-button native-type="submit" :disabled="loading">搜索</el-button>
         <el-button aria-label="筛选平台" @click="filterVisible = true"><Icon icon="mdi:filter-variant" /></el-button>
       </form>
-      <div class="platform-mobile-summary"><span>{{ pagination.total }} 个平台</span><span>{{ [selectedStatus, selectedType === 'forum' ? '论坛' : selectedType === 'article' ? '文章' : ''].filter(Boolean).join(' · ') || '全部状态与类型' }}</span></div>
+      <div class="platform-mobile-summary"><span>{{ pagination.total }} 个平台</span><span>{{ [selectedStatus, selectedType === 'post' ? '贴文' : selectedType === 'forum' ? '论坛' : selectedType === 'article' ? '文章' : ''].filter(Boolean).join(' · ') || '全部状态与类型' }}</span></div>
       <div v-if="!hasPerm(PERM.operations.content.platform.read)" class="platform-mobile-state">暂无平台读取权限</div>
       <div v-else-if="listError" class="platform-mobile-state" role="alert"><p>{{ listError }}</p><el-button @click="fetchPlatformList">重新加载</el-button></div>
       <div v-else v-loading="loading" class="platform-mobile-results" aria-live="polite">
@@ -17,7 +17,7 @@
         <article v-for="platform in platformList" :key="platform.id" class="platform-mobile-card">
           <button class="platform-mobile-card-link" @click="handleViewDetail(platform.id)">
             <div class="platform-mobile-card-title"><img v-if="platform.logo" :src="getLogoUrl(platform.logo)" alt="" /><Icon v-else icon="mdi:web" class="platform-mobile-logo" /><div><h2>{{ platform.name }}</h2><p>{{ [platform.category, platform.sub_category, platform.net_type].filter(Boolean).join(' · ') }}</p></div><Icon icon="mdi:chevron-right" /></div>
-            <div class="platform-mobile-tags"><el-tag :type="getStatusType(platform.status)" size="small">{{ platform.status || '状态未设置' }}</el-tag><el-tag type="info" size="small">{{ platform.type === 'forum' ? '论坛' : platform.type === 'article' ? '文章' : platform.type }}</el-tag></div>
+            <div class="platform-mobile-tags"><el-tag :type="getStatusType(platform.status)" size="small">{{ platform.status || '状态未设置' }}</el-tag><el-tag type="info" size="small">{{ platform.type === 'post' ? '贴文' : platform.type === 'forum' ? '论坛' : platform.type === 'article' ? '文章' : platform.type }}</el-tag></div>
             <p class="platform-mobile-description">{{ platform.description || '暂无描述' }}</p>
             <div v-if="platform.tags?.length" class="platform-mobile-tags"><el-tag v-for="tag in platform.tags.slice(0, 3)" :key="tag" size="small" effect="plain" :type="isSensitiveLabel(tag) ? 'danger' : 'info'">{{ tag }}</el-tag><span v-if="platform.tags.length > 3">+{{ platform.tags.length - 3 }}</span></div>
           </button>
@@ -25,7 +25,7 @@
       </div>
       <div v-if="!listError && pagination.total > pagination.pageSize" class="platform-mobile-pagination"><el-pagination :current-page="pagination.page" :page-size="pagination.pageSize" :total="pagination.total" :pager-count="5" layout="prev, pager, next" @current-change="handlePageChange" /></div>
       <MobileSheet v-model="filterVisible" title="筛选平台">
-        <el-form label-position="top"><el-form-item label="平台状态"><el-select v-model="draftStatus"><el-option label="全部状态" value="" /><el-option v-for="status in ['活跃', '非活跃', '离线']" :key="status" :label="status" :value="status" /></el-select></el-form-item><el-form-item label="内容类型"><el-radio-group v-model="draftType"><el-radio-button value="">全部</el-radio-button><el-radio-button value="forum">论坛</el-radio-button><el-radio-button value="article">文章</el-radio-button></el-radio-group></el-form-item></el-form>
+        <el-form label-position="top"><el-form-item label="平台状态"><el-select v-model="draftStatus"><el-option label="全部状态" value="" /><el-option v-for="status in ['活跃', '非活跃', '离线']" :key="status" :label="status" :value="status" /></el-select></el-form-item><el-form-item label="内容类型"><el-radio-group v-model="draftType"><el-radio-button value="">全部</el-radio-button><el-radio-button value="forum">论坛</el-radio-button><el-radio-button value="article">文章</el-radio-button><el-radio-button value="post">贴文</el-radio-button></el-radio-group></el-form-item></el-form>
         <template #footer><div class="platform-mobile-footer"><el-button @click="draftStatus = ''; draftType = ''">重置</el-button><el-button type="primary" @click="selectedStatus = draftStatus; selectedType = draftType; filterVisible = false; handleSearch()">应用筛选</el-button></div></template>
       </MobileSheet>
     </main>
@@ -76,6 +76,9 @@
               class="w-full"
             >
               <el-option label="全部类型" value="" />
+              <el-option label="论坛" value="forum" />
+              <el-option label="文章" value="article" />
+              <el-option label="贴文" value="post" />
             </el-select>
           </div>
           <div class="flex items-end">
@@ -273,6 +276,7 @@
             class="w-full"
           >
             <el-option label="forum" value="forum" />
+            <el-option label="post" value="post" />
             <el-option label="article" value="article" />
           </el-select>
         </el-form-item>
@@ -461,7 +465,8 @@ const fetchPlatformList = async () => {
       {
         page: pagination.value.page,
         page_size: pagination.value.pageSize,
-        ...(isMobile.value ? { search: searchKeyword.value.trim() || undefined, status: selectedStatus.value || undefined, type: selectedType.value || undefined } : {})
+        ...(isMobile.value ? { search: searchKeyword.value.trim() || undefined, status: selectedStatus.value || undefined } : {}),
+        type: selectedType.value || undefined
       }
     )
 

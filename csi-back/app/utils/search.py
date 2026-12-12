@@ -31,3 +31,24 @@ def rrf_merge(keyword_hits: list, vector_hits: list, k: int) -> list:
         if hit:
             merged.append(hit)
     return merged
+
+
+# 仅在查询时为缺少编辑时间的贴文选取展示时间。
+CONTENT_TIME = {
+    "content_time": {
+        "type": "date",
+        "script": """
+            if (doc.containsKey('last_edit_at') && doc['last_edit_at'].size() > 0) {
+                emit(doc['last_edit_at'].value.toInstant().toEpochMilli());
+            } else if (doc.containsKey('entity_type.keyword') && doc['entity_type.keyword'].size() > 0
+                       && doc['entity_type.keyword'].value == 'post') {
+                for (def field : ['publish_at', 'crawled_at']) {
+                    if (doc.containsKey(field) && doc[field].size() > 0) {
+                        emit(doc[field].value.toInstant().toEpochMilli());
+                        break;
+                    }
+                }
+            }
+        """,
+    }
+}

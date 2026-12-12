@@ -184,7 +184,8 @@ class ActionConfigIOTypeEnum(str, Enum):
 # es所有实体索引
 ALL_INDEX = [
     "article",
-    "forum"
+    "forum",
+    "post",
 ]
     
 class ActionNodeInputTypeEnum(str, Enum):
@@ -208,6 +209,7 @@ class ActionNodeInputTypeEnum(str, Enum):
 class EntityType(str, Enum):
     ARTICLE = "article"
     FORUM = "forum"
+    POST = "post"
 
 
 class SearchModeEnum(str, Enum):
@@ -218,16 +220,19 @@ class SearchModeEnum(str, Enum):
 
 ENTITY_TYPE_NAMES = {
     EntityType.ARTICLE: "文章",
-    EntityType.FORUM: "论坛"
+    EntityType.FORUM: "论坛",
+    EntityType.POST: "贴文",
 }
 
 ENTITY_TYPE_INDEX_MAP = {
     EntityType.ARTICLE: "article",
     EntityType.FORUM: "forum",
+    EntityType.POST: "post",
     
     # 值转换
     EntityType.ARTICLE.value: "article",
     EntityType.FORUM.value: "forum",
+    EntityType.POST.value: "post",
 }
 
 class AgentSSEStatusEnum(str, Enum):

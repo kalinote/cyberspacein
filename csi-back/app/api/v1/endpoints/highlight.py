@@ -18,12 +18,12 @@ router = APIRouter(
 
 @router.put("/{entity_type}/{uuid}", response_model=ApiResponseSchema[dict], summary="设置/取消重点目标标记")
 async def set_highlight(
-    entity_type: EntityType = Path(..., description="实体类型：article 或 forum"),
+    entity_type: EntityType = Path(..., description="实体类型：article、forum 或 post"),
     uuid: str = Path(..., description="实体UUID"),
     data: HighlightRequestSchema = ...
 ):
     """
-    设置或取消实体的重点目标标记，支持 article（文章）和 forum（论坛）两种类型
+    设置或取消实体的重点目标标记，支持 article（文章）、forum（论坛）和 post（贴文）
     """
     es = get_es()
     if not es:

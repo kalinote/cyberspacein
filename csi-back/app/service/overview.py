@@ -5,6 +5,7 @@ from typing import Optional
 from elasticsearch import AsyncElasticsearch
 
 from app.schemas.constants import ALL_INDEX
+from app.utils.search import CONTENT_TIME
 from app.schemas.overview import (
     OverviewLatestIntelligenceItemSchema,
     OverviewLatestIntelligenceSchema,
@@ -96,7 +97,7 @@ def _change_rate_percent(first_count: int, last_count: int, bucket_count: int) -
 
 
 async def fetch_platform_status(es: AsyncElasticsearch) -> OverviewPlatformStatusSchema:
-    count_result = await es.count(index=ALL_INDEX)
+    count_result = await es.count(index=ALL_INDEX, ignore_unavailable=True)
     total_doc_count = int(count_result.get("count", 0))
 
     body = {
@@ -108,7 +109,7 @@ async def fetch_platform_status(es: AsyncElasticsearch) -> OverviewPlatformStatu
             }
         },
     }
-    result = await es.search(index=ALL_INDEX, body=body)
+    result = await es.search(index=ALL_INDEX, ignore_unavailable=True, body=body)
     by_platform: list[OverviewPlatformCountSchema] = []
     for b in result.get("aggregations", {}).get("by_platform", {}).get("buckets", []):
         key = b.get("key")
@@ -157,18 +158,18 @@ async def fetch_summary_status(es: AsyncElasticsearch) -> OverviewSummaryStatusS
     body = {
         "size": 0,
         "track_total_hits": True,
-        "query": {"match_all": {}},
+        "runtime_mappings": CONTENT_TIME,
         "aggs": {
             "today_crawled": {
                 "filter": {"range": {"crawled_at": {"gte": gte, "lte": lte}}},
             },
             "today_new": {
-                "filter": {"range": {"last_edit_at": {"gte": gte, "lte": lte}}},
+                "filter": {"range": {"content_time": {"gte": gte, "lte": lte}}},
             },
-            "latest_last_edit": {"max": {"field": "last_edit_at"}},
+            "latest_last_edit": {"max": {"field": "content_time"}},
         },
     }
-    result = await es.search(index=ALL_INDEX, body=body)
+    result = await es.search(index=ALL_INDEX, ignore_unavailable=True, body=body)
     total = _get_es_total(result)
     aggs = result.get("aggregations") or {}
     today_crawl = int(aggs.get("today_crawled", {}).get("doc_count", 0))
@@ -186,28 +187,29 @@ async def fetch_summary_status(es: AsyncElasticsearch) -> OverviewSummaryStatusS
 async def fetch_latest_intelligence(
     es: AsyncElasticsearch, limit: int
 ) -> OverviewLatestIntelligenceSchema:
-    """查询按内容最后编辑时间倒序排列的最新情报。
+    """查询按内容时间倒序排列的最新情报。
 
     Args:
         es: Elasticsearch 异步客户端。
         limit: 返回记录数量。
 
     Returns:
-        仅包含可解析最后编辑时间的情报记录及裁剪后的正文摘要。
+        仅包含可解析内容时间的情报记录及裁剪后的正文摘要。
     """
     body = {
         "size": limit,
         "track_total_hits": False,
-        "query": {"exists": {"field": "last_edit_at"}},
+        "runtime_mappings": CONTENT_TIME,
+        "query": {"exists": {"field": "content_time"}},
         "sort": [
-            {"last_edit_at": {"order": "desc", "unmapped_type": "date"}},
+            {"content_time": {"order": "desc", "unmapped_type": "date"}},
         ],
         "_source": [
             "uuid", "entity_type", "title", "clean_content", "platform",
-            "section", "last_edit_at", "is_highlighted",
+            "section", "last_edit_at", "publish_at", "crawled_at", "is_highlighted",
         ],
     }
-    result = await es.search(index=ALL_INDEX, body=body)
+    result = await es.search(index=ALL_INDEX, ignore_unavailable=True, body=body)
     items: list[OverviewLatestIntelligenceItemSchema] = []
     for hit in result.get("hits", {}).get("hits", []):
         source = hit.get("_source") or {}
@@ -216,7 +218,12 @@ async def fetch_latest_intelligence(
             entity_type = str(source.get("entity_type") or "").lower()
         if entity_type not in ALL_INDEX:
             continue
-        last_edit_at = parse_datetime(source.get("last_edit_at"))
+        timestamp = source.get("last_edit_at")
+        title = source.get("title") or ""
+        if entity_type == "post":
+            timestamp = timestamp or source.get("publish_at") or source.get("crawled_at")
+            title = title or " ".join((source.get("clean_content") or "").split())[:80] or "贴文"
+        last_edit_at = parse_datetime(timestamp)
         if last_edit_at is None:
             continue
         if last_edit_at.tzinfo is None:
@@ -225,7 +232,7 @@ async def fetch_latest_intelligence(
         items.append(OverviewLatestIntelligenceItemSchema(
             uuid=str(source.get("uuid") or hit.get("_id") or ""),
             entity_type=entity_type,
-            title=str(source.get("title") or ""),
+            title=str(title),
             clean_content=str(source.get("clean_content") or "")[:200],
             platform=str(source.get("platform") or ""),
             section=str(source.get("section") or ""),
@@ -250,6 +257,8 @@ async def fetch_time_field_stats(
     start_iso = start_local.isoformat()
     end_iso = end_local.isoformat()
 
+    if field == "last_edit_at":
+        field = "content_time"
     filter_clauses: list[dict] = [
         {"range": {field: {"gte": start_iso, "lte": end_iso}}},
     ]
@@ -277,7 +286,9 @@ async def fetch_time_field_stats(
         },
     }
 
-    result = await es.search(index=ALL_INDEX, body=body)
+    if field == "content_time":
+        body["runtime_mappings"] = CONTENT_TIME
+    result = await es.search(index=ALL_INDEX, ignore_unavailable=True, body=body)
     total = _get_es_total(result)
     buckets_raw = result.get("aggregations", {}).get("timeline", {}).get("buckets", [])
 

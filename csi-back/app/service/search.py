@@ -15,13 +15,10 @@ from app.schemas.general import PageResponseSchema
 from app.core.config import settings
 from app.models.platform.platform import PlatformModel
 from app.utils.date_time import parse_datetime
-from app.utils.search import merge_highlight_tags, has_keywords, rrf_merge
+from app.utils.search import CONTENT_TIME, merge_highlight_tags, has_keywords, rrf_merge
 from app.utils.embedding import embed_query_async
 
 logger = logger.bind(name=__name__)
-
-# 贴文先开放检索，详情及其他实体操作继续使用现有类型约束。
-SEARCH_INDEXES = [*ALL_INDEX, "post"]
 
 
 def _get_es_total(result: dict) -> int:
@@ -174,6 +171,8 @@ def hit_to_tool_search_hit(hit: dict) -> EntitySearchToolHitSchema:
     source_data = hit.get("_source", {})
     highlight_data = hit.get("highlight", {})
     title = str(source_data.get("title") or "")
+    if source_data.get("entity_type") == "post" and not title:
+        title = " ".join((source_data.get("clean_content") or "").split())[:80] or "贴文"
     snippets: list[str] = []
     for fragment in highlight_data.get("clean_content") or []:
         merged = merge_highlight_tags(fragment)
@@ -202,8 +201,9 @@ def _apply_sort_to_body(body: dict, params: SearchFilterParams) -> None:
         return
     sort_order = params.sort_order if params.sort_order in ["asc", "desc"] else "desc"
     if params.sort_by in ["last_edit_at", "time"]:
+        body["runtime_mappings"] = CONTENT_TIME
         body["sort"] = [
-            {"last_edit_at": {"order": sort_order, "missing": "_last", "unmapped_type": "date"}},
+            {"content_time": {"order": sort_order, "missing": "_last", "unmapped_type": "date"}},
             {"publish_at": {"order": sort_order, "missing": "_last", "unmapped_type": "date"}},
             {"crawled_at": {"order": sort_order, "missing": "_last", "unmapped_type": "date"}},
         ]
@@ -266,7 +266,7 @@ async def search_filter_only_tool(
         "size": params.page_size,
     }
     _apply_sort_to_body(query_body, params)
-    result = await es.search(index=ALL_INDEX, body=query_body)
+    result = await es.search(index=ALL_INDEX, body=query_body, ignore_unavailable=True)
     total = _get_es_total(result)
     hits = result["hits"]["hits"]
     items = hits_to_tool_search_hits(hits)
@@ -282,7 +282,7 @@ async def search_entities_keyword(
         return await search_filter_only_tool(es, params)
     from_ = (params.page - 1) * params.page_size
     query_body = keyword_list_query_body(params, from_, params.page_size)
-    result = await es.search(index=ALL_INDEX, body=query_body)
+    result = await es.search(index=ALL_INDEX, body=query_body, ignore_unavailable=True)
     total = _get_es_total(result)
     hits = result["hits"]["hits"]
     items = hits_to_tool_search_hits(hits)
@@ -309,7 +309,7 @@ async def search_filter_only(es, params: EntitySearchRequestSchema) -> PageRespo
     if params.sort_by is not None:
         _apply_sort_to_body(query_body, params)
 
-    result = await es.search(index=SEARCH_INDEXES, body=query_body, ignore_unavailable=True, allow_no_indices=True)
+    result = await es.search(index=ALL_INDEX, body=query_body, ignore_unavailable=True, allow_no_indices=True)
     total = _get_es_total(result)
     hits = result["hits"]["hits"]
     items = await hits_to_search_results(hits)
@@ -319,7 +319,7 @@ async def search_filter_only(es, params: EntitySearchRequestSchema) -> PageRespo
 async def search_keyword(es, params: EntitySearchRequestSchema) -> PageResponseSchema[SearchResultSchema]:
     from_ = (params.page - 1) * params.page_size
     query_body = keyword_query_body(params, from_, params.page_size)
-    result = await es.search(index=SEARCH_INDEXES, body=query_body, ignore_unavailable=True, allow_no_indices=True)
+    result = await es.search(index=ALL_INDEX, body=query_body, ignore_unavailable=True, allow_no_indices=True)
     total = _get_es_total(result)
     hits = result["hits"]["hits"]
     items = await hits_to_search_results(hits)
@@ -381,7 +381,7 @@ async def search_vector(es, params: EntitySearchRequestSchema, query_vector: lis
         "from": from_,
         "size": size
     }
-    result = await es.search(index=SEARCH_INDEXES, body=query_body, ignore_unavailable=True, allow_no_indices=True)
+    result = await es.search(index=ALL_INDEX, body=query_body, ignore_unavailable=True, allow_no_indices=True)
     total = _get_es_total(result)
     hits = result["hits"]["hits"]
     items = await hits_to_search_results(hits)
@@ -420,8 +420,8 @@ async def search_entity(es, params: EntitySearchRequestSchema, instruct: str = "
         vector_body = {"query": {"knn": knn}, "from": 0, "size": hybrid_size}
 
         kw_result, vec_result = await asyncio.gather(
-            es.search(index=SEARCH_INDEXES, body=keyword_body, ignore_unavailable=True, allow_no_indices=True),
-            es.search(index=SEARCH_INDEXES, body=vector_body, ignore_unavailable=True, allow_no_indices=True)
+            es.search(index=ALL_INDEX, body=keyword_body, ignore_unavailable=True, allow_no_indices=True),
+            es.search(index=ALL_INDEX, body=vector_body, ignore_unavailable=True, allow_no_indices=True)
         )
 
         kw_total = _get_es_total(kw_result)

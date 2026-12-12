@@ -70,10 +70,10 @@ def test_today_range_bounds_microsecond_stripped():
 async def test_fetch_platform_status_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
     # 聚合结果应映射为 OverviewPlatformStatusSchema
     class FakeES:
-        async def count(self, index):
+        async def count(self, index, ignore_unavailable):
             return {"count": 100}
 
-        async def search(self, index, body):
+        async def search(self, index, body, ignore_unavailable):
             return {
                 "hits": {"total": 100},
                 "aggregations": {
@@ -95,7 +95,7 @@ async def test_fetch_platform_status_shapes(monkeypatch: pytest.MonkeyPatch) -> 
 @pytest.mark.asyncio
 async def test_fetch_summary_status(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeES:
-        async def search(self, index, body):
+        async def search(self, index, body, ignore_unavailable):
             return {
                 "hits": {"total": {"value": 50}},
                 "aggregations": {
@@ -155,13 +155,13 @@ async def test_fetch_latest_intelligence_uses_last_edit_at_and_cross_index() -> 
     request = es.search.call_args.kwargs
     assert request["index"] == ALL_INDEX
     assert request["body"]["size"] == 3
-    assert request["body"]["query"] == {"exists": {"field": "last_edit_at"}}
+    assert request["body"]["query"] == {"exists": {"field": "content_time"}}
     assert request["body"]["sort"] == [
-        {"last_edit_at": {"order": "desc", "unmapped_type": "date"}}
+        {"content_time": {"order": "desc", "unmapped_type": "date"}}
     ]
     assert set(request["body"]["_source"]) == {
         "uuid", "entity_type", "title", "clean_content", "platform",
-        "section", "last_edit_at", "is_highlighted",
+        "section", "last_edit_at", "publish_at", "crawled_at", "is_highlighted",
     }
     assert [item.uuid for item in result.items] == ["article-uuid", "forum-id"]
     article, forum = result.items
@@ -202,7 +202,8 @@ async def test_fetch_latest_intelligence_preserves_source_time_semantics(source_
     ("forum", "article", "forum"),
     (None, "Article", "article"),
     ("未知索引", "Forum", "forum"),
-    ("未知索引", "post", None),
+    ("未知索引", "post", "post"),
+    ("未知索引", "platform", None),
     (None, None, None),
 ])
 async def test_fetch_latest_intelligence_only_returns_supported_entity_types(index, source_type, expected) -> None:
@@ -248,3 +249,18 @@ async def test_fetch_latest_intelligence_empty() -> None:
     es = AsyncMock()
     es.search.return_value = {"hits": {"hits": []}}
     assert (await overview_svc.fetch_latest_intelligence(es, 3)).items == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["publish_at", "crawled_at"])
+async def test_latest_post_uses_content_time(field):
+    """无编辑时间的贴文仍按可用时间进入最新情报。"""
+    es = AsyncMock()
+    es.search.return_value = {"hits": {"hits": [{
+        "_index": "post", "_id": "p",
+        "_source": {field: "2026-10-05T10:00:00+08:00", "clean_content": "贴文正文"},
+    }]}}
+    result = await overview_svc.fetch_latest_intelligence(es, 3)
+    assert result.items[0].title == "贴文正文"
+    assert result.items[0].last_edit_at.hour == 10
+    assert "content_time" in es.search.await_args.kwargs["body"]["runtime_mappings"]

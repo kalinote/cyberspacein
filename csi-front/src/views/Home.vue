@@ -305,10 +305,10 @@
                     :type="item.entity_type === 'forum' ? 'success' : 'primary'"
                     size="small"
                   >
-                    {{ item.entity_type === 'forum' ? '论坛' : '文章' }}
+                    {{ item.entity_type === 'forum' ? '论坛' : item.entity_type === 'post' ? '贴文' : '文章' }}
                   </el-tag>
                   <time :datetime="item.last_edit_at" class="text-xs text-gray-500">
-                    编辑于 {{ formatLatestEditAt(item.last_edit_at) }}
+                    {{ item.entity_type === 'post' ? '时间' : '编辑于' }} {{ formatLatestEditAt(item.last_edit_at) }}
                   </time>
                 </div>
                 <h3 class="font-bold text-gray-900 text-lg mb-2 line-clamp-2 break-words" :title="item.title || '无标题'">

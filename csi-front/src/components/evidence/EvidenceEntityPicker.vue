@@ -6,7 +6,7 @@
         <el-input v-model="query" placeholder="输入关键词检索" class="evidence-entity-query flex-1" clearable aria-label="实体关键词" @keyup.enter="page = 1; load()" />
         <el-button type="primary" @click="page = 1; load()">检索</el-button>
       </div>
-      <div v-if="source !== 'wiki'" class="evidence-entity-types flex gap-3 items-center mb-3 text-xs text-gray-500"><span>实体类型</span><el-radio-group v-model="entityType" size="small" @change="page = 1; load()"><el-radio-button value="">全部</el-radio-button><el-radio-button value="article">文章</el-radio-button><el-radio-button value="forum">帖子 / 评论</el-radio-button></el-radio-group></div>
+      <div v-if="source !== 'wiki'" class="evidence-entity-types flex gap-3 items-center mb-3 text-xs text-gray-500"><span>实体类型</span><el-radio-group v-model="entityType" size="small" @change="page = 1; load()"><el-radio-button value="">全部</el-radio-button><el-radio-button value="article">文章</el-radio-button><el-radio-button value="forum">帖子 / 评论</el-radio-button><el-radio-button value="post">贴文</el-radio-button></el-radio-group></div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" class="mb-3" />
       <div v-loading="loading" class="min-h-60 max-h-100 overflow-auto border border-gray-200 rounded-lg">
         <div v-for="item in items" :key="keyOf(item)" class="evidence-entity-row flex gap-3 p-4 border-b border-gray-100 items-start">

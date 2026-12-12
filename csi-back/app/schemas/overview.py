@@ -24,10 +24,10 @@ class OverviewPlatformStatusSchema(BaseModel):
 class OverviewSummaryStatusSchema(BaseModel):
     total_doc_count: int = Field(description="数据总量")
     today_crawl_count: int = Field(description="今日采集量（crawled_at 落在当日的文档数）")
-    today_new_count: int = Field(description="今日新增量（last_edit_at 落在当日的文档数）")
+    today_new_count: int = Field(description="今日新增量（内容时间落在当日的文档数）")
     latest_last_edit_at: Optional[datetime] = Field(
         default=None,
-        description="全部数据中 last_edit_at 的最大值；无数据时为 null",
+        description="全部数据中内容时间的最大值；无数据时为 null",
     )
 
 
@@ -38,12 +38,12 @@ class OverviewLatestIntelligenceItemSchema(BaseModel):
     clean_content: str = Field(description="正文摘要，最多 200 字符")
     platform: str = Field(description="来源平台")
     section: str = Field(description="所属板块")
-    last_edit_at: datetime = Field(description="内容最后编辑时间")
+    last_edit_at: datetime = Field(description="内容时间，贴文缺少编辑时间时依次使用发布时间、采集时间")
     is_highlighted: bool = Field(description="是否为重点目标")
 
 
 class OverviewLatestIntelligenceSchema(BaseModel):
-    items: list[OverviewLatestIntelligenceItemSchema] = Field(description="按内容最后编辑时间倒序排列的情报记录")
+    items: list[OverviewLatestIntelligenceItemSchema] = Field(description="按内容时间倒序排列的情报记录")
 
 
 class OverviewTimeBucketSchema(BaseModel):

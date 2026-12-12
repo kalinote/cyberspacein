@@ -23,23 +23,27 @@ function harness(t, file, options = {}) {
   const hooks = []
   const mounted = []
   const markingOptions = []
+  const navigations = []
   const noop = () => {}
   const bindings = {
     ref: Vue.ref, computed: Vue.computed, watch: Vue.watch, nextTick: Vue.nextTick,
     onMounted: callback => mounted.push(callback),
     onUnmounted: callback => hooks.push(callback),
-    useRoute: () => route, useRouter: () => ({ back() {}, replace() {} }),
+    useRoute: () => route, useRouter: () => ({ back() {}, replace() {}, push: path => navigations.push(path) }),
     useMobileViewport: () => ({ isMobile: Vue.ref(Boolean(options.mobile)) }),
     useMinLg: () => ({ isLgUp: Vue.ref(!options.mobile) }),
     postApi: options.postApi || { getPostDetail: async () => ({ code: 0, data: post }) },
     articleApi: options.articleApi || { getArticleDetail: async () => ({ code: 0, data: { ...post, title: '文章标题', entity_type: 'article', safe_raw_content: '<p>原始排版</p>' } }) },
     agentApi: { getAgentsConfigList: async () => ({ data: [] }) },
+    timelineApi: options.timelineApi,
     hasPerm: options.hasPerm || (() => true), PERM,
     formatDateTime: value => value, safePostUrl, normalizePostMedia,
     sanitizeHtml: value => value,
     convertRelativeLinks: value => value, revokeBlobUrl: noop,
     document: { body: { style: {} }, addEventListener: noop, removeEventListener: noop },
     window: { addEventListener: noop, removeEventListener: noop },
+    ResizeObserver: class { observe = noop; disconnect = noop },
+    requestAnimationFrame: noop,
     ElMessage: { info: noop, error: noop },
     useAgentSessionStream: () => ({
       ...Object.fromEntries(['userPrompt', 'sseConnected', 'showApprovalDialog', 'pendingApproval', 'approvalReason', 'showRejectReason', 'approvalLoading', 'sendLoading', 'cancelLoading', 'historyLoading', 'hasMoreHistory', 'canSendMessage', 'canCancel'].map(key => [key, Vue.ref(null)])),
@@ -77,7 +81,7 @@ function harness(t, file, options = {}) {
   t.mock.method(console, 'warn', () => {})
   t.after(() => { hooks.forEach(callback => callback()); scope.stop() })
   return {
-    page, route, markingOptions,
+    page, route, markingOptions, navigations,
     nodes() {
       const state = Vue.proxyRefs({ ...props, ...page })
       const stack = [render(state, [], props, state, {}, {})]
@@ -171,10 +175,50 @@ test('共享详情工作台保留批注、上下分区与右侧信息分析栏�
     const raw = nodes().find(node => node.type?.name === 'MonacoEditor' && node.props['model-value'] === post.raw_content)
     assert.equal(raw.props['read-only'], true)
     assert.equal(raw.props.language, 'json')
-    assert.ok(!nodes().some(node => node.type?.name === 'Timeline'))
-    assert.ok(!nodes().some(node => node.type?.name === 'AddToEvidenceButton'))
+    const timeline = nodes().find(node => node.type?.name === 'Timeline')
+    assert.equal(timeline.props['entity-type'], 'post')
+    assert.equal(timeline.props['source-id'], post.source_id)
+    assert.equal(timeline.props['current-uuid'], post.uuid)
+    assert.equal(timeline.props['current-raw-content'], post.raw_content)
+    assert.equal(timeline.props['fill-height'], !mobile)
+    assert.equal(page.hasCenterBottomExtraCards.value, false)
+    assert.ok(!nodes().some(node => node.children === '暂无互动数据' || node.children === '关联原帖 ID'))
+    assert.equal(nodes().find(node => node.type?.name === (mobile ? 'MobileDetailActions' : 'AddToEvidenceButton'))?.props.entity.entity_type, 'post')
     assert.equal(nodes().some(node => node.type?.name === 'MobileReadingFormat'), mobile)
   }
+})
+
+test('贴文版本沿用既有时间线查询、历史版本跳转和原始内容对比', async t => {
+  const versions = [post, { ...post, uuid: 'post-old', clean_content: '修改前的正文' }]
+  const calls = []
+  const comparisons = []
+  const { page, navigations } = harness(t, 'components/Timeline.vue', {
+    props: { entityType: 'post', sourceId: post.source_id, currentUuid: post.uuid, currentRawContent: post.raw_content },
+    timelineApi: {
+      getTimeline: async (...args) => {
+        calls.push(args)
+        return { code: 0, data: { items: versions, total: 2 } }
+      },
+      getDiffCompare: async (...args) => {
+        comparisons.push(args)
+        return { code: 0, data: { raw_content: '{"text":"修改前的正文"}' } }
+      },
+    },
+  })
+  await Vue.nextTick()
+  assert.deepEqual(calls[0], ['post', post.source_id, { page: 1, page_size: 5 }])
+  assert.equal(page.total.value, 2)
+  assert.deepEqual(page.timelineItems.value.map(item => item.uuid), [post.uuid, 'post-old'])
+  page.handleCardClick(versions[0])
+  assert.deepEqual(navigations, [])
+  page.handleCardClick(versions[1])
+  assert.deepEqual(navigations, ['/details/post/post-old'])
+  page.onCardContextMenu({ stopPropagation() {}, clientX: 0, clientY: 0 }, versions[1])
+  await page.onContextMenuAction('trace-compare')
+  assert.deepEqual(comparisons, [['post', 'post-old']])
+  assert.equal(page.diffDialog.value.visible, true)
+  assert.match(page.diffDialog.value.original + page.diffDialog.value.modified, /修改前的正文/)
+  assert.ok((page.diffDialog.value.original + page.diffDialog.value.modified).includes(post.raw_content))
 })
 
 test('仅有媒体的贴文仍默认打开渲染内容，并提供相同的手机阅读选项', async t => {
@@ -202,8 +246,8 @@ test('文章默认接口、正文、时间线及操作入口保持原行为', as
   assert.ok(nodes().some(node => node.type?.name === 'Timeline'))
   assert.ok(!nodes().some(node => node.type?.name === 'PostMediaGallery'))
   const info = nodes().find(node => node.type?.name === 'ArticleDetailInfoPanel')
-  assert.equal(info.props['show-analysis-action'], true)
-  assert.equal(info.props['show-priority-action'], true)
+  assert.notEqual(info.props['show-analysis-action'], false)
+  assert.notEqual(info.props['show-priority-action'], false)
 })
 
 test('切换贴文后旧请求不能覆盖新内容', async t => {

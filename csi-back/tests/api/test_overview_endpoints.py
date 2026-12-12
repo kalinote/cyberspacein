@@ -23,10 +23,10 @@ async def test_platform_status_when_es_not_ready(monkeypatch: pytest.MonkeyPatch
 def test_platform_status_success(monkeypatch: pytest.MonkeyPatch) -> None:
     # ES 可用时返回平台统计结构
     class FakeES:
-        async def count(self, index):
+        async def count(self, index, ignore_unavailable):
             return {"count": 1}
 
-        async def search(self, index, body):
+        async def search(self, index, body, ignore_unavailable):
             return {
                 "hits": {"total": 1},
                 "aggregations": {"by_platform": {"buckets": []}},

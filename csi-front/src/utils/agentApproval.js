@@ -20,6 +20,7 @@ const MODIFICATION_FIELD_LABELS = {
 const ENTITY_TYPE_LABELS = {
     article: '文章',
     forum: '论坛',
+    post: '贴文',
     platform: '平台',
 }
 
@@ -54,7 +55,7 @@ const SOURCE_LABELS = {
     'tool:evidence_delete': '删除证据链',
 }
 
-const DETAIL_ROUTE_ENTITY_TYPES = new Set(['article', 'forum', 'platform'])
+const DETAIL_ROUTE_ENTITY_TYPES = new Set(['article', 'forum', 'post', 'platform'])
 
 function lookupLabel(map, key, fallback = '—') {
     const k = key != null ? String(key) : ''

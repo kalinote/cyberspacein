@@ -1,7 +1,7 @@
 <template>
   <article class="highlight-reading-card">
     <div class="highlight-reading-card__tags">
-      <span>{{ entityType === 'article' ? '文章' : entityType === 'forum' ? '论坛' : '资料' }}</span>
+      <span>{{ entityType === 'article' ? '文章' : entityType === 'forum' ? '论坛' : entityType === 'post' ? '贴文' : '资料' }}</span>
       <span v-if="entity.section">{{ entity.section }}</span>
       <span v-if="entity.nsfw" class="warning">NSFW</span>
       <span v-if="entity.aigc">AIGC</span>
@@ -38,7 +38,7 @@ const props = defineProps({ entity: { type: Object, required: true }, manageable
 defineEmits(['cancel'])
 const entityType = computed(() => String(props.entity.entity_type || '').toLowerCase())
 const detailPath = computed(() => entityDetailPath(props.entity))
-const canCancel = computed(() => props.entity.uuid && ['article', 'forum'].includes(entityType.value) && hasAll([
+const canCancel = computed(() => props.entity.uuid && ['article', 'forum', 'post'].includes(entityType.value) && hasAll([
   PERM.pages.target.highlights.access, PERM.operations.target.highlight.update
 ]))
 </script>

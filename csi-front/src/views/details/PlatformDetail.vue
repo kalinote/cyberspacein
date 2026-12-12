@@ -503,8 +503,7 @@
                                 <span v-else class="font-medium">{{ result.author_name }}</span>
                             </span>
                             <div class="flex items-center space-x-4">
-                                <el-button 
-                                    v-if="result.entity_type !== 'post'"
+                                <el-button
                                     type="primary" 
                                     link
                                     @click="toggleHighlight(result)"
