@@ -74,7 +74,7 @@ import MobileResourceForm from './MobileResourceForm.vue'
 import { RESOURCE_PERMISSIONS, makeResourceDraft, validateResourceDraft, resourcePayload } from './mobileResourceData'
 
 const props = defineProps({ activeTab: { type: String, required: true }, keyword: { type: String, default: '' }, label: { type: String, default: '资源' } })
-const emit = defineEmits(['changed', 'overlayChange'])
+const emit = defineEmits(['changed', 'overlayChange', 'handleDetail'])
 const config = computed(() => RESOURCE_PERMISSIONS[props.activeTab])
 const canRead = computed(() => Boolean(config.value && hasPerm(config.value.page.visible) && hasPerm(config.value.page.access) && hasPerm(config.value.read)))
 const canReadDetail = computed(() => canRead.value && (props.activeTab !== 'accounts' || hasPerm(config.value.detail)))
@@ -127,6 +127,10 @@ async function load() {
       total.value = items.value.length
     } else {
       if (!Array.isArray(data?.items)) throw new Error('资源列表格式异常')
+      if (tab === 'nodeHandles' && !data.items.length && page.value > 1) {
+        page.value = Math.max(1, Math.ceil(data.total / 10))
+        return load()
+      }
       items.value = data.items
       total.value = data.total || 0
     }
@@ -138,6 +142,7 @@ async function load() {
 /** """按资源类型读取详情，账号详情独立检查敏感资料读取权限。""" */
 async function openDetail(item, version = false) {
   if (!active || !canReadDetail.value) return
+  if (props.activeTab === 'nodeHandles') return emit('handleDetail', item)
   const id = ++detailId
   selectedItem.value = item
   detailVisible.value = true

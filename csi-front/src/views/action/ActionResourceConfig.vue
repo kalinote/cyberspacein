@@ -57,7 +57,7 @@
         </div>
       </div>
     </template>
-          <MobileActionResources v-if="isMobile || mobileResourceOverlayOpen" v-show="isMobile" ref="mobileResources" :active-tab="activeTab" :keyword="searchKeyword" :label="currentTabLabel" @overlay-change="mobileResourceOverlayOpen = $event" @changed="mobileResourceRevision++; hasPerm(PERM.operations.action.config.read) && fetchStatistics()" />
+          <MobileActionResources v-if="isMobile || mobileResourceOverlayOpen" v-show="isMobile" ref="mobileResources" :active-tab="activeTab" :keyword="searchKeyword" :label="currentTabLabel" @handle-detail="handleViewHandle" @overlay-change="mobileResourceOverlayOpen = $event" @changed="mobileResourceRevision++; hasPerm(PERM.operations.action.config.read) && fetchStatistics()" />
           <template v-if="!isMobile">
           <!-- 节点列表 -->
           <div v-if="activeTab === 'nodes'" class="space-y-4">
@@ -439,6 +439,43 @@
           </div>
           </template>
   </ConfigCenterLayout>
+
+  <el-dialog :model-value="!!componentDetail" title="基础组件详情" width="560px" @close="componentDetail = null">
+    <el-descriptions v-if="componentDetail" :column="1" border>
+      <el-descriptions-item label="组件名称">{{ componentDetail.name }}</el-descriptions-item>
+      <el-descriptions-item label="组件 ID">{{ componentDetail.id }}</el-descriptions-item>
+      <el-descriptions-item label="说明">{{ componentDetail.description || '—' }}</el-descriptions-item>
+      <el-descriptions-item label="最近状态">{{ getComponentStatusText(componentDetail.status) || '—' }}</el-descriptions-item>
+      <el-descriptions-item label="最近运行">{{ formatDateTime(componentDetail.last_run_at, { defaultValue: '未运行' }) }}</el-descriptions-item>
+      <el-descriptions-item label="运行次数">{{ componentDetail.total_runs }}</el-descriptions-item>
+      <el-descriptions-item label="平均耗时">{{ componentDetail.average_runtime }} 秒</el-descriptions-item>
+    </el-descriptions>
+  </el-dialog>
+
+  <el-dialog :model-value="!!handleDraft" title="节点接口详情" width="590px" :fullscreen="isMobile"
+    :close-on-click-modal="false" :close-on-press-escape="!handleBusy" :show-close="!handleBusy"
+    append-to-body destroy-on-close @close="handleDraft = null">
+    <template v-if="handleDraft">
+      <h3 class="font-semibold break-all">{{ handleDraft.handle_name }} · {{ handleDraft.type === 'reference' ? '引用类型' : '值类型' }}</h3>
+      <p class="my-2 text-sm break-all">接口 ID：{{ handleDraft.id }}</p>
+      <p class="mb-4 text-sm break-all">兼容接口：{{ handleDraft.other_compatible_interfaces?.join('、') || '无' }}</p>
+      <el-form :label-position="isMobile ? 'top' : 'left'" label-width="86px" :disabled="handleBusy || !hasPerm(PERM.operations.action.config.update)">
+        <el-form-item label="显示标签"><el-input v-model="handleDraft.label" maxlength="100" /></el-form-item>
+        <el-form-item label="颜色"><el-color-picker v-model="handleDraft.color" color-format="hex" /><span class="ml-3">{{ handleDraft.color }}</span></el-form-item>
+        <el-form-item label="自定义样式">
+          <KeyValueEditor v-model="handleDraft.custom_style" :disabled="handleBusy || !hasPerm(PERM.operations.action.config.update)" />
+        </el-form-item>
+      </el-form>
+    </template>
+    <template #footer>
+      <div :class="isMobile ? 'fixed bottom-0 inset-x-0 bg-white p-4 border-t flex justify-between' : 'flex justify-end gap-2'">
+        <el-button v-if="hasPerm(PERM.operations.action.config.delete)" type="danger" text :disabled="handleBusy" @click="submitHandle(true)">删除</el-button>
+        <el-button :disabled="handleBusy" @click="handleDraft = null">关闭</el-button>
+        <el-button v-if="hasPerm(PERM.operations.action.config.update)" type="primary" :loading="handleBusy" @click="submitHandle(false)">保存</el-button>
+      </div>
+      <div v-if="isMobile" class="h-16"></div>
+    </template>
+  </el-dialog>
 
     <!-- 新增行动节点弹窗 -->
     <el-dialog
@@ -1096,7 +1133,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onDeactivated, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import ConfigCenterLayout from '@/components/layout/ConfigCenterLayout.vue'
 import { findNavItemByKey } from '@/utils/configCenterNav'
@@ -1788,7 +1825,7 @@ const handleView = async (item) => {
       nodeDetailLoading.value = false
     }
   } else {
-    ElMessage.info(`查看组件: ${item.name}`)
+    componentDetail.value = item
   }
 }
 
@@ -2129,19 +2166,49 @@ const handleSubmitHandle = async () => {
   }
 }
 
-// 占位方法：查看接口详情，等待功能实现
+const componentDetail = ref(null)
+const handleDraft = ref(null)
+const handleBusy = ref(false)
+onDeactivated(() => {
+  componentDetail.value = null
+  handleDraft.value = null
+})
+
+/** """复制展示属性，避免修改或取消时污染列表。""" */
 const handleViewHandle = (handle) => {
-  ElMessage.info(`查看接口: ${handle.handle_name}`)
+  if (!hasPerm(PERM.operations.action.config.read)) return
+  handleDraft.value = { ...handle, custom_style: { ...handle.custom_style } }
 }
 
-// 占位方法：编辑接口，等待功能实现
-const handleEditHandle = (handle) => {
-  ElMessage.info(`编辑接口: ${handle.handle_name}`)
-}
-
-// 占位方法：删除接口，等待后端API完成
-const handleDeleteHandle = (handle) => {
-  ElMessage.info(`删除接口: ${handle.handle_name}`)
+/** """确认删除或提交展示属性，成功后刷新当前端的列表。""" */
+async function submitHandle(remove) {
+  const item = handleDraft.value
+  const permission = PERM.operations.action.config
+  if (!item || handleBusy.value || !hasPerm(remove ? permission.delete : permission.update)) return
+  if (!remove && (!item.label?.trim() || !item.color)) return ElMessage.warning('请填写标签并选择颜色')
+  handleBusy.value = true
+  try {
+    if (remove) {
+      await ElMessageBox.confirm(`确定删除接口“${item.handle_name}”？被引用的接口不能删除。`, '删除节点接口', {
+        type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+      })
+      if (item !== handleDraft.value) return
+      await actionApi.deleteNodeHandle(item.id)
+      if (handleList.value.length === 1 && handlePagination.value.page > 1) handlePagination.value.page--
+    } else {
+      const { label, color, custom_style } = item
+      await actionApi.updateNodeHandle(item.id, { label: label.trim(), color, custom_style })
+    }
+    handleDraft.value = null
+    ElMessage.success(remove ? '接口已删除' : '接口已更新')
+    if (isMobile.value) await mobileResources.value?.load()
+    else if (activeTab.value === 'nodeHandles') await fetchHandleList()
+    if (remove) await fetchStatistics()
+  } catch {
+    // 操作失败时保留草稿，错误由请求层展示。
+  } finally {
+    handleBusy.value = false
+  }
 }
 
 const fetchStatistics = async () => {

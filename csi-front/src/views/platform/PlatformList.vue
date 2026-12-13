@@ -21,6 +21,7 @@
             <p class="platform-mobile-description">{{ platform.description || '暂无描述' }}</p>
             <div v-if="platform.tags?.length" class="platform-mobile-tags"><el-tag v-for="tag in platform.tags.slice(0, 3)" :key="tag" size="small" effect="plain" :type="isSensitiveLabel(tag) ? 'danger' : 'info'">{{ tag }}</el-tag><span v-if="platform.tags.length > 3">+{{ platform.tags.length - 3 }}</span></div>
           </button>
+          <el-button v-if="hasPerm(PERM.operations.content.platform.delete)" text type="danger" :loading="deletingId === platform.id" @click="handleDeletePlatform(platform)">删除平台</el-button>
         </article>
       </div>
       <div v-if="!listError && pagination.total > pagination.pageSize" class="platform-mobile-pagination"><el-pagination :current-page="pagination.page" :page-size="pagination.pageSize" :total="pagination.total" :pager-count="5" layout="prev, pager, next" @current-change="handlePageChange" /></div>
@@ -44,9 +45,10 @@
             <label class="block text-sm font-medium text-gray-700 mb-2">搜索平台</label>
             <el-input
               v-model="searchKeyword"
-              placeholder="搜索平台名称、类型..."
+              placeholder="搜索平台名称或描述"
               clearable
-              @input="handleSearch"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
             >
               <template #prefix>
                 <Icon icon="mdi:magnify" class="text-gray-400" />
@@ -56,7 +58,7 @@
           <div>
             <label class="block text-sm font-medium text-gray-700 mb-2">状态筛选</label>
             <el-select
-              v-model="selectedStatus"
+              v-model="selectedStatus" @change="handleSearch"
               placeholder="全部状态"
               clearable
               class="w-full"
@@ -70,7 +72,7 @@
           <div>
             <label class="block text-sm font-medium text-gray-700 mb-2">类型筛选</label>
             <el-select
-              v-model="selectedType"
+              v-model="selectedType" @change="handleSearch"
               placeholder="全部类型"
               clearable
               class="w-full"
@@ -202,7 +204,7 @@
                   <template #icon><Icon icon="mdi:eye" /></template>
                   查看详情
                 </el-button>
-                <el-button type="danger" link size="small" @click="handleDeletePlatform(platform.id)">
+                <el-button v-if="hasPerm(PERM.operations.content.platform.delete)" type="danger" link size="small" :loading="deletingId === platform.id" @click="handleDeletePlatform(platform)">
                   <template #icon><Icon icon="mdi:delete" /></template>
                   删除
                 </el-button>
@@ -465,7 +467,8 @@ const fetchPlatformList = async () => {
       {
         page: pagination.value.page,
         page_size: pagination.value.pageSize,
-        ...(isMobile.value ? { search: searchKeyword.value.trim() || undefined, status: selectedStatus.value || undefined } : {}),
+        search: searchKeyword.value.trim() || undefined,
+        status: selectedStatus.value || undefined,
         type: selectedType.value || undefined
       }
     )
@@ -499,12 +502,8 @@ const handlePageSizeChange = (pageSize) => {
 }
 
 const handleSearch = () => {
-  if (isMobile.value) {
-    pagination.value.page = 1
-    fetchPlatformList()
-    return
-  }
-  ElMessage.info('搜索功能暂未实现')
+  pagination.value.page = 1
+  fetchPlatformList()
 }
 
 watch(filterVisible, visible => {
@@ -650,18 +649,25 @@ const handleViewDetail = (id) => {
   router.push(`/details/platform/${id}`)
 }
 
-const handleDeletePlatform = (id) => {
-  ElMessageBox.confirm(
-    '确定要删除该平台吗？此操作不可恢复。',
-    '确认删除',
-    {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      type: 'warning'
-    }
-  ).then(() => {
-    ElMessage.info('删除平台功能暂未实现')
-  }).catch(() => {})
+const deletingId = ref('')
+/** """确认后隐藏平台，保留历史内容。""" */
+const handleDeletePlatform = async (platform) => {
+  if (deletingId.value || !hasPerm(PERM.operations.content.platform.delete)) return
+  deletingId.value = platform.id
+  try {
+    await ElMessageBox.confirm(`删除平台“${platform.name}”？历史资料将保留，平台名称和网址仍会占用。`, '删除平台', {
+      confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning'
+    })
+    await platformApi.deletePlatform(platform.id)
+    ElMessage.success('平台已删除')
+    if (platformList.value.length === 1 && pagination.value.page > 1) pagination.value.page--
+    if (pageActive) await fetchPlatformList()
+    else reloadOnActivate = true
+  } catch {
+    // 取消时不修改列表，接口错误由请求层展示。
+  } finally {
+    deletingId.value = ''
+  }
 }
 
 const getStatusType = (status) => {

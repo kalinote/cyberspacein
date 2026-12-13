@@ -25,6 +25,7 @@
           {{ getActionOperationLabel(action.status, operation) }}
         </el-button>
       </template>
+      <el-button v-if="allowDelete && terminal && hasPerm(PERM.operations.action.instance.delete)" type="danger" text :disabled="disabled" @click="$emit('delete')">删除记录</el-button>
     </div>
   </article>
 </template>
@@ -37,8 +38,8 @@ import { PERM } from '@/utils/permissions'
 import { hasPerm } from '@/utils/permissionKit'
 import { getActionOperations, getActionOperationLabel } from './actionOperations'
 
-const props = defineProps({ action: { type: Object, required: true }, busy: Boolean, disabled: Boolean, showDetail: { type: Boolean, default: true }, interactive: { type: Boolean, default: true } })
-defineEmits(['view', 'operate'])
+const props = defineProps({ allowDelete: Boolean, action: { type: Object, required: true }, busy: Boolean, disabled: Boolean, showDetail: { type: Boolean, default: true }, interactive: { type: Boolean, default: true } })
+defineEmits(['view', 'operate', 'delete'])
 const progress = computed(() => Math.max(0, Math.min(100, Math.round(Number(props.action.progress) || 0))))
 const totalSteps = computed(() => props.action.totalSteps ?? props.action.total_steps ?? 0)
 const hasIssue = computed(() => [ACTION_STATUS.FAILED, ACTION_STATUS.TIMEOUT, ACTION_STATUS.CANCELLED, ACTION_STATUS.STOPPED].includes(props.action.status))

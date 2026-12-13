@@ -70,6 +70,7 @@ class BaseEntitySchema(BaseModel):
     subjective_rating: int | None = Field(default=None, description="主观评分，仅能由用户设置")
     clean_content: str | None = Field(default=None, description="正文内容")
     raw_content: str | None = Field(default=None, description="原始JSON或HTML")
+    safe_content_version: str | None = None
     safe_raw_content: str | None = Field(default=None, description="经过处理js和css后的安全网页内容，用于前端页面还原展示")
     is_highlighted: bool = Field(default=False, description="是否为重点目标")
     highlighted_at: datetime | None = Field(default=None, description="标记时间")

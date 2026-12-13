@@ -21,7 +21,7 @@
       <el-alert v-if="mobileHistoryError" :title="mobileHistoryError" type="error" :closable="false" show-icon class="mb-4" />
       <div v-loading="loading" class="mobile-action-list">
         <MobileActionCard v-for="action in actions" :key="action.id" :action="action" :busy="mobileBusyId === action.id" :disabled="Boolean(mobileBusyId)"
-          @view="viewActionDetail($event.id)" @operate="operateAction" />
+          @view="viewActionDetail($event.id)" @operate="operateAction" :allow-delete="!deletingId" @delete="deleteAction(action.id)" />
         <el-empty v-if="!loading && !mobileHistoryError && !actions.length" description="暂无符合条件的行动" :image-size="72" />
       </div>
       <div v-if="pagination.total" class="mobile-action-pagination">
@@ -328,7 +328,7 @@
                     <template #icon><Icon icon="mdi:stop" /></template>
                     停止
                   </el-button>
-                  <el-button type="danger" link size="small" @click.stop="deleteAction(action.id)">
+                  <el-button v-if="hasPerm(PERM.operations.action.instance.delete) && deletableStatuses.has(action.status)" :loading="deletingId === action.id" type="danger" link size="small" @click.stop="deleteAction(action.id)">
                     <template #icon><Icon icon="mdi:delete" /></template>
                     删除
                   </el-button>
@@ -448,7 +448,7 @@
                       <template #icon><Icon icon="mdi:stop" /></template>
                       停止
                     </el-button>
-                    <el-button type="danger" link size="small" @click="deleteAction(row.id)">
+                    <el-button v-if="hasPerm(PERM.operations.action.instance.delete) && deletableStatuses.has(row.status)" :loading="deletingId === row.id" type="danger" link size="small" @click="deleteAction(row.id)">
                       <template #icon><Icon icon="mdi:delete" /></template>
                       删除
                     </el-button>
@@ -493,6 +493,8 @@ import {
   getStatusDotClass,
   ACTION_STATUS
 } from '@/utils/action'
+import { PERM } from '@/utils/permissions'
+import { hasPerm } from '@/utils/permissionKit'
 import { actionApi } from '@/api/action'
 import { getPaginatedData } from '@/utils/request'
 import { useMobileViewport } from '@/composables/useMobileViewport'
@@ -562,7 +564,8 @@ const statistics = ref({
 })
 
 const actions = ref([])
-const locallyDeletedActionIds = new Set()
+const deletingId = ref('')
+const deletableStatuses = new Set([...REPLAYABLE_ACTION_STATUSES, ...UNSUCCESSFUL_TERMINAL_STATUSES])
 let isFetchingActions = false
 let fetchActionsQueued = false
 let queuedShowLoading = false
@@ -599,7 +602,6 @@ const fetchActions = async (showLoading = true) => {
     
     mobileHistoryError.value = ''
     actions.value = (result.items || [])
-      .filter(item => !locallyDeletedActionIds.has(item.id))
       .map(item => ({
         ...item,
         startTime: item.start_at || null,
@@ -735,26 +737,23 @@ const replayAction = async (action) => {
   }
 }
 
-// 占位方法：删除行动（仅本地删除），等待后端API完成
-const deleteAction = (actionId) => {
-  ElMessageBox.confirm(
-    '确定要删除此行动吗？此操作不可恢复。',
-    '确认删除',
-    {
-      confirmButtonText: '确定删除',
-      cancelButtonText: '取消',
-      type: 'warning'
-    }
-  ).then(() => {
-    const index = actions.value.findIndex(a => a.id === actionId)
-    if (index > -1) {
-      locallyDeletedActionIds.add(actionId)
-      actions.value.splice(index, 1)
-      ElMessage.success('行动已删除')
-    }
-  }).catch(() => {
-    ElMessage.info('已取消删除')
-  })
+/** """删除已结束行动，成功后重读列表和汇总。""" */
+const deleteAction = async (actionId) => {
+  if (deletingId.value || !hasPerm(PERM.operations.action.instance.delete)) return
+  deletingId.value = actionId
+  try {
+    await ElMessageBox.confirm('将永久删除该行动、子行动、运行记录和日志。保留蓝图、调度计划和采集结果。', '删除历史行动', {
+      confirmButtonText: '确定删除', cancelButtonText: '取消', type: 'warning'
+    })
+    await actionApi.deleteAction(actionId)
+    ElMessage.success('行动已删除')
+    if (actions.value.length === 1 && pagination.value.page > 1) pagination.value.page--
+    if (pageActive) await fetchActions(false)
+  } catch {
+    // 请求失败时保留原记录。
+  } finally {
+    deletingId.value = ''
+  }
 }
 
 let pollingInterval = null

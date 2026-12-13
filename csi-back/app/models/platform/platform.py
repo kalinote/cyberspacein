@@ -8,6 +8,7 @@ class PlatformModel(Document):
     平台信息模型
     """
     id: str = Field(alias="_id")
+    is_deleted: bool = False
     name: str = Field(description="平台名称")
     description: str = Field(description="平台描述")
     type: str = Field(description="平台类型")

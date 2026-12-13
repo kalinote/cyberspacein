@@ -1,6 +1,7 @@
 import { request } from '@/utils/request'
 
 export const platformApi = {
+  deletePlatform: id => request.delete(`/platform/${encodeURIComponent(id)}`),
   // 获取平台列表
   getPlatformList(params = { page: 1, page_size: 10 }) {
     return request.get('/platform/list', params)

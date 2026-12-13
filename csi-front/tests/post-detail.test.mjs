@@ -30,6 +30,7 @@ function harness(t, file, options = {}) {
     onMounted: callback => mounted.push(callback),
     onUnmounted: callback => hooks.push(callback),
     useRoute: () => route, useRouter: () => ({ back() {}, replace() {}, push: path => navigations.push(path) }),
+    useSafeContentSave: () => ({ savingContent: Vue.ref(false), handleSaveSafeContent: noop }),
     useMobileViewport: () => ({ isMobile: Vue.ref(Boolean(options.mobile)) }),
     useMinLg: () => ({ isLgUp: Vue.ref(!options.mobile) }),
     postApi: options.postApi || { getPostDetail: async () => ({ code: 0, data: post }) },

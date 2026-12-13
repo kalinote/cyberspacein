@@ -190,7 +190,8 @@
                                             格式化
                                         </el-button>
                                         <el-button
-                                            v-if="activeTab === 'safe-raw'"
+                                            v-if="activeTab === 'safe-raw' && hasPerm(PERM.operations.content.forum.update)"
+                                            :loading="savingContent"
                                             type="primary"
                                             size="small"
                                             @click="handleSaveSafeContent"
@@ -235,7 +236,7 @@
                                         <div
                                             ref="renderedContentRef"
                                             class="prose max-w-none forum-content marking-content select-text"
-                                            v-html="editableSafeRawContent"
+                                            v-html="safePreview"
                                             @mouseup="handleRenderedContentMouseUp"
                                             @touchend="handleRenderedContentMouseUp"
                                         ></div>
@@ -262,7 +263,7 @@
                                         <MonacoEditor
                                             ref="safeRawEditorRef"
                                             v-model="editableSafeRawContent"
-                                            :read-only="false"
+                                            :read-only="!hasPerm(PERM.operations.content.forum.update)"
                                             language="html"
                                         />
                                     </el-tab-pane>
@@ -582,8 +583,11 @@ import AgentApprovalPanel from '@/components/agent/approval/AgentApprovalPanel.v
 import { useAgentSessionStream } from '@/composables/useAgentSessionStream'
 import { forumApi } from '@/api/forum'
 import { agentApi } from '@/api/agent'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { useSafeContentSave } from '@/composables/useSafeContentSave'
 import { formatDateTime } from '@/utils/action'
+import { hasPerm } from '@/utils/permissionKit'
+import { PERM } from '@/utils/permissions'
 import { convertRelativeLinks } from '@/utils/linkProcessor'
 import { useMarkingHandler } from '@/composables/useMarkingHandler'
 import { useHighlight } from '@/composables/useHighlight'
@@ -959,12 +963,7 @@ const forumInfoItems = computed(() => {
     return items
 })
 
-const handleSaveSafeContent = async () => {
-    await ElMessageBox.alert('后端接口尚未实现，保存功能暂不可用', '提示', {
-        confirmButtonText: '确定',
-        type: 'info'
-    }).catch(() => {})
-}
+const { savingContent, safePreview, handleSaveSafeContent } = useSafeContentSave(forumApi, uuid, forumData, editableSafeRawContent)
 
 const handleFormat = async () => {
     if (activeTab.value === 'safe-raw' && safeRawEditorRef.value) {

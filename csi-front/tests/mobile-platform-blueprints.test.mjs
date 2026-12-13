@@ -194,3 +194,27 @@ test('异步准备封装与另一蓝图发布使用独立目标，不能串写�
   assert.equal(writes[0].id, '待封装蓝图')
   assert.equal(page.selectedBlueprintForRelease.value.id, '待发布蓝图')
 })
+
+for (const mobile of [true, false]) {
+  test(`${mobile ? '手机' : '桌面'}平台筛选及删除成功后重新查询，失败时保留列表`, async t => {
+    const calls = []
+    const item = { id: 'p', name: '示例' }
+    let blocked = true
+    const { page, messages } = harness(t, 'views/platform/PlatformList.vue', { mobile, platformApi: {
+      getPlatformList: async params => { calls.push(params); return paginated(blocked ? [item] : []) },
+      deletePlatform: async id => { assert.equal(id, item.id); if (blocked) throw new Error('仍有关联账号') }
+    } })
+    page.searchKeyword.value = ' 示例 '
+    page.selectedStatus.value = '活跃'
+    page.selectedType.value = 'forum'
+    await page.fetchPlatformList()
+    await page.handleDeletePlatform(item)
+    assert.equal(page.platformList.value.length, 1)
+    assert.equal(messages.length, 0)
+    blocked = false
+    await page.handleDeletePlatform(item)
+    assert.deepEqual(calls[1], { page: 1, page_size: 10, search: '示例', status: '活跃', type: 'forum' })
+    assert.equal(page.platformList.value.length, 0)
+    assert.deepEqual(messages, ['平台已删除'])
+  })
+}

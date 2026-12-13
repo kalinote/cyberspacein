@@ -1,5 +1,6 @@
 from loguru import logger
-from fastapi import APIRouter
+from app.service.safe_content import SafeContentEdit, read_safe_content, save_safe_content
+from fastapi import Request, APIRouter
 from elasticsearch.exceptions import NotFoundError
 
 from app.db.elasticsearch import get_es
@@ -16,6 +17,12 @@ router = APIRouter(
     prefix="/article",
     tags=["article"],
 )
+
+@router.put("/{uuid}/safe-content", response_model=ApiResponseSchema[dict], summary="保存安全内容修订")
+async def update_safe_content(uuid: str, data: SafeContentEdit, request: Request):
+    """在当前内容类型下保存安全内容。"""
+    return await save_safe_content("article", uuid, data, request)
+
 
 @router.get("/detail/{uuid}", response_model=ApiResponseSchema[ArticleSchema], summary="获取文章详情")
 async def get_article_detail(uuid: str):
@@ -66,7 +73,7 @@ async def get_article_detail(uuid: str):
             title=source_data.get("title"),
             clean_content=source_data.get("clean_content"),
             raw_content=source_data.get("raw_content"),
-            safe_raw_content=source_data.get("safe_raw_content"),
+            **await read_safe_content("article", uuid, source_data),
             cover_image=source_data.get("cover_image"),
             likes=source_data.get("likes"),
             is_highlighted=source_data.get("is_highlighted", False),

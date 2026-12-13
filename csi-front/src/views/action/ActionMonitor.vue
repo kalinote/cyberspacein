@@ -3,6 +3,11 @@
     <Header />
     <main v-if="isMobile" class="mobile-action-page">
       <h1>行动任务</h1>
+      <dl class="my-3 grid grid-cols-3 gap-2 text-center">
+        <div class="rounded-xl bg-blue-50 py-2"><dt class="text-xs text-gray-600">蓝图</dt><dd class="text-lg font-semibold text-blue-700">{{ counts.blueprints ?? '—' }}</dd></div>
+        <div class="rounded-xl bg-blue-50 py-2"><dt class="text-xs text-gray-600">执行中</dt><dd class="text-lg font-semibold text-blue-700">{{ counts.running ?? '—' }}</dd></div>
+        <div class="rounded-xl bg-blue-50 py-2"><dt class="text-xs text-gray-600">已完成</dt><dd class="text-lg font-semibold text-blue-700">{{ counts.completed ?? '—' }}</dd></div>
+      </dl>
       <p class="mobile-action-intro">优先跟进运行中的行动，查看异常和执行结果。</p>
       <div class="mobile-action-shortcuts">
         <router-link v-if="hasPerm(PERM.pages.action.history.access)" to="/action/history">全部行动与异常</router-link>
@@ -42,8 +47,7 @@
                 </div>
                 <div>
                   <p class="text-sm text-gray-500">蓝图数量</p>
-                  <!-- 占位数据，等待后端API完成 -->
-                  <p class="text-xl font-bold text-gray-900">328</p>
+                  <p class="text-xl font-bold text-gray-900">{{ counts.blueprints ?? '—' }}</p>
                 </div>
               </div>
               <div class="bg-white rounded-xl p-4 shadow-sm border border-blue-100 flex items-center space-x-3">
@@ -52,8 +56,7 @@
                 </div>
                 <div>
                   <p class="text-sm text-gray-500">执行中行动</p>
-                  <!-- 占位数据，等待后端API完成 -->
-                  <p class="text-xl font-bold text-gray-900">12</p>
+                  <p class="text-xl font-bold text-gray-900">{{ counts.running ?? '—' }}</p>
                 </div>
               </div>
               <div class="bg-white rounded-xl p-4 shadow-sm border border-blue-100 flex items-center space-x-3">
@@ -62,8 +65,7 @@
                 </div>
                 <div>
                   <p class="text-sm text-gray-500">已完成行动</p>
-                  <!-- 占位数据，等待后端API完成 -->
-                  <p class="text-xl font-bold text-gray-900">47</p>
+                  <p class="text-xl font-bold text-gray-900">{{ counts.completed ?? '—' }}</p>
                 </div>
               </div>
             </div>
@@ -404,6 +406,7 @@ import { actionApi } from '@/api/action'
 import { actionScheduleApi } from '@/api/actionSchedule'
 import { ACTION_STATUS, getActionStatusIcon, cronToDescription, formatDateTime, formatDuration as formatScheduleDuration } from '@/utils/action'
 import { buildActionRunRequest } from '@/utils/action/run'
+import { useOverviewCounts } from '@/composables/useOverviewCounts'
 import { PERM } from '@/utils/permissions'
 import { hasPerm } from '@/utils/permissionKit'
 import { useMobileViewport } from '@/composables/useMobileViewport'
@@ -414,6 +417,10 @@ import '@/components/action/mobile/mobile-action.css'
 defineOptions({ name: 'Action' })
 
 const router = useRouter()
+const { counts, refresh: refreshCounts } = useOverviewCounts([
+  { permission: PERM.operations.action.blueprint.read, fetch: () => actionApi.getBlueprintsBaseInfo({ page: 1, page_size: 1 }), fields: { blueprints: 'total' } },
+  { permission: PERM.operations.action.instance.read, fetch: () => actionApi.getActionHistorySummary(), fields: { running: 'running', completed: 'completed' } }
+])
 const { isMobile } = useMobileViewport()
 const { busyId: mobileBusyId, operateAction } = useMobileActionOperations({ onUpdated: () => fetchRunningActions() })
 const blueprintDialogVisible = ref(false)
@@ -636,6 +643,7 @@ async function handleDeleteBlueprint(blueprint) {
   try {
     await actionApi.deleteBlueprint(blueprint.id)
     ElMessage.success('蓝图及历史行动已删除')
+    refreshCounts(true)
     await fetchCommonBlueprints()
   } catch {
     // 请求层统一展示后端错误信息
@@ -692,6 +700,7 @@ async function fetchRunningActions() {
       page += 1
     } while (page <= totalPages)
     mobileRunningError.value = ''
+    counts.value.running = items.length
     runningActions.value = items.map(item => ({
       ...item,
       startTime: item.start_at || null,

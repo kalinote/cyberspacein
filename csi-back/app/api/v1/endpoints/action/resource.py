@@ -369,14 +369,16 @@ async def get_base_components(
 
     results = []
     for component in components:
+        stats = component.get("stat") or {}
+        last_task = stats.get("last_task") or {}
         results.append(BaseComponent(
             id=component["_id"],
             name=component["name"],
-            description=component["description"],
-            status=component["stat"].get("last_task", {}).get("status", "unknown"),
-            last_run_at=component["stat"].get("last_task", {}).get("create_ts", None),
-            total_runs=component["stat"].get("tasks", None),
-            average_runtime=component["stat"].get("average_total_duration", None),
+            description=component.get("description") or "",
+            status=last_task.get("status") or "unknown",
+            last_run_at=last_task.get("create_ts"),
+            total_runs=stats.get("tasks") or 0,
+            average_runtime=stats.get("average_total_duration") or 0.0,
         ))
 
     return PageResponseSchema.create(results, len(components), params.page, params.page_size)

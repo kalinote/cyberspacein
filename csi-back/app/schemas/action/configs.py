@@ -11,6 +11,14 @@ class ActionNodesHandleConfigRequest(BaseModel):
     other_compatible_interfaces: list[str] = Field(default=[], description="其他兼容接口id列表")
     custom_style: dict[str, Any] | None = None
     
+class HandleDisplayUpdate(BaseModel, extra="forbid"):
+    """只允许修改节点接口的展示属性。"""
+
+    label: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+    custom_style: dict[str, Any] | None = None
+
+
 class ActionNodesHandleConfigResponse(ActionNodesHandleConfigRequest):
     id: str = Field(description="handle配置ID")
     

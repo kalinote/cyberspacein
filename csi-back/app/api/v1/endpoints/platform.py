@@ -1,3 +1,4 @@
+from datetime import datetime
 from loguru import logger
 import re
 from fastapi import APIRouter, Depends, Query
@@ -13,6 +14,7 @@ from app.schemas.platform import PlatformBaseInfoSchema, PlatformCreateRequestSc
 from app.schemas.general import PageParamsSchema, PageResponseSchema
 from app.schemas.response import ApiResponseSchema
 from app.models.platform.platform import PlatformModel
+from app.models.action.accounts import AccountModel
 from app.utils.id_lib import generate_id
 from app.utils.async_fetch import async_download_file
 from app.utils.file_security import validate_image_file, get_file_extension_from_mime, calculate_file_hash
@@ -117,6 +119,25 @@ async def create_platform(data: PlatformCreateRequestSchema):
     
     return ApiResponseSchema.success(data=PlatformBaseInfoSchema.from_doc(platform_model))
 
+@router.delete("/{platform_id}", response_model=ApiResponseSchema[None], summary="软删除平台")
+async def delete_platform(platform_id: str):
+    """隐藏未绑定采集账号的平台，保留历史资料关联。"""
+    if await AccountModel.find_one({"platform_id": platform_id, "is_deleted": {"$ne": True}}):
+        return ApiResponseSchema.error(code=240423, message="平台仍有关联采集账号，请先移除账号")
+    result = await PlatformModel.get_motor_collection().update_one(
+        {"_id": platform_id, "is_deleted": {"$ne": True}},
+        {"$set": {"is_deleted": True, "updated_at": datetime.now()}},
+    )
+    if not result.matched_count:
+        return ApiResponseSchema.error(code=240407, message="平台不存在或已删除")
+    if await AccountModel.find_one({"platform_id": platform_id, "is_deleted": {"$ne": True}}):
+        await PlatformModel.get_motor_collection().update_one(
+            {"_id": platform_id}, {"$set": {"is_deleted": False}}
+        )
+        return ApiResponseSchema.error(code=240423, message="平台刚刚绑定了采集账号，已取消删除")
+    return ApiResponseSchema.success(message="平台已删除")
+
+
 @router.get("/list", response_model=PageResponseSchema[PlatformBaseInfoSchema], summary="获取平台列表")
 async def get_platform_list(
     params: PageParamsSchema = Depends(),
@@ -127,7 +148,7 @@ async def get_platform_list(
 ):
     skip = (params.page - 1) * params.page_size
     
-    query_filters = {}
+    query_filters = {"is_deleted": {"$ne": True}}
     if type:
         query_filters["type"] = type
     if status:
@@ -142,10 +163,7 @@ async def get_platform_list(
             {"description": {"$regex": search_pattern}}
         ]
     
-    if query_filters:
-        query = PlatformModel.find(query_filters)
-    else:
-        query = PlatformModel.find_all()
+    query = PlatformModel.find(query_filters)
     
     total = await query.count()
     platforms = await query.skip(skip).limit(params.page_size).to_list()
@@ -192,13 +210,13 @@ async def get_platform_new_data_status(
 
 @router.get("/filter/platforms", response_model=ApiResponseSchema[List[PlatformFilterItemSchema]], summary="平台过滤器列表")
 async def get_platform_filter_list():
-    platforms = await PlatformModel.find_all().to_list()
+    platforms = await PlatformModel.find({"is_deleted": {"$ne": True}}).to_list()
     results = [PlatformFilterItemSchema.from_doc(p) for p in platforms]
     return ApiResponseSchema.success(data=results)
 
 
 @router.get("/filter/sub_category", response_model=ApiResponseSchema[List[str]], summary="子分类过滤器列表")
 async def get_platform_sub_category_filter():
-    values = await PlatformModel.distinct("sub_category")
+    values = await PlatformModel.distinct("sub_category", filter={"is_deleted": {"$ne": True}})
     result = sorted({v for v in values if v})
     return ApiResponseSchema.success(data=result)

@@ -7,9 +7,9 @@ const source = readFileSync(new URL('../src/views/agent/AgentMonitor.vue', impor
 const fetchCode = source.slice(source.indexOf('async function fetchAgentList()'), source.indexOf('function goToEngineConfig()'))
 const createFetcher = new Function('agentApi', 'ref', `
     let agentListRequest = 0;
-    const agentList = ref([{ id: '已加载引擎' }]), agentListLoading = ref(false), agentListError = ref(''), isMobile = ref(true);
+    const agentTotal = ref(null), agentList = ref([{ id: '已加载引擎' }]), agentListLoading = ref(false), agentListError = ref(''), isMobile = ref(true);
     ${fetchCode}
-    return { fetchAgentList, agentList, agentListLoading, agentListError };
+    return { fetchAgentList, agentTotal, agentList, agentListLoading, agentListError };
 `)
 
 test('手机引擎加载失败保留既有资料并提供明确错误状态', async () => {
@@ -33,8 +33,10 @@ test('引擎有效空结果与重试成功不会留下失败状态', async () =>
     response = { code: 0, data: { items: [], total: 0 } }
     await state.fetchAgentList()
     assert.equal(state.agentListError.value, '')
+    assert.equal(state.agentTotal.value, 0)
     assert.deepEqual(state.agentList.value, [])
     response = { code: 0, data: { items: [{ id: '最新引擎' }], total: 1 } }
     await state.fetchAgentList()
+    assert.equal(state.agentTotal.value, 1)
     assert.deepEqual(state.agentList.value, [{ id: '最新引擎' }])
 })

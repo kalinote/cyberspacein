@@ -3,9 +3,12 @@ from fastapi import APIRouter, Depends
 from app.models.action.accounts import AccountModel
 from app.models.action.configs import ActionNodesHandleConfigModel
 from app.models.action.node import ActionNodeModel
+from app.models.action.blueprint import ActionBlueprintModel
+from app.models.action.blueprint_revision import ActionBlueprintRevisionModel
 from app.models.action.sandbox import SandboxModel
 from app.schemas.constants import ActionNodeTypeEnum
 from app.schemas.action.configs import (
+    HandleDisplayUpdate,
     ActionConfigsStatisticsResponse,
     ActionHandleOptionResponse,
     ActionNodesHandleConfigAllResponse,
@@ -79,6 +82,7 @@ async def get_node_configs_handles(
             type=handle.type,
             label=handle.label,
             color=handle.color,
+            other_compatible_interfaces=handle.other_compatible_interfaces,
             custom_style=unpack_dict(handle.custom_style)
         ))
     return PageResponseSchema.create(results, total, params.page, params.page_size)
@@ -119,3 +123,56 @@ async def create_node_configs_handle(data: ActionNodesHandleConfigRequest):
 async def get_node_type_filter_list():
     data = [{e.label: e.value} for e in ActionNodeTypeEnum]
     return ApiResponseSchema.success(data=data)
+
+
+@router.patch("/handles/{handle_id}", response_model=ApiResponseSchema[None], summary="编辑接口展示属性")
+async def update_handle(handle_id: str, data: HandleDisplayUpdate):
+    """保留接口标识、类型和连接兼容规则。"""
+    fields = {
+        "label": data.label.strip(),
+        "color": data.color,
+        "custom_style": [entry.model_dump() for entry in pack_dict(data.custom_style)],
+    }
+    result = await ActionNodesHandleConfigModel.get_motor_collection().update_one(
+        {"_id": handle_id}, {"$set": fields}
+    )
+    if not result.matched_count:
+        return ApiResponseSchema.error(code=240409, message="接口不存在或已删除")
+    await ActionInstanceService._clear_cache("handle", handle_id)
+    return ApiResponseSchema.success(message="接口已更新")
+
+
+@router.delete("/handles/{handle_id}", response_model=ApiResponseSchema[None], summary="删除未引用的节点接口")
+async def delete_handle(handle_id: str):
+    """检查节点、兼容接口和蓝图引用后删除接口。
+
+    Args:
+        handle_id: 连接点配置 ID。
+
+    Returns:
+        删除结果或仍在引用该接口的资源类型。
+    """
+    fields = ("handle_config_id", "interface_type_id", "compatible_interface_type_ids")
+    if await ActionNodesHandleConfigModel.find_one({"other_compatible_interfaces": handle_id}):
+        return ApiResponseSchema.error(code=240423, message="其他接口仍引用此兼容配置")
+    if await ActionNodeModel.find_one({
+        "is_deleted": {"$ne": True},
+        "$or": [{f"handles.{key}": handle_id} for key in (*fields, "id")],
+    }):
+        return ApiResponseSchema.error(code=240423, message="节点仍在使用此接口")
+    for model, graph, interface in (
+        (ActionBlueprintModel, "graph", "interface"),
+        (ActionBlueprintRevisionModel, "graph_snapshot", "interface_snapshot"),
+    ):
+        paths = [f"{interface}.{side}.{key}" for side in ("inputs", "outputs") for key in fields]
+        paths.append(f"{graph}.nodes.data.instance_config.public_handle_config_id")
+        if await model.find_one({"$or": [{path: handle_id} for path in paths]}):
+            return ApiResponseSchema.error(code=240423, message="蓝图或已发布版本仍在使用此接口")
+    removed = await ActionNodesHandleConfigModel.get_motor_collection().find_one_and_delete(
+        {"_id": handle_id}, projection={"handle_name": 1}
+    )
+    if not removed:
+        return ApiResponseSchema.error(code=240409, message="接口不存在或已删除")
+    await ActionInstanceService._clear_cache("handle", handle_id)
+    await ActionInstanceService._clear_cache("handle_name", removed["handle_name"])
+    return ApiResponseSchema.success(message="接口已删除")

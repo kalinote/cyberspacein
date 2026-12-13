@@ -4,6 +4,11 @@
 
         <header v-if="isMobile" class="mobile-agent-heading">
             <h1>分析中心</h1>
+      <dl class="my-3 grid grid-cols-3 gap-2 text-center">
+        <div class="rounded-xl bg-blue-50 py-2"><dt class="text-xs text-gray-600">人格设定</dt><dd class="text-lg font-semibold text-blue-700">{{ counts.soul ?? '—' }}</dd></div>
+        <div class="rounded-xl bg-blue-50 py-2"><dt class="text-xs text-gray-600">提示词模板</dt><dd class="text-lg font-semibold text-blue-700">{{ counts.templates ?? '—' }}</dd></div>
+        <div class="rounded-xl bg-blue-50 py-2"><dt class="text-xs text-gray-600">分析引擎</dt><dd class="text-lg font-semibold text-blue-700">{{ agentTotal ?? '—' }}</dd></div>
+      </dl>
             <p>选择引擎开始分析，或继续已有会话。</p>
             <button v-if="hasPerm(PERM.pages.agent.sessions.visible)" type="button" :disabled="!canViewSessions" @click="canViewSessions && router.push({ name: 'agent-session-list' })"><Icon icon="mdi:message-text-outline" /> 查看分析会话 <Icon icon="mdi:chevron-right" /></button>
         </header>
@@ -23,7 +28,7 @@
                                 </div>
                                 <div>
                                     <p class="text-sm text-gray-500">人格设定</p>
-                                    <p class="text-xl font-bold text-gray-900">10</p>
+                                    <p class="text-xl font-bold text-gray-900">{{ counts.soul ?? '—' }}</p>
                                 </div>
                             </div>
                             <div
@@ -33,7 +38,7 @@
                                 </div>
                                 <div>
                                     <p class="text-sm text-gray-500">提示词模板</p>
-                                    <p class="text-xl font-bold text-gray-900">5</p>
+                                    <p class="text-xl font-bold text-gray-900">{{ counts.templates ?? '—' }}</p>
                                 </div>
                             </div>
                             <div
@@ -43,7 +48,7 @@
                                 </div>
                                 <div>
                                     <p class="text-sm text-gray-500">分析引擎</p>
-                                    <p class="text-xl font-bold text-gray-900">2</p>
+                                    <p class="text-xl font-bold text-gray-900">{{ agentTotal ?? '—' }}</p>
                                 </div>
                             </div>
                         </div>
@@ -331,7 +336,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onActivated, onDeactivated } from 'vue'
 import { useRouter } from 'vue-router'
 import Header from '@/components/Header.vue'
 import { Icon } from '@iconify/vue'
@@ -340,14 +345,20 @@ import { agentApi } from '@/api/agent'
 import { formatDateTime } from '@/utils/action'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import { hasPerm } from '@/utils/permissionKit'
+import { useOverviewCounts } from '@/composables/useOverviewCounts'
 import { PERM } from '@/utils/permissions'
 
 defineOptions({ name: 'AgentMonitor' })
 
 const router = useRouter()
+const { counts } = useOverviewCounts([
+  { permission: PERM.operations.agent.systemPrompt.read, fetch: () => agentApi.getSystemPromptList({ page: 1, page_size: 1, type: 'soul' }), fields: { soul: 'total' } },
+  { permission: PERM.operations.agent.promptTemplate.read, fetch: () => agentApi.getPromptTemplateList({ page: 1, page_size: 1 }), fields: { templates: 'total' } }
+])
 const { isMobile } = useMobileViewport()
 const canViewSessions = computed(() => hasPerm(PERM.pages.agent.sessions.access) && hasPerm(PERM.operations.agent.session.read))
 const statsTimeRange = ref('week')
+const agentTotal = ref(null)
 const agentList = ref([])
 const agentListLoading = ref(false)
 const agentListError = ref('')
@@ -394,9 +405,11 @@ async function fetchAgentList() {
             ? response.data
             : Array.isArray(response?.items) && typeof response.total === 'number' ? response : null
         if (!data || !Array.isArray(data.items)) throw new Error('引擎列表返回无效')
+        agentTotal.value = data.total
         agentList.value = data.items
     } catch {
         if (requestId !== agentListRequest) return
+        agentTotal.value = null
         agentListError.value = '分析引擎加载失败，请重新加载'
         if (!isMobile.value) agentList.value = []
     } finally {
@@ -432,10 +445,17 @@ function handleAgentStarted({ agentId, sessionId }) {
     })
 }
 
-onMounted(() => {
+let overviewActive = false
+/** 缓存页再次进入时重新读取引擎总数和可运行选项。 */
+function loadOverview() {
+    if (overviewActive) return
+    overviewActive = true
     fetchAgentList()
     loadAgentOptions()
-})
+}
+onMounted(loadOverview)
+onActivated(loadOverview)
+onDeactivated(() => { overviewActive = false })
 const agentStats = ref([
                 {
                     type: '网络安全',

@@ -2,6 +2,12 @@ import re
 from datetime import datetime
 from typing import List
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
+from elasticsearch import ApiError
+from app.core.config import settings
+from app.db.elasticsearch import get_es
+from app.models.action.debug_output_run import DebugOutputRunModel
+from app.models.action.entity_content_analysis_run import EntityContentAnalysisRunModel
+from app.models.action.reference_bridge import ReferenceBridgeModel
 from app.models.action.action import ActionInstanceModel, ActionInstanceNodeModel
 from app.models.action.component_run import ComponentRunModel
 from app.models.action.node_execution import ActionNodeExecutionModel
@@ -198,6 +204,84 @@ async def get_action_history_summary():
             failed=failed,
         )
     )
+
+
+@router.delete("/instances/{action_id}", response_model=ApiResponseSchema[None], summary="删除历史行动")
+async def delete_action_instance(action_id: str):
+    """按根行动清理运行记录，不删除蓝图、调度计划和采集结果。
+
+    Args:
+        action_id: 普通行动实例 ID。
+
+    Returns:
+        删除结果。队列、组件或子流程未结束时拒绝清理。
+    """
+    root = await ActionInstanceModel.find_one({"_id": action_id})
+    if not root:
+        return ApiResponseSchema.error(code=240409, message="行动不存在或已删除")
+    if root.parent_action_id or root.visibility == ActionVisibilityEnum.EMBEDDED:
+        return ApiResponseSchema.error(code=240423, message="嵌入式行动只能随父行动删除")
+
+    scope = {"$or": [{"_id": action_id}, {"root_action_id": action_id}]}
+    terminal = [
+        ActionFlowStatusEnum.COMPLETED, ActionFlowStatusEnum.PARTIALLY_COMPLETED,
+        ActionFlowStatusEnum.FAILED, ActionFlowStatusEnum.CANCELLED,
+        ActionFlowStatusEnum.TIMEOUT, ActionFlowStatusEnum.STOPPED,
+    ]
+    if await ActionInstanceModel.find_one({**scope, "status": {"$nin": terminal}}):
+        return ApiResponseSchema.error(code=240423, message="行动或子行动尚未结束")
+    if await ActionInstanceModel.find_one({
+        **scope, "queue_cleanup_state": {"$exists": True, "$ne": "completed"},
+    }):
+        return ApiResponseSchema.error(code=240423, message="行动队列尚未清理完成")
+    ids = await ActionInstanceModel.distinct("_id", filter=scope)
+    if action_id not in ids:
+        return ApiResponseSchema.error(code=240409, message="行动已删除")
+    selected = {"$in": ids}
+    runs = {"action_id": selected}
+    if await ComponentRunModel.find_one({
+        **runs, "status": {"$nin": ["succeeded", "failed", "cancelled", "timed_out"]},
+    }):
+        return ApiResponseSchema.error(code=240423, message="行动仍有组件未结束")
+    for model in (DebugOutputRunModel, EntityContentAnalysisRunModel):
+        if await model.find_one({**runs, "active": True}):
+            return ApiResponseSchema.error(code=240423, message="行动仍有后台任务未结束")
+    if await ReferenceBridgeModel.find_one({
+        "parent_action_id": selected, "status": {"$in": ["pending", "running"]},
+    }):
+        return ApiResponseSchema.error(code=240423, message="子行动数据传输尚未结束")
+    if await ActionNodeExecutionModel.find_one({
+        "child_action_id": selected,
+        "status": {"$nin": [
+            ActionInstanceNodeStatusEnum.COMPLETED, ActionInstanceNodeStatusEnum.FAILED,
+            ActionInstanceNodeStatusEnum.CANCELLED, ActionInstanceNodeStatusEnum.TIMEOUT,
+        ]},
+    }):
+        return ApiResponseSchema.error(code=240423, message="嵌入式行动仍在等待父流程对账")
+
+    # 先清日志，保留根记录到最后，便于失败后重试。
+    es = get_es()
+    if es is None:
+        return ApiResponseSchema.error(code=250001, message="日志服务不可用，暂时无法删除")
+    for offset in range(0, len(ids), 10000):
+        try:
+            result = await es.delete_by_query(
+                index=settings.COMPONENT_LOG_DATA_STREAM,
+                query={"terms": {"action_id": ids[offset:offset + 10000]}},
+                refresh=True,
+            )
+            if result.get("failures") or result.get("timed_out") or result.get("version_conflicts"):
+                return ApiResponseSchema.error(code=250002, message="日志清理未完成，请重试")
+        except ApiError as exc:
+            if exc.status_code != 404:
+                raise
+    for model in (ComponentRunModel, DebugOutputRunModel, EntityContentAnalysisRunModel,
+                  ActionNodeExecutionModel, ActionInstanceNodeModel):
+        await model.find(runs).delete()
+    await ReferenceBridgeModel.find({"parent_action_id": selected}).delete()
+    await ActionInstanceModel.find({"root_action_id": action_id, "_id": {"$ne": action_id}}).delete()
+    await root.delete()
+    return ApiResponseSchema.success(message="行动已删除")
 
 
 @router.get("/detail/{action_id}", response_model=ApiResponseSchema[ActionDetailResponse], summary="获取行动详情")

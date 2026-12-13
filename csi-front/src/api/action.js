@@ -1,6 +1,9 @@
 import { request } from '@/utils/request'
 
 export const actionApi = {
+  deleteAction: id => request.delete(`/action/instances/${encodeURIComponent(id)}`),
+  updateNodeHandle: (id, data) => request.patch(`/action/configs/handles/${encodeURIComponent(id)}`, data),
+  deleteNodeHandle: id => request.delete(`/action/configs/handles/${encodeURIComponent(id)}`),
   // 获取基础构建列表
   getBaseComponents(params = { page: 1, page_size: 10 }) {
     return request.get('/action/resource/base_components', params)

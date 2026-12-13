@@ -33,7 +33,7 @@ async def create_account(
     data: AccountCreateRequest,
     current_user: UserModel = Depends(get_current_user),
 ):
-    platform = await PlatformModel.find_one({"_id": data.platform_id})
+    platform = await PlatformModel.find_one({"_id": data.platform_id, "is_deleted": {"$ne": True}})
     if not platform:
         return ApiResponseSchema.error(code=240407, message=f"平台不存在，ID: {data.platform_id}")
 
@@ -58,6 +58,10 @@ async def create_account(
         environment=environment,
     )
     await account.insert()
+    # 创建与平台删除并发时，撤回尚未返回给用户的新账号。
+    if not await PlatformModel.find_one({"_id": data.platform_id, "is_deleted": {"$ne": True}}):
+        await account.delete()
+        return ApiResponseSchema.error(code=240407, message="平台已删除，请重新选择")
     include_secrets = await has_backend_permissions(current_user, ["operation:action:account-secret:read"])
     return ApiResponseSchema.success(data=AccountResponse.from_doc(account, include_secrets=include_secrets))
 

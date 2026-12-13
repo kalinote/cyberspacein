@@ -91,10 +91,10 @@ export const PERM = Object.freeze({
       }
     },
     content: {
-      article: { read: 'operation:content:article:read' },
+      article: { read: 'operation:content:article:read', update: 'operation:content:article:update' },
       post: { read: 'operation:content:post:read' },
-      forum: { read: 'operation:content:forum:read' },
-      platform: { read: 'operation:content:platform:read', create: 'operation:content:platform:create' }
+      forum: { read: 'operation:content:forum:read', update: 'operation:content:forum:update' },
+      platform: { read: 'operation:content:platform:read', delete: 'operation:content:platform:delete', create: 'operation:content:platform:create' }
     },
     target: {
       highlight: { update: 'operation:target:highlight:update' },
@@ -107,7 +107,7 @@ export const PERM = Object.freeze({
       }
     },
     action: {
-      instance: { read: 'operation:action:instance:read', execute: 'operation:action:instance:execute' },
+      instance: { read: 'operation:action:instance:read', delete: 'operation:action:instance:delete', execute: 'operation:action:instance:execute' },
       blueprint: {
         read: 'operation:action:blueprint:read',
         create: 'operation:action:blueprint:create',
@@ -122,7 +122,7 @@ export const PERM = Object.freeze({
         nativeStatusUpdate: 'operation:action:native-node-status:update',
         delete: 'operation:action:node:delete'
       },
-      config: { read: 'operation:action:config:read', create: 'operation:action:config:create' },
+      config: { read: 'operation:action:config:read', delete: 'operation:action:config:delete', update: 'operation:action:config:update', create: 'operation:action:config:create' },
       schedule: {
         read: 'operation:action:schedule:read',
         create: 'operation:action:schedule:create',

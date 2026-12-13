@@ -1,4 +1,4 @@
-version: "2026-07-29.1"
+version: "2026-12-13.1"
 
 # 新增权限维护说明：
 # 1. 页面权限使用 page:<模块>[:<页面或Tab>]:visible/access，仅控制前端展示和访问，backend_enforced 必须为 false。
@@ -99,9 +99,12 @@ permissions:
   - {code: "operation:search:template:update", name: "更新检索模板", module: "search", resource: "template", description: "更新检索模板", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:search:template:delete", name: "删除检索模板", module: "search", resource: "template", description: "删除检索模板", tags: [delete], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:article:read", name: "读取文章", module: "content", resource: "article", description: "读取文章详情", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:content:article:update", name: "更新文章安全内容", module: "content", resource: "article", description: "更新文章安全内容", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:post:read", name: "读取贴文", module: "content", resource: "post", description: "读取贴文详情及媒体内容", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:forum:read", name: "读取论坛内容", module: "content", resource: "forum", description: "读取论坛及评论", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:content:forum:update", name: "更新论坛安全内容", module: "content", resource: "forum", description: "更新论坛安全内容", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:platform:read", name: "读取平台", module: "content", resource: "platform", description: "读取平台数据", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:content:platform:delete", name: "删除平台", module: "content", resource: "platform", description: "删除平台", tags: [delete], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:platform:create", name: "创建平台", module: "content", resource: "platform", description: "创建平台", tags: [create], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:timeline:read", name: "读取时间线", module: "content", resource: "timeline", description: "读取时间线与变更对比", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:target:highlight:update", name: "更新重点目标", module: "target", resource: "highlight", description: "设置或取消重点目标", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
@@ -117,6 +120,7 @@ permissions:
   - {code: "operation:compute:embedding:execute", name: "执行向量计算", module: "compute", resource: "embedding", description: "执行单条或批量向量计算", tags: [execute], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
 
   - {code: "operation:action:instance:read", name: "读取行动", module: "action", resource: "instance", description: "读取行动实例", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:action:instance:delete", name: "删除历史行动", module: "action", resource: "instance", description: "删除历史行动", tags: [delete], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:instance-log:read", name: "读取行动节点日志", module: "action", resource: "instance-log", description: "读取基础组件运行日志", tags: [read, sensitive-detail], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:instance:execute", name: "启动行动", module: "action", resource: "instance", description: "启动行动实例", tags: [execute], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:blueprint:read", name: "读取行动蓝图", module: "action", resource: "blueprint", description: "读取行动蓝图", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
@@ -130,6 +134,8 @@ permissions:
   - {code: "operation:action:native-node-status:update", name: "启停后端原生节点", module: "action", resource: "native-node-status", description: "启用或禁用后端原生节点并记录审计信息", tags: [update, sensitive], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:node:delete", name: "删除行动节点", module: "action", resource: "node", description: "删除行动节点", tags: [delete], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:config:read", name: "读取行动配置", module: "action", resource: "config", description: "读取节点连接配置", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:action:config:delete", name: "删除节点接口", module: "action", resource: "config", description: "删除节点接口", tags: [delete], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:action:config:update", name: "编辑节点接口", module: "action", resource: "config", description: "编辑节点接口", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:config:create", name: "创建行动配置", module: "action", resource: "config", description: "创建节点连接配置", tags: [create], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:schedule:read", name: "读取行动计划", module: "action", resource: "schedule", description: "读取行动调度计划、执行记录和调度器状态", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:schedule:create", name: "创建行动计划", module: "action", resource: "schedule", description: "创建行动调度计划", tags: [create], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}

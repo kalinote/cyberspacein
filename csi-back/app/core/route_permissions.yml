@@ -1,4 +1,4 @@
-version: "2026-07-30.1"
+version: "2026-12-13.1"
 routes:
   - {method: GET, path: "/evidence/overview", principal: user, permission: "operation:evidence:chain:read"}
   - {method: GET, path: "/evidence/chains", principal: user, permission: "operation:evidence:chain:read"}
@@ -36,11 +36,14 @@ routes:
   - {method: GET, path: "/alerts/stream", principal: user, permission: "operation:alert:instance:read"}
   - {method: GET, path: "/alerts/worker/status", principal: user, permission: "operation:alert:worker:read"}
   - {method: GET, path: "/article/detail/{uuid}", principal: user, permission: "operation:content:article:read"}
+  - {method: PUT, path: "/article/{uuid}/safe-content", principal: user, permission: "operation:content:article:update"}
   - {method: GET, path: "/post/detail/{uuid}", principal: user, permission: "operation:content:post:read"}
   - {method: GET, path: "/forum/detail/{uuid}", principal: user, permission: "operation:content:forum:read"}
+  - {method: PUT, path: "/forum/{uuid}/safe-content", principal: user, permission: "operation:content:forum:update"}
   - {method: GET, path: "/forum/comments", principal: user, permission: "operation:content:forum:read"}
   - {method: POST, path: "/platform", principal: user, permission: "operation:content:platform:create"}
   - {method: GET, path: "/platform/list", principal: user, permission: "operation:content:platform:read"}
+  - {method: DELETE, path: "/platform/{platform_id}", principal: user, permission: "operation:content:platform:delete"}
   - {method: GET, path: "/platform/detail/{platform_id}", principal: user, permission: "operation:content:platform:read"}
   - {method: GET, path: "/platform/{platform_id}/new-data-status", principal: user, permission: "operation:content:platform:read"}
   - {method: GET, path: "/platform/filter/platforms", principal: user, permission: "operation:content:platform:read"}
@@ -81,6 +84,7 @@ routes:
 
   - {method: POST, path: "/action/start", principal: user, permission: "operation:action:instance:execute"}
   - {method: GET, path: "/action/list", principal: user, permission: "operation:action:instance:read"}
+  - {method: DELETE, path: "/action/instances/{action_id}", principal: user, permission: "operation:action:instance:delete"}
   - {method: GET, path: "/action/summary", principal: user, permission: "operation:action:instance:read"}
   - {method: GET, path: "/action/detail/{action_id}", principal: user, permission: "operation:action:instance:read"}
   - {method: GET, path: "/action/instances/{action_id}/nodes/{node_id}/embedded", principal: user, permission: "operation:action:instance:read"}
@@ -112,6 +116,8 @@ routes:
   - {method: DELETE, path: "/action/resource/nodes/{node_id}", principal: user, permission: "operation:action:node:delete"}
   - {method: GET, path: "/action/resource/base_components", principal: user, permission: "operation:action:node:read"}
   - {method: GET, path: "/action/configs/statistics", principal: user, permission: "operation:action:config:read"}
+  - {method: DELETE, path: "/action/configs/handles/{handle_id}", principal: user, permission: "operation:action:config:delete"}
+  - {method: PATCH, path: "/action/configs/handles/{handle_id}", principal: user, permission: "operation:action:config:update"}
   - {method: GET, path: "/action/configs/handles/all", principal: user, permission: "operation:action:config:read"}
   - {method: GET, path: "/action/configs/handles/options", principal: user, permission: "operation:action:node:read"}
   - {method: GET, path: "/action/configs/handles", principal: user, permission: "operation:action:config:read"}

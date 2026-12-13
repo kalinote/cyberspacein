@@ -45,6 +45,7 @@ function loadComponent(path, { api = {}, scheduleApi = {}, props = {}, canUpdate
       cronToDescription: expression => cronstrue.toString(expression, { locale: 'zh_CN' })
     },
     '@/utils/permissions': { PERM },
+    '@/composables/useOverviewCounts': { useOverviewCounts: () => ({ counts: Vue.ref({}), refresh() {} }) },
     '@/composables/useMobileViewport': { useMobileViewport: () => ({ isMobile: Vue.ref(false) }) },
     '@/components/action/mobile/actionOperations': { useMobileActionOperations: () => ({ busyId: Vue.ref(''), operateAction() {} }) },
     '@/utils/permissionKit': {
