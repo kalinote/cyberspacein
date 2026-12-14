@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,6 +26,7 @@ class AgentHookContext:
     final_content: str | None = None
     stop_reason: AgentStopReasonEnum | None = None
     error: str | None = None
+    first_content_at: datetime | None = None
 
 
 class AgentHook:

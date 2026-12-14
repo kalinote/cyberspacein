@@ -16,7 +16,7 @@ export function useSafeContentSave(api, uuid, record, draft) {
     savingContent.value = true
     try {
       await ElMessageBox.confirm('保存会过滤不支持的标签、样式和属性。原始采集内容将保留。', '保存安全内容', {
-        confirmButtonText: '保存修订', cancelButtonText: '取消'
+        customClass: 'touch-confirm', confirmButtonText: '保存修订', cancelButtonText: '取消'
       })
       if (current !== record.value || id !== uuid.value) return
       const { data } = await api.saveSafeContent(id, { content, version: current.safe_content_version })

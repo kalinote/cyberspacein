@@ -48,6 +48,8 @@ def _build_history_filters(
     filters: dict = {}
     if ActionInstanceModel._document_settings is not None:
         filters["visibility"] = {"$ne": ActionVisibilityEnum.EMBEDDED}
+        # 组件工作台保留独立历史，避免普通行动重放缺失外部输入。
+        filters["trigger_key"] = {"$not": re.compile("^component-lab:")}
     if status is not None:
         filters["status"] = status
     normalized_keyword = (keyword or "").strip()
@@ -280,6 +282,9 @@ async def delete_action_instance(action_id: str):
         await model.find(runs).delete()
     await ReferenceBridgeModel.find({"parent_action_id": selected}).delete()
     await ActionInstanceModel.find({"root_action_id": action_id, "_id": {"$ne": action_id}}).delete()
+    if (getattr(root, "trigger_key", None) or "").startswith("component-lab:"):
+        from app.db.mongodb import get_mongodb
+        await get_mongodb().lab_runs.delete_one({"_id": action_id, "mode": "formal"})
     await root.delete()
     return ApiResponseSchema.success(message="行动已删除")
 

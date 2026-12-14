@@ -88,6 +88,8 @@ class AnalystRuntimeWorker:
                     1.0,
                     settings.NANOBOT_RUNTIME_HEARTBEAT_SECONDS,
                 ):
+                    from app.service.studio_metrics import sample_process
+                    await sample_process(self.worker_id)
                     await self._reap_expired_runs()
                     last_reap_at = now
 

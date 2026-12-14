@@ -1,11 +1,15 @@
 <template>
   <header class="mobile-header">
     <button class="mobile-icon-button" aria-label="返回上一页" @click="goBack">
-      <Icon icon="mdi:arrow-left" />
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M20 12H4m7-7-7 7 7 7" />
+      </svg>
     </button>
     <div class="mobile-header-title"><span>CyberSpaceIN</span><strong>{{ pageTitle }}</strong></div>
     <button class="mobile-icon-button" aria-label="全部功能" @click="panel = 'all'">
-      <Icon icon="mdi:view-grid-outline" />
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
+      </svg>
     </button>
   </header>
 
@@ -28,6 +32,12 @@
     <div v-if="panel === 'account'" class="mobile-account">
       <Icon icon="mdi:account-circle" /><div><strong>{{ displayUsername }}</strong><p>按当前账号权限显示可用功能</p></div>
     </div>
+    <section v-if="panel === 'all'" class="mobile-menu-group">
+      <h2>共享工作区</h2>
+      <div class="mobile-menu-grid">
+        <button v-for="(label, path) in {targets:'情报目标',metrics:'分析统计',resources:'系统资源',components:'组件运行'}" :key="path" @click="router.push('/studio/' + path); panel = ''">{{ label }}</button>
+      </div>
+    </section>
     <section v-for="group in visibleGroups" :key="group.title" class="mobile-menu-group">
       <h2>{{ group.title }}</h2>
       <div class="mobile-menu-grid">
@@ -88,10 +98,11 @@ const taskEntries = computed(() => allowedGroups.value.find(group => group.kind 
 const knowledgeEntries = computed(() => KNOWLEDGE_DESTINATIONS.filter(entry => hasPerm(entry.permission.visible)))
 const intelligenceTarget = computed(() => knowledgeEntries.value.find(entry => hasPerm(entry.permission.access))?.path)
 const visibleGroups = computed(() => allowedGroups.value.filter(group => panel.value !== 'tasks' || group.kind === 'tasks'))
-const intelligenceActive = computed(() => /^\/(search|details|target|platforms|evidence)(\/|$)/.test(route.path))
-const taskActive = computed(() => /^\/(action|agent|alert)(\/|$)/.test(route.path))
+const intelligenceActive = computed(() => route.path === '/studio/targets' || /^\/(search|details|target|platforms|evidence)(\/|$)/.test(route.path))
+const taskActive = computed(() => (route.name === 'studio' && route.params.section !== 'targets') || /^\/(action|agent|alert)(\/|$)/.test(route.path))
 const displayUsername = computed(() => getAuthState().user?.display_name || getAuthState().user?.username || '当前用户')
 const pageTitle = computed(() => {
+  if (route.name === 'studio') return '共享工作区'
   const entry = groups.flatMap(group => group.items).find(item => item.path === route.path)
   if (entry) return entry.label
   return {

@@ -159,6 +159,8 @@ async def lifespan(app: FastAPI):
     )
     reference_bridge_task = asyncio.create_task(monitor_reference_bridges())
 
+    from app.api.v1.endpoints.studio import maintain_studio
+    studio_task = asyncio.create_task(maintain_studio())
     system_config_manager.commit_bootstrap()
     from app.service.system_config_history import SystemConfigHistoryService
     await SystemConfigHistoryService.flush_outbox(system_config_manager)
@@ -166,6 +168,9 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    studio_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await studio_task
     action_timeout_task.cancel()
     action_runtime_event_task.cancel()
     reference_bridge_task.cancel()

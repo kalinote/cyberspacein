@@ -51,3 +51,12 @@ const cachedViewNames = computed(() => {
     .filter(Boolean)
 })
 </script>
+
+<style>
+@media (max-width: 767px) {
+  .el-message-box.touch-confirm { border-radius: 18px; padding: 18px; overflow-wrap: anywhere; }
+  .touch-confirm .el-message-box__btns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+  .touch-confirm .el-message-box__btns .el-button { min-height: 46px; margin: 0; border-radius: 10px; }
+  .touch-confirm .el-message-box__headerbtn { width: 44px; height: 44px; }
+}
+</style>

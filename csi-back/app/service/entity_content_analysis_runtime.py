@@ -794,6 +794,7 @@ class EntityContentAnalysisRuntimeWorker:
             run.model_config_id,
             run.llm_provider,
         )
+        analyzer.metric_run_id = run.id
         if run.mode == EntityContentAnalysisRunModeEnum.SINGLE:
             output, skipped = await self._analyze_or_skip(
                 analyzer,

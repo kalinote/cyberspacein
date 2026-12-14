@@ -172,7 +172,7 @@
                                 :class="{ 'forum-content-panel--fullscreen': isContentFullscreen }"
                             >
                                 <MobileReadingFormat v-if="isMobile" v-model="activeTab" :entity="forumData" />
-                                <div v-if="!isMobile || activeTab === 'safe-raw'" class="mb-4 flex shrink-0 items-center justify-between">
+                                <div v-if="!isMobile" class="mb-4 flex shrink-0 items-center justify-between">
                                     <h2 v-if="!isMobile" class="text-2xl font-bold text-gray-900 flex items-center">
                                         <Icon icon="mdi:forum" class="text-blue-600 mr-2" />
                                         帖子<span class="text-blue-500">内容</span>
@@ -260,7 +260,10 @@
                                         />
                                     </el-tab-pane>
                                     <el-tab-pane v-if="forumData.safe_raw_content" label="安全内容代码" name="safe-raw">
-                                        <MonacoEditor
+                                        <MobileSafeEditor v-if="isMobile" :key="uuid" v-model="editableSafeRawContent"
+                                            :editable="hasPerm(PERM.operations.content.forum.update)" :version="Boolean(forumData.safe_content_version)"
+                                            :saving="savingContent" :preview="safePreview" @save="handleSaveSafeContent" />
+                                        <MonacoEditor v-else
                                             ref="safeRawEditorRef"
                                             v-model="editableSafeRawContent"
                                             :read-only="!hasPerm(PERM.operations.content.forum.update)"
@@ -562,6 +565,7 @@
 import AddToEvidenceButton from '@/components/evidence/AddToEvidenceButton.vue'
 import MobileDetailHeader from '@/components/detail/MobileDetailHeader.vue'
 import MobileDetailActions from '@/components/detail/MobileDetailActions.vue'
+import MobileSafeEditor from '@/components/detail/MobileSafeEditor.vue'
 import MobileReadingFormat from '@/components/detail/MobileReadingFormat.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import { ref, computed, onMounted, watch, nextTick, onUnmounted } from 'vue'

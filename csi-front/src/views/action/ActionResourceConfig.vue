@@ -28,6 +28,7 @@
       </div>
     </template>
     <template #toolbar>
+      <router-link v-if="activeTab === 'baseComponents'" class="block p-3 text-blue-700" to="/studio/components">组件工作台 · 调试、模板与运行历史 →</router-link>
       <div v-if="isMobile" class="mobile-config-toolbar">
         <el-input v-model="searchKeyword" :placeholder="activeTab === 'encapsulatedNodes' ? '搜索封装节点' : '筛选当前资源'" aria-label="筛选行动资源" clearable><template #prefix><Icon icon="mdi:magnify" /></template></el-input>
         <div class="mobile-config-toolbar-actions"><el-button @click="mobileResources?.load()"><Icon icon="mdi:refresh" />刷新</el-button><el-button v-if="canCreateActiveTab" type="primary" @click="mobileResources?.openEditor()"><Icon icon="mdi:plus" />新增{{ currentTabLabel }}</el-button></div>
@@ -233,16 +234,7 @@
                       </template>
                       查看
                     </el-button>
-                    <el-button 
-                      :type="component.status === ACTION_STATUS.RUNNING ? 'warning' : 'success'" 
-                      link 
-                      @click="handleRunComponent(component)"
-                    >
-                      <template #icon>
-                        <Icon :icon="component.status === ACTION_STATUS.RUNNING ? 'mdi:stop' : 'mdi:play'" />
-                      </template>
-                      {{ component.status === ACTION_STATUS.RUNNING ? '停止' : '运行' }}
-                    </el-button>
+                    <router-link class="text-blue-600" :to="{ path: '/studio/components', query: { component: component.id } }">独立运行</router-link>
                   </div>
                 </div>
               </div>
@@ -452,7 +444,7 @@
     </el-descriptions>
   </el-dialog>
 
-  <el-dialog :model-value="!!handleDraft" title="节点接口详情" width="590px" :fullscreen="isMobile"
+  <el-dialog :model-value="!!handleDraft" title="节点接口详情" :class="{ 'phone-handle-editor': isMobile }" width="590px" :fullscreen="isMobile"
     :close-on-click-modal="false" :close-on-press-escape="!handleBusy" :show-close="!handleBusy"
     append-to-body destroy-on-close @close="handleDraft = null">
     <template v-if="handleDraft">
@@ -461,19 +453,19 @@
       <p class="mb-4 text-sm break-all">兼容接口：{{ handleDraft.other_compatible_interfaces?.join('、') || '无' }}</p>
       <el-form :label-position="isMobile ? 'top' : 'left'" label-width="86px" :disabled="handleBusy || !hasPerm(PERM.operations.action.config.update)">
         <el-form-item label="显示标签"><el-input v-model="handleDraft.label" maxlength="100" /></el-form-item>
-        <el-form-item label="颜色"><el-color-picker v-model="handleDraft.color" color-format="hex" /><span class="ml-3">{{ handleDraft.color }}</span></el-form-item>
+        <el-form-item label="颜色"><input v-if="isMobile" v-model="handleDraft.color" type="color" aria-label="接口颜色" class="h-12 w-16" /><el-color-picker v-else v-model="handleDraft.color" color-format="hex" /><span class="ml-3">{{ handleDraft.color }}</span></el-form-item>
         <el-form-item label="自定义样式">
           <KeyValueEditor v-model="handleDraft.custom_style" :disabled="handleBusy || !hasPerm(PERM.operations.action.config.update)" />
         </el-form-item>
       </el-form>
     </template>
     <template #footer>
-      <div :class="isMobile ? 'fixed bottom-0 inset-x-0 bg-white p-4 border-t flex justify-between' : 'flex justify-end gap-2'">
+      <div :class="isMobile ? 'flex justify-between gap-2' : 'flex justify-end gap-2'">
         <el-button v-if="hasPerm(PERM.operations.action.config.delete)" type="danger" text :disabled="handleBusy" @click="submitHandle(true)">删除</el-button>
         <el-button :disabled="handleBusy" @click="handleDraft = null">关闭</el-button>
         <el-button v-if="hasPerm(PERM.operations.action.config.update)" type="primary" :loading="handleBusy" @click="submitHandle(false)">保存</el-button>
       </div>
-      <div v-if="isMobile" class="h-16"></div>
+
     </template>
   </el-dialog>
 
@@ -1980,15 +1972,6 @@ function getPlatformName(platformId) {
   return platformNameMap.value[platformId] || platformId
 }
 
-// 占位方法：运行/停止组件，等待后端API完成
-const handleRunComponent = (component) => {
-  if (component.status === ACTION_STATUS.RUNNING) {
-    ElMessage.info(`停止组件: ${component.name}`)
-  } else {
-    ElMessage.info(`运行组件: ${component.name}`)
-  }
-}
-
 const fetchNodeList = async () => {
   loading.value = true
   try {
@@ -2190,7 +2173,7 @@ async function submitHandle(remove) {
   try {
     if (remove) {
       await ElMessageBox.confirm(`确定删除接口“${item.handle_name}”？被引用的接口不能删除。`, '删除节点接口', {
-        type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+        customClass: 'touch-confirm', type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
       })
       if (item !== handleDraft.value) return
       await actionApi.deleteNodeHandle(item.id)
@@ -2464,3 +2447,19 @@ onMounted(() => {
   }
 })
 </script>
+
+<style>
+.el-dialog.phone-handle-editor {
+  display:flex;
+  flex-direction:column;
+  height:var(--mobile-viewport-height,100dvh);
+  margin-top:var(--mobile-viewport-top,0);
+  padding-bottom:max(14px,env(safe-area-inset-bottom));
+}
+.phone-handle-editor .el-dialog__body { flex:1; overflow:auto; overscroll-behavior:contain }
+.phone-handle-editor .el-dialog__footer { border-top:1px solid #dce5ef }
+.phone-handle-editor .el-button,.phone-handle-editor .el-input__wrapper { min-height:44px }
+.phone-handle-editor .el-input__inner { font-size:16px }
+.phone-handle-editor .el-dialog__footer .el-button { margin:0; flex:1 }
+.phone-handle-editor .key-value-editor .el-button { min-width:44px }
+</style>

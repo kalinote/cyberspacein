@@ -237,3 +237,17 @@ routes:
   - {method: GET, path: "/system/config/history", principal: user, permission: "operation:system:config:read"}
   - {method: GET, path: "/system/config/history/{version}", principal: user, permission: "operation:system:config:read"}
   - {method: POST, path: "/system/config/history/{version}/restore", principal: user, permission: "operation:system:config:execute"}
+  - {method: GET, path: "/studio/targets", principal: public}
+  - {method: POST, path: "/studio/targets", principal: public}
+  - {method: POST, path: "/studio/types", principal: public}
+  - {method: POST, path: "/studio/links", principal: public}
+  - {method: POST, path: "/studio/match", principal: public}
+  - {method: GET, path: "/studio/catalog", principal: public}
+  - {method: GET, path: "/studio/metrics", principal: public}
+  - {method: POST, path: "/studio/pricing", principal: public}
+  - {method: GET, path: "/studio/resources", principal: public}
+  - {method: GET, path: "/studio/components", principal: public}
+  - {method: POST, path: "/studio/templates", principal: public}
+  - {method: POST, path: "/studio/runs", principal: public}
+  - {method: GET, path: "/studio/runs/{run_id}", principal: public}
+  - {method: POST, path: "/studio/runs/{run_id}/stop", principal: public}

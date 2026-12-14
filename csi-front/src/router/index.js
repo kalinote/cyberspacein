@@ -35,6 +35,11 @@ const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {
+      path: '/studio/:section(targets|metrics|resources|components)',
+      name: 'studio',
+      component: () => import('../views/studio/Studio.vue')
+    },
+    {
       path: '/evidence', name: 'evidence-home',
       component: () => import('../views/evidence/EvidenceHome.vue'),
       meta: { requiresAuth: true, pagePermission: PERM.pages.evidence.access }

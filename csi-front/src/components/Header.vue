@@ -99,7 +99,7 @@
               ]"
               @click="guardNav(canAccessTarget, $event)"
             >
-              目标管理
+              情报管理
             </router-link>
             <router-link
               v-if="canViewEvidence"

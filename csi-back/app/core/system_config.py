@@ -99,6 +99,12 @@ CONFIG_FIELDS = (
     _f("RABBITMQ_VHOST", "RabbitMQ VHost", "infrastructure", "readonly", "string"),
     _f("REFERENCE_CONSUMER_ACK_TIMEOUT_SECONDS", "Reference 消费确认超时", "infrastructure", "restart", "integer", description="单位：秒；后端声明队列时转换为 RabbitMQ 的毫秒参数", constraints=POSITIVE),
     _f("REFERENCE_CONSUMER_ACK_SAFETY_MARGIN_SECONDS", "Reference 消费确认安全余量", "infrastructure", "restart", "integer", description="单位：秒；SDK 必须在确认超时前预留的收尾时间", constraints=POSITIVE),
+    _f("LAB_COMPONENT_IDS", "允许独立正式运行的组件 ID（逗号分隔）", "integration", "runtime", "string"),
+    _f("LAB_OUTPUT_BYTES", "独立组件输出下载上限（字节）", "integration", "runtime", "integer", constraints=POSITIVE),
+    _f("LAB_DEBUG_DAYS", "调试记录保留天数", "integration", "runtime", "integer", constraints=POSITIVE),
+    _f("RUN_METRIC_DAYS", "模型调用明细保留天数", "integration", "runtime", "integer", constraints=POSITIVE),
+    _f("TARGET_MATCH_MINUTES", "目标规则扫描间隔（分钟）", "integration", "runtime", "integer", constraints=POSITIVE),
+    _f("TARGET_AI_MODEL_ID", "目标推荐模型配置 ID（留空停用）", "integration", "runtime", "string"),
     # TODO(native-scheduler): 自研调度上线后删除 Crawlab 临时系统配置项。
     _f("CRAWLAB_BASE_URL", "Crawlab 地址", "integration", "runtime", "string", constraints={"format": "url"}),
     _f("CRAWLAB_TOKEN", "Crawlab Token", "integration", "runtime", "string", sensitive=True),

@@ -10,6 +10,7 @@ from app.api.v1.endpoints import (
     article,
     embedding,
     evidence,
+    studio, metrics, component_lab,
     forum,
     highlight,
     overview,
@@ -42,3 +43,6 @@ api_router.include_router(system.router)
 api_router.include_router(system_config.router)
 api_router.include_router(wiki.router)
 api_router.include_router(evidence.router)
+api_router.include_router(studio.router)
+api_router.include_router(metrics.router)
+api_router.include_router(component_lab.router)

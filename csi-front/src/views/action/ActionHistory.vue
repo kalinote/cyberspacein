@@ -2,7 +2,10 @@
   <div class="min-h-screen bg-gray-50">
     <Header />
     <main v-if="isMobile" class="mobile-action-page">
-      <h1>行动记录</h1>
+      <div class="mobile-action-heading">
+        <h1>行动记录</h1>
+        <el-button :loading="loading" aria-label="刷新行动记录" @click="fetchActions()">刷新</el-button>
+      </div>
       <p class="mobile-action-intro">跟进执行进度，处理异常并查看结果。</p>
       <div class="mobile-action-metrics">
         <div><span>执行中</span><strong>{{ statistics.running }}</strong></div>
@@ -16,11 +19,10 @@
           <el-option v-for="status in Object.values(ACTION_STATUS)" :key="status" :value="status" :label="getStatusText(status)" />
         </el-select>
         <el-button @click="mobileDateVisible = true">{{ filters.dateRange ? '已选日期' : '日期筛选' }}</el-button>
-        <el-button :loading="loading" aria-label="刷新行动记录" @click="fetchActions()"><Icon icon="mdi:refresh" /></el-button>
       </form>
       <el-alert v-if="mobileHistoryError" :title="mobileHistoryError" type="error" :closable="false" show-icon class="mb-4" />
       <div v-loading="loading" class="mobile-action-list">
-        <MobileActionCard v-for="action in actions" :key="action.id" :action="action" :busy="mobileBusyId === action.id" :disabled="Boolean(mobileBusyId)"
+        <MobileActionCard v-for="action in actions" :key="action.id" :action="action" :busy="mobileBusyId === action.id" :disabled="Boolean(mobileBusyId || deletingId)"
           @view="viewActionDetail($event.id)" @operate="operateAction" :allow-delete="!deletingId" @delete="deleteAction(action.id)" />
         <el-empty v-if="!loading && !mobileHistoryError && !actions.length" description="暂无符合条件的行动" :image-size="72" />
       </div>
@@ -743,7 +745,7 @@ const deleteAction = async (actionId) => {
   deletingId.value = actionId
   try {
     await ElMessageBox.confirm('将永久删除该行动、子行动、运行记录和日志。保留蓝图、调度计划和采集结果。', '删除历史行动', {
-      confirmButtonText: '确定删除', cancelButtonText: '取消', type: 'warning'
+      customClass: 'touch-confirm', confirmButtonText: '确定删除', cancelButtonText: '取消', type: 'warning'
     })
     await actionApi.deleteAction(actionId)
     ElMessage.success('行动已删除')

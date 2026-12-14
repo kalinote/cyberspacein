@@ -25,7 +25,23 @@ from app.models.action.component_run import ComponentRunModel
 
 _MATRIX_FILE = Path(__file__).with_name("route_permissions.yml")
 _ALLOWED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "WEBSOCKET"}
-_PUBLIC_ROUTES = {("POST", "/auth/login")}
+_PUBLIC_ROUTES = {
+    ("POST", "/auth/login"),
+    ("GET", "/studio/targets"),
+    ("POST", "/studio/targets"),
+    ("POST", "/studio/types"),
+    ("POST", "/studio/links"),
+    ("POST", "/studio/match"),
+    ("GET", "/studio/catalog"),
+    ("GET", "/studio/metrics"),
+    ("POST", "/studio/pricing"),
+    ("GET", "/studio/resources"),
+    ("GET", "/studio/components"),
+    ("POST", "/studio/templates"),
+    ("POST", "/studio/runs"),
+    ("GET", "/studio/runs/{run_id}"),
+    ("POST", "/studio/runs/{run_id}/stop"),
+}
 _AUTHENTICATED_WITHOUT_OPERATION = {
     ("POST", "/auth/logout"),
     ("GET", "/auth/me"),

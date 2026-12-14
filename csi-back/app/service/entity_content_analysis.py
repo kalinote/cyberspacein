@@ -241,6 +241,7 @@ class EntityContentAnalysisService:
 
     def __init__(self, provider: LLMProvider) -> None:
         self._provider = provider
+        self.metric_run_id = None
 
     @classmethod
     async def from_model_config(
@@ -624,6 +625,9 @@ class EntityContentAnalysisService:
 
         if not isinstance(response, LLMResponse):
             raise EntityContentAnalysisError("模型返回了无法识别的响应")
+        if self.metric_run_id:
+            from app.service.studio_metrics import record_call
+            await record_call(self._provider, response, action_run=self.metric_run_id)
         if response.finish_reason == "error":
             detail = (response.content or "未知错误").strip()[:500]
             raise EntityContentAnalysisError(f"模型请求失败: {detail}")

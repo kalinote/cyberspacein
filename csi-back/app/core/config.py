@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     REFERENCE_CONSUMER_ACK_TIMEOUT_SECONDS: int = 6 * 60 * 60
     REFERENCE_CONSUMER_ACK_SAFETY_MARGIN_SECONDS: int = 5 * 60
 
+    LAB_COMPONENT_IDS: str = ""
+    LAB_OUTPUT_BYTES: int = 1048576
+    LAB_DEBUG_DAYS: int = 7
+    RUN_METRIC_DAYS: int = 180
+    TARGET_MATCH_MINUTES: int = 15
+    TARGET_AI_MODEL_ID: str = ""
     # TODO(native-scheduler): 自研调度上线后删除 Crawlab 临时配置。
     CRAWLAB_BASE_URL: str
     CRAWLAB_TOKEN: str

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from app.service.studio_metrics import record_call
 from dataclasses import dataclass, field
 import hashlib
 import inspect
@@ -288,6 +290,7 @@ class AgentRunner:
                 context,
                 disable_tools=no_tools_request,
             )
+            await record_call(spec, response, context.first_content_at)
             raw_usage = self._usage_dict(response.usage)
             context.response = response
             context.usage = dict(raw_usage)
@@ -424,6 +427,7 @@ class AgentRunner:
                 if hook.wants_streaming():
                     await hook.on_stream_end(context, resuming=False)
                 response = await self._request_finalization_retry(spec, messages_for_model)
+                await record_call(spec, response)
                 retry_usage = self._usage_dict(response.usage)
                 self._accumulate_usage(usage, retry_usage)
                 raw_usage = self._merge_usage(raw_usage, retry_usage)
@@ -611,6 +615,8 @@ class AgentRunner:
         )
         if hook.wants_streaming() or hook.wants_reasoning_streaming():
             async def _stream(delta: str) -> None:
+                if delta and context.first_content_at is None:
+                    context.first_content_at = datetime.now()
                 await hook.on_stream(context, delta)
 
             async def _reasoning_stream(delta: str) -> None:

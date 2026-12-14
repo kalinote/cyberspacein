@@ -7,7 +7,7 @@
       <form class="platform-mobile-search" @submit.prevent="handleSearch">
         <el-input v-model="searchKeyword" aria-label="搜索平台名称或描述" placeholder="平台名称或描述" clearable @clear="handleSearch" />
         <el-button native-type="submit" :disabled="loading">搜索</el-button>
-        <el-button aria-label="筛选平台" @click="filterVisible = true"><Icon icon="mdi:filter-variant" /></el-button>
+        <el-button aria-label="筛选平台" @click="filterVisible = true">筛选</el-button>
       </form>
       <div class="platform-mobile-summary"><span>{{ pagination.total }} 个平台</span><span>{{ [selectedStatus, selectedType === 'post' ? '贴文' : selectedType === 'forum' ? '论坛' : selectedType === 'article' ? '文章' : ''].filter(Boolean).join(' · ') || '全部状态与类型' }}</span></div>
       <div v-if="!hasPerm(PERM.operations.content.platform.read)" class="platform-mobile-state">暂无平台读取权限</div>
@@ -21,7 +21,7 @@
             <p class="platform-mobile-description">{{ platform.description || '暂无描述' }}</p>
             <div v-if="platform.tags?.length" class="platform-mobile-tags"><el-tag v-for="tag in platform.tags.slice(0, 3)" :key="tag" size="small" effect="plain" :type="isSensitiveLabel(tag) ? 'danger' : 'info'">{{ tag }}</el-tag><span v-if="platform.tags.length > 3">+{{ platform.tags.length - 3 }}</span></div>
           </button>
-          <el-button v-if="hasPerm(PERM.operations.content.platform.delete)" text type="danger" :loading="deletingId === platform.id" @click="handleDeletePlatform(platform)">删除平台</el-button>
+          <el-button v-if="hasPerm(PERM.operations.content.platform.delete)" class="min-h-11" text type="danger" :loading="deletingId === platform.id" @click="handleDeletePlatform(platform)">删除平台</el-button>
         </article>
       </div>
       <div v-if="!listError && pagination.total > pagination.pageSize" class="platform-mobile-pagination"><el-pagination :current-page="pagination.page" :page-size="pagination.pageSize" :total="pagination.total" :pager-count="5" layout="prev, pager, next" @current-change="handlePageChange" /></div>
@@ -656,7 +656,7 @@ const handleDeletePlatform = async (platform) => {
   deletingId.value = platform.id
   try {
     await ElMessageBox.confirm(`删除平台“${platform.name}”？历史资料将保留，平台名称和网址仍会占用。`, '删除平台', {
-      confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning'
+      customClass: 'touch-confirm', confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning'
     })
     await platformApi.deletePlatform(platform.id)
     ElMessage.success('平台已删除')

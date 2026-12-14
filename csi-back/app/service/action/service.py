@@ -528,6 +528,9 @@ class ActionInstanceService:
         schedule_name: str | None = None,
         schedule_priority: int = 5,
         _replay_source: ActionInstanceModel | None = None,
+        _lab_blueprint: ActionBlueprintModel | None = None,
+        _lab_definition: ActionNodeModel | None = None,
+        _lab_inputs: dict[str, ActionConfigIOModel] | None = None,
     ) -> tuple[bool, str]:
         """
         初始化行动实例
@@ -558,7 +561,7 @@ class ActionInstanceService:
                     + ", ".join(sorted(missing_node_ids))
                 )
         else:
-            blueprint = await ActionInstanceService.get_blueprint(blueprint_id)
+            blueprint = _lab_blueprint or await ActionInstanceService.get_blueprint(blueprint_id)
             if not blueprint:
                 logger.error(f"行动实例初始化失败，蓝图不存在: {blueprint_id}")
                 return False, f"行动实例初始化失败，蓝图不存在: {blueprint_id}"
@@ -645,6 +648,7 @@ class ActionInstanceService:
                 definitions = (
                     await BlueprintRevisionService.load_revision_definitions(revision)
                     if revision is not None
+                    else {_lab_definition.id: _lab_definition} if _lab_definition is not None
                     else await BlueprintCompiler.load_definitions(graph)
                 )
                 if revision is None:
@@ -878,7 +882,7 @@ class ActionInstanceService:
                     if replay_node is not None
                     else form_data + default_configs
                 ),
-                inputs=reference_inputs_by_target.get(node.id, {}),
+                inputs=_lab_inputs or reference_inputs_by_target.get(node.id, {}),
                 reference_queue_bindings=reference_bindings_by_source.get(
                     node.id,
                     {},
@@ -1069,6 +1073,8 @@ class ActionInstanceService:
         source = await ActionInstanceModel.find_one({"_id": source_action_id})
         if source is None or getattr(source, "is_deleted", False):
             return False, f"行动不存在，ID: {source_action_id}"
+        if (getattr(source, "trigger_key", None) or "").startswith("component-lab:"):
+            return False, "请从组件工作台复用原始输入重新运行"
         if (
             source.invocation_mode != ActionInvocationModeEnum.STANDALONE
             or source.visibility != ActionVisibilityEnum.NORMAL

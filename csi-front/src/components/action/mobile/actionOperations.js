@@ -44,7 +44,7 @@ export function useMobileActionOperations({ onUpdated, onCreated } = {}) {
         await ElMessageBox.confirm(
           operation === 'retry' ? `确定${label}此行动吗？将基于执行快照创建并启动一个新行动。`
             : operation === 'stop' ? '确定停止此行动吗？停止后无法恢复。' : '确定暂停此行动吗？',
-          `确认${label}`, { confirmButtonText: `确定${label}`, cancelButtonText: '取消', type: 'warning' }
+          `确认${label}`, { customClass: 'touch-confirm', confirmButtonText: `确定${label}`, cancelButtonText: '取消', type: 'warning' }
         )
       }
       const response = await actionApi[{ pause: 'pauseAction', resume: 'resumeAction', stop: 'stopAction', retry: 'retryAction' }[operation]](id)
