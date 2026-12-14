@@ -55,30 +55,129 @@ async def test_parent_cycle_and_delete_protection(monkeypatch):
 async def test_match_preserves_decision(monkeypatch, review):
     """规则只在首次匹配时写入，已拒绝的关联不会被覆盖。"""
     links = SimpleNamespace(
-        update_one=AsyncMock(
-            side_effect=[
-                SimpleNamespace(upserted_id="new"),
-                SimpleNamespace(upserted_id=None),
-            ]
-        )
+        bulk_write=AsyncMock(return_value=SimpleNamespace(upserted_count=1))
     )
     monkeypatch.setattr(
         studio, "get_mongodb", lambda: SimpleNamespace(intel_links=links)
     )
     monkeypatch.setattr(studio, "audit", AsyncMock())
-    monkeypatch.setattr(
-        studio,
-        "search_entities",
-        AsyncMock(return_value=[{"kind": "article", "key": "x"}]),
-    )
+    item = {
+        "kind": "article",
+        "key": "x",
+        "identity": "source",
+        "crawled_at": "2026-12-01",
+    }
+    stored = {**item, "target": "a", "state": "rejected", "_id": "old"}
+    monkeypatch.setattr(studio, "target_links", AsyncMock(side_effect=[[], [stored]]))
+    search = AsyncMock(return_value=[item])
+    monkeypatch.setattr(studio, "search_entities", search)
     rule = studio.Rule(name="自动", groups=[[{"value": "甲"}]], review=review)
     target = {"_id": "a", "rules": [rule.model_dump()]}
     assert await studio.match_target(target) == 1
+    assert search.await_args.args[2] == 1000
     assert await studio.match_target(target) == 0
-    query, update = links.update_one.await_args.args
-    assert query == {"_id": "a:article:x"}
-    assert list(update) == ["$setOnInsert"]
-    assert update["$setOnInsert"]["state"] == ("pending" if review else "linked")
+    links.bulk_write.assert_awaited_once()
+    operation = links.bulk_write.await_args.args[0][0]
+    assert operation._filter == {"_id": "a:article:source:source"}
+    assert list(operation._doc) == ["$setOnInsert"]
+    assert operation._doc["$setOnInsert"]["state"] == (
+        "pending" if review else "linked"
+    )
+
+
+@pytest.mark.asyncio
+async def test_versions_and_highlights(monkeypatch):
+    """合并同平台版本，保留跨平台同编号与无来源的不同文档。"""
+    hits = []
+    for key, platform, source in [
+        ("new", "甲", "1"),
+        ("old", "甲", "1"),
+        ("other", "乙", "1"),
+        ("x", "甲", None),
+        ("y", "甲", None),
+    ]:
+        hits.append(
+            {
+                "_index": "article",
+                "_id": key,
+                "_source": {
+                    "platform": platform,
+                    "source_id": source,
+                    "crawled_at": "2026-12-14T06:30:00+08:00",
+                    "publish_at": None,
+                },
+                "highlight": {"title": ["<hit>甲</hit>"]},
+            }
+        )
+    es = SimpleNamespace(search=AsyncMock(return_value={"hits": {"hits": hits}}))
+    monkeypatch.setattr(studio, "get_es", lambda: es)
+    rows = await studio.search_entities(["article"], {}, 1000, matching=True)
+    assert [r["key"] for r in rows] == ["new", "other", "x", "y"]
+    assert rows[0]["matches"]["title"] == "<hit>甲</hit>"
+    assert rows[0]["date"] is None
+    assert rows[0]["crawled_at"].startswith("2026-12-13T22:30")
+    assert (
+        es.search.await_args.kwargs["body"]["sort"][0]["crawled_at"]["order"] == "desc"
+    )
+
+
+@pytest.mark.asyncio
+async def test_pending_upgrade(monkeypatch):
+    """再次匹配只更新待审旧版，防止较早采集结果覆盖新版本。"""
+    links = SimpleNamespace(
+        bulk_write=AsyncMock(return_value=SimpleNamespace(upserted_count=0))
+    )
+    monkeypatch.setattr(
+        studio, "get_mongodb", lambda: SimpleNamespace(intel_links=links)
+    )
+    row = {
+        "_id": "link",
+        "target": "a",
+        "kind": "article",
+        "key": "old",
+        "identity": "s",
+        "state": "pending",
+        "crawled_at": "2026-01-01",
+    }
+    monkeypatch.setattr(studio, "target_links", AsyncMock(return_value=[row]))
+    hits = [
+        [{"kind": "article", "identity": "s", "key": key, "crawled_at": date}]
+        for key, date in [("new", "2026-02-01"), ("older", "2025-10-01")]
+    ]
+    monkeypatch.setattr(studio, "search_entities", AsyncMock(side_effect=hits))
+    rule = studio.Rule(name="甲", groups=[[{"value": "甲"}]]).model_dump()
+    assert await studio.match_target({"_id": "a", "rules": [rule, rule]}) == 0
+    op = links.bulk_write.await_args.args[0][0]
+    assert op._filter == {"_id": "link", "state": "pending", "key": "old"}
+    assert op._doc["$set"]["key"] == "new"
+
+
+@pytest.mark.asyncio
+async def test_review_checks_snapshot(monkeypatch):
+    """批量审核跳过版本已变的候选。"""
+    from unittest.mock import MagicMock
+
+    links, targets = MagicMock(), MagicMock()
+    links.find.return_value.__aiter__.return_value = [
+        {"_id": "1", "target": "a", "key": "v1"},
+        {"_id": "2", "target": "a", "key": "v2"},
+    ]
+    targets.find.return_value.__aiter__.return_value = [{"_id": "a"}]
+    links.update_many = AsyncMock(return_value=SimpleNamespace(modified_count=1))
+    monkeypatch.setattr(
+        studio,
+        "get_mongodb",
+        lambda: SimpleNamespace(intel_targets=targets, intel_links=links),
+    )
+    monkeypatch.setattr(studio, "audit", AsyncMock())
+    response = await studio.review_links(
+        studio.Review(rows={"1": "v1", "2": "v1"}, state="linked")
+    )
+    assert response.data == 1
+    assert links.update_many.await_args.args[0] == {
+        "state": "pending",
+        "$or": [{"_id": "1", "key": "v1"}],
+    }
 
 
 @pytest.mark.asyncio

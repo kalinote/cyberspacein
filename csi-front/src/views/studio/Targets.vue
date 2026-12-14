@@ -48,11 +48,12 @@
         <div v-if="current.parent">上级目标 · <el-button link type="primary" @click="select(current.parent)">{{ names[current.parent] }}</el-button></div>
         <div v-for="(v,k) in current.attributes" :key="k" class="line"><b>{{ k }}</b><span>{{ v }}</span></div>
         <div class="tools"><el-button v-for="t in children" :key="t._id" @click="select(t._id)">下级 · {{ t.name }}</el-button></div>
-        <h3>近 7 日新增关联 · {{ linked.length }} 条累计</h3>
+        <h3>近 7 日资料分布 · 累计 {{ content.length }} 条</h3>
+        <small>按发布时间统计，无发布时间时使用采集时间。缺少两种时间的资料不计入每日分布。</small>
         <div v-for="d in trend" :key="d.date" class="line"><small>{{ d.date }}</small><div class="track flex-1"><i :style="{width:d.width+'%'}"></i></div><b>{{ d.count }}</b></div>
       </div>
       <div v-else-if="part==='匹配规则'" class="stack">
-        <p class="hint">跟踪中的目标定期扫描。每条规则取最近 200 条命中，已拒绝的资料不会再次推荐。</p>
+        <p class="hint">跟踪中的目标定期扫描。每条规则取最近 1000 条命中，已拒绝的资料不会再次推荐。</p>
         <div v-for="r in current.rules" :key="r.name" class="item">{{ r.name }} · {{ r.enabled?(r.review?'人工审核':'直接关联'):'已关闭' }}</div>
         <div v-if="!current.deleted" class="tools"><el-button @click="edit(current)">配置规则</el-button><el-button :loading="busy" @click="scan(false)">立即匹配</el-button><el-button :loading="busy" @click="scan(true)">AI 推荐</el-button></div>
       </div>
@@ -84,12 +85,41 @@
     <div ref="graph" style="height:58vh"></div>
   </section>
   <section v-else-if="tab==='待确认'" class="panel">
-    <div v-for="l in pending" :key="l._id" class="item">
-      <small>{{ names[l.target] }} · {{ l.description }}</small>
-      <div class="line"><router-link :to="href(l)">{{ l.label }}</router-link>
-      <div class="tools"><el-button @click="link(l,'rejected')">拒绝</el-button><el-button type="primary" @click="link(l,'linked')">确认关联</el-button></div></div>
+    <div class="line">
+      <el-input class="review-search" v-model="reviewQuery" clearable placeholder="按标题搜索待确认资料" aria-label="按标题搜索" />
+      <small>共 {{ filteredPending.length }} 条 · 已选 {{ picked.length }} 条</small>
     </div>
-    <el-empty v-if="!pending.length" description="没有待确认的资料" />
+    <div class="review-bar">
+      <el-checkbox :disabled="busy||!pageRows.length" :model-value="allChecked" :indeterminate="!allChecked && pageRows.some(l=>picked.includes(l._id))"
+        @change="checkPage">本页全选</el-checkbox>
+      <el-button type="primary" :disabled="busy||!picked.length" @click="review(selection,'linked',true)">批量关联</el-button>
+      <el-button :disabled="busy||!filteredPending.length" @click="review(filteredPending,'linked',true)">全部关联</el-button>
+      <el-button type="danger" plain :disabled="busy||!filteredPending.length" @click="review(filteredPending,'rejected',true)">全部拒绝</el-button>
+    </div>
+    <small v-if="reviewQuery.trim()">全部操作仅处理标题搜索结果，包含所有分页。</small>
+    <article v-for="l in pageRows" :key="l._id" class="item review-row">
+      <el-checkbox v-model="picked" :value="l._id" :disabled="busy" :aria-label="'选择 '+l.label" />
+      <div>
+        <small>{{ names[l.target] }} · {{ kinds[l.kind] }} · {{ l.description }}</small>
+        <router-link class="block font-semibold my-1" :to="href(l)">{{ l.title || l.label }}</router-link>
+        <p v-for="(fragment,field) in l.matches" :key="field" class="snippet">
+          {{ fields[field] }} · <template v-for="(chunk,i) in fragment.split(/<hit>(.*?)<\/hit>/gs)" :key="i"><mark v-if="i%2">{{ chunk }}</mark><template v-else>{{ chunk }}</template></template>
+        </p>
+      </div>
+      <div class="tools">
+        <el-button :disabled="busy" @click="review([l],'rejected')">拒绝</el-button>
+        <el-button :disabled="busy" type="primary" @click="review([l],'linked')">确认关联</el-button>
+      </div>
+    </article>
+    <el-empty v-if="!filteredPending.length" description="没有符合条件的待确认资料" />
+    <div v-if="filteredPending.length>20" class="review-pages">
+      <template v-if="mobile">
+        <el-button :disabled="reviewPage===1" @click="reviewPage--">上一页</el-button>
+        <span>{{ reviewPage }} / {{ pageCount }}</span>
+        <el-button :disabled="reviewPage===pageCount" @click="reviewPage++">下一页</el-button>
+      </template>
+      <el-pagination v-else v-model:current-page="reviewPage" :total="filteredPending.length" :page-size="20" layout="prev, pager, next, jumper" />
+    </div>
   </section>
   <section v-else class="panel stack">
     <div class="tools"><el-button v-for="(fields,k) in data.types" :key="k" @click="typeName=k; typeFields=[...fields]">{{ k }} · {{ fields.length }}</el-button></div>
@@ -121,6 +151,10 @@
       </div>
       <div v-show="!mobile || rulesOnly" class="stack">
       <h2>自动匹配</h2>
+      <div v-if="!draft.id" class="match-option">
+        <el-checkbox v-model="matchOnCreate">创建后立即匹配</el-checkbox>
+        <small>保存后立即运行已启用的规则一次。</small>
+      </div>
       <div v-for="(r,i) in draft.rules" :key="i" class="panel stack">
         <div class="tools"><el-input v-model="r.name" placeholder="规则名" /><el-switch v-model="r.enabled" /><el-button link type="danger" @click="draft.rules.splice(i,1)">删除规则</el-button></div>
         <el-checkbox-group v-model="r.kinds"><el-checkbox v-for="k in ['article','forum','post']" :key="k" :value="k">{{ kinds[k] }}</el-checkbox></el-checkbox-group>
@@ -135,7 +169,7 @@
           <el-button link type="primary" @click="group.push(clause())">＋ 并且</el-button>
         </div>
         <el-button @click="r.groups.push([clause()])">＋ 或者</el-button>
-        <el-checkbox v-model="r.review">匹配后先人工确认</el-checkbox>
+        <div class="match-option"><el-checkbox v-model="r.review">匹配后先人工确认</el-checkbox></div>
       </div>
       <el-button @click="draft.rules.push({name:'规则 '+(draft.rules.length+1),enabled:true,review:true,kinds:['article','forum','post'],groups:[[clause()]]})">添加规则</el-button>
       </div>
@@ -166,12 +200,64 @@ const data=ref({items:[],links:[],events:[],types:{}})
 const kinds={target:'目标',article:'文章',forum:'论坛',post:'贴文',wiki:'专题 Wiki',evidence:'证据链',blueprint:'行动蓝图',action:'行动',schedule:'定时任务',alert:'告警规则',alarm:'告警记录',analysis:'AI 分析',platform:'平台'}
 const fields={all:'所有字段',title:'标题',clean_content:'正文',platform:'平台',author_name:'作者',tags:'标签',language:'语言',section:'板块'}
 const tab=ref('目标列表'),part=ref('概览'),selected=ref(''),query=ref(''),detail=ref(false)
-const rulesOnly=ref(false)
+const rulesOnly=ref(false), matchOnCreate=ref(true)
 const typeName=ref(''),typeFields=ref([]),draft=ref(null),editing=ref(false),busy=ref(false)
 const linking=ref(false),form=ref({}),term=ref(''),results=ref([]),search=ref(''),graph=ref()
 const live=computed(()=>data.value.items.filter(t=>!t.deleted))
 const names=computed(()=>Object.fromEntries(live.value.map(t=>[t._id,t.name])))
 const pending=computed(()=>data.value.links.filter(l=>l.state==='pending'&&names.value[l.target]))
+const reviewPage=ref(1), reviewQuery=ref(''), picked=ref([])
+const filteredPending=computed(()=>{
+  const text=reviewQuery.value.trim().toLowerCase()
+  return text ? pending.value.filter(l=>(l.title ?? l.label ?? '').toLowerCase().includes(text)) : pending.value
+})
+const pageCount=computed(()=>Math.max(1,Math.ceil(filteredPending.value.length/20)))
+const pageRows=computed(()=>filteredPending.value.slice((reviewPage.value-1)*20,reviewPage.value*20))
+const selection=computed(()=>{
+  const ids=new Set(picked.value)
+  return filteredPending.value.filter(row=>ids.has(row._id))
+})
+const allChecked=computed(()=>pageRows.value.length>0 && pageRows.value.every(l=>picked.value.includes(l._id)))
+watch(reviewQuery,()=>{reviewPage.value=1; picked.value=[]})
+watch(pageCount,n=>{reviewPage.value=Math.min(reviewPage.value,n)})
+watch(reviewPage,()=>{if(tab.value==='待确认')window.scrollTo(0,0)})
+watch(tab,()=>{picked.value=[]})
+
+/** 按页增减勾选项，保留其他页面已选资料。 */
+function checkPage(checked){
+  const ids=new Set(picked.value)
+  for(const row of pageRows.value)checked?ids.add(row._id):ids.delete(row._id)
+  picked.value=[...ids]
+}
+
+/** 按确认时的版本快照分批审核，避免把新到的候选一起处理。 */
+async function review(rows,state,confirm=false){
+  if(busy.value||!rows.length)return
+  const action=state==='linked'?'关联':'拒绝'
+  const snapshot=rows.map(row=>[row._id,row.key])
+  if(confirm){
+    const scope=new Set(rows.map(row=>row.target)).size
+    const ok=await ElMessageBox.confirm('将'+action+' '+scope+' 个目标下的 '+rows.length+' 条资料，包含跨页结果。','确认'+action,
+      {confirmButtonText:'确定'+action,cancelButtonText:'取消',type:'warning',customClass:'touch-confirm'}).then(()=>true,()=>false)
+    if(!ok||busy.value)return
+  }
+  busy.value=true
+  let count=0
+  try{
+    for(let i=0;i<snapshot.length;i+=1000){
+      const res=await request.post('/studio/review',{state,rows:Object.fromEntries(snapshot.slice(i,i+1000))})
+      count+=res.data
+    }
+    if(count===snapshot.length)ElMessage.success('已'+action+' '+count+' 条')
+    else ElMessage.warning('已处理 '+count+' 条，其他资料已更新，请重新检查')
+  }catch{
+    ElMessage.warning('已确认处理 '+count+' 条，请刷新核对剩余资料')
+  }finally{
+    picked.value=[]
+    busy.value=false
+    await reload()
+  }
+}
 const valid=computed(()=>data.value.links.filter(l=>l.state==='linked'&&names.value[l.target]&&(l.kind!=='target'||names.value[l.key])))
 const overview=computed(()=>({'目标总数':live.value.length,'跟踪中':live.value.filter(t=>t.status==='跟踪中').length,'已关联':valid.value.length,'待确认':pending.value.length}))
 const filtered=computed(()=>data.value.items.filter(t=>t.deleted===(tab.value==='回收站')&&[t.name,t.type,...t.tags].join(' ').toLowerCase().includes(query.value.trim().toLowerCase())))
@@ -180,9 +266,17 @@ const children=computed(()=>live.value.filter(t=>t.parent===selected.value))
 const linked=computed(()=>valid.value.filter(l=>l.target===selected.value||l.kind==='target'&&l.key===selected.value))
 const shown=computed(()=>linked.value.filter(l=>(l.kind==='target')===(part.value==='目标关系')&&[l.label,l.description,kinds[l.kind]].join(' ').includes(search.value)))
 const timeline=computed(()=>[...data.value.events,...(part.value==='时间线'?[...(data.value.activity||[]),...linked.value.map(l=>({...l,at:l.date||l.at,event:kinds[l.kind],detail:l.label}))]:[])].sort((a,b)=>new Date(b.at)-new Date(a.at)))
+const content=computed(()=>linked.value.filter(l=>['article','forum','post'].includes(l.kind)))
 const trend=computed(()=>{
   const days=Array.from({length:7},(_,i)=>new Date(Date.now()-(6-i)*86400000).toLocaleDateString())
-  const n=days.map(date=>linked.value.filter(l=>new Date(l.at).toLocaleDateString()===date).length)
+  const counts=new Map()
+  for(const item of content.value){
+    const stamp=item.date || item.crawled_at
+    if(!stamp)continue
+    const date=new Date(stamp).toLocaleDateString()
+    counts.set(date,(counts.get(date)||0)+1)
+  }
+  const n=days.map(date=>counts.get(date)||0)
   return days.map((date,i)=>({date,count:n[i],width:n[i]*100/Math.max(1,...n)}))
 })
 const time=v=>new Date(v).toLocaleString()
@@ -223,6 +317,16 @@ async function send(path,body){
       tab.value='目标列表'
     }
     linking.value=false
+    if(path==='targets' && !body.id && matchOnCreate.value && body.rules.some(r=>r.enabled)){
+      try{
+        const result=await request.post('/studio/match',{target:res.data,ai:false})
+        ElMessage.success('目标已创建，新增 '+result.data+' 条')
+      }catch{
+        ElMessage.warning('目标已保存，首次匹配失败，可在匹配规则中重试')
+      }
+      await reload()
+      return
+    }
     await reload()
     ElMessage.success(path==='match'?'新增 '+res.data+' 条':'已保存')
   }catch{ /* 请求层展示错误 */ }finally{busy.value=false}
@@ -230,6 +334,7 @@ async function send(path,body){
 /** 复制目标并保留并发版本号。 */
 function edit(t){
   draft.value=t?{...JSON.parse(JSON.stringify(t)),id:t._id}:{name:'',type:'人物',description:'',tags:[],status:'待跟踪',priority:'普通',parent:'',rules:[],attributes:{}}
+  matchOnCreate.value=true
   rulesOnly.value=Boolean(t && part.value==='匹配规则')
   editing.value=true
 }
@@ -299,3 +404,24 @@ watch([tab,data],async()=>{
 onMounted(reload)
 onBeforeUnmount(()=>{observer?.disconnect();chart?.dispose()})
 </script>
+
+<style scoped>
+.match-option { display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap }
+.match-option .el-checkbox { display:inline-flex; align-items:center; margin:0 }
+.review-search { max-width:420px }
+.review-bar,.review-pages { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:16px }
+.review-bar .el-button { margin:0 }
+.review-pages { justify-content:center }
+.review-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:start; gap:10px }
+.review-row .el-checkbox { margin:0 }
+.snippet { white-space:pre-wrap; color:#4b6079; line-height:1.7 }
+.snippet mark { background:#fef3b1; color:#88400a; border-radius:3px }
+@media (max-width:767px){
+  .review-bar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .review-row { grid-template-columns:32px minmax(0,1fr) }
+  .review-row .tools { grid-column:2; justify-content:flex-end }
+  .review-row .el-checkbox { justify-content:center }
+  .review-pages { justify-content:space-between }
+  .match-option { display:grid }
+}
+</style>

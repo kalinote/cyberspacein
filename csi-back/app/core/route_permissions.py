@@ -31,6 +31,7 @@ _PUBLIC_ROUTES = {
     ("POST", "/studio/targets"),
     ("POST", "/studio/types"),
     ("POST", "/studio/links"),
+    ("POST", "/studio/review"),
     ("POST", "/studio/match"),
     ("GET", "/studio/catalog"),
     ("GET", "/studio/metrics"),

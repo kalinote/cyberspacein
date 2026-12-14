@@ -2,7 +2,9 @@
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from collections import defaultdict
 from typing import Literal
 from uuid import uuid4
 
@@ -10,6 +12,7 @@ import aiohttp
 from fastapi import APIRouter, Query
 from loguru import logger
 from pydantic import BaseModel, Field
+from pymongo import UpdateOne
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import settings
@@ -103,6 +106,11 @@ class Link(BaseModel):
     state: Literal["linked", "rejected", "remove"] = "linked"
 
 
+class Review(BaseModel):
+    state: Literal["linked", "rejected"]
+    rows: dict[str, str] = Field(min_length=1, max_length=1000)
+
+
 class Scan(BaseModel):
     target: str
     ai: bool = False
@@ -142,11 +150,10 @@ async def targets(id: str = ""):
     async for item in db.intel_types.find():
         types[item["_id"]] = item["fields"]
     items = await db.intel_targets.find().sort("updated", -1).to_list(None)
-    links = (
-        await db.intel_links.find({"state": {"$ne": "rejected"}})
-        .sort("at", -1)
-        .to_list(None)
+    links = await target_links(
+        {"target": {"$in": [t["_id"] for t in items if not t.get("deleted")]}}
     )
+    links = [row for row in links if row["state"] != "rejected"]
     events = (
         await db.studio_events.find({"kind": "target", "key": id})
         .sort("at", -1)
@@ -314,7 +321,96 @@ def catalog_entry(kind, row):
     }
 
 
-async def search_entities(kinds, query, limit=50):
+def content_metadata(src, key):
+    """提取资料版本标识和时间，缺少来源编号时依次使用原始网址、文档编号。"""
+    source = src.get("source_id")
+    platform = src.get("platform") or src.get("platform_uuid") or ""
+    identity = (
+        ["source", str(source)]
+        if source is not None and str(source).strip()
+        else ["url", src.get("url")]
+    )
+    if not identity[1]:
+        identity = ["id", key]
+    fingerprint = sha256(json.dumps([platform, *identity]).encode()).hexdigest()
+    dates = {}
+    for field in ("publish_at", "crawled_at"):
+        value = src.get(field)
+        try:
+            if isinstance(value, (int, float)):
+                dt = datetime.fromtimestamp(
+                    value / 1000 if value > 1e11 else value, timezone.utc
+                )
+            else:
+                dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone(timedelta(hours=8)))
+            dates[field] = dt.astimezone(timezone.utc).isoformat(
+                timespec="microseconds"
+            )
+        except (ValueError, OverflowError, OSError):
+            dates[field] = None
+    return {
+        "identity": fingerprint,
+        "date": dates["publish_at"],
+        "crawled_at": dates["crawled_at"],
+    }
+
+
+def version_key(item):
+    """按目标、资料类型和平台来源归并不同采集版本。"""
+    return (item.get("target"), item["kind"], item.get("identity") or item["key"])
+
+
+async def target_links(query):
+    """兼容旧记录，补齐版本和采集时间并合并待审版本。
+
+    已确认、已拒绝的记录保留人工决定，历史重复待审记录不再展示。
+    检索不可用时仍可读取已有资料。
+    """
+    db = get_mongodb()
+    rows = await db.intel_links.find(query).sort("at", -1).to_list(None)
+    legacy = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        if row["kind"] in ENTITIES and not row.get("identity"):
+            legacy[row["kind"]][row["key"]].append(row)
+    for kind, records in legacy.items():
+        keys = list(records)
+        for start in range(0, len(keys), 500):
+            try:
+                hits = await search_entities(
+                    [kind], {"ids": {"values": keys[start : start + 500]}}, 500
+                )
+            except Exception:
+                logger.warning("暂时无法补齐历史关联的采集信息")
+                break
+            writes = []
+            for hit in hits:
+                fields = {k: hit[k] for k in ("identity", "date", "crawled_at")}
+                for row in records[hit["key"]]:
+                    row.update(fields)
+                    writes.append(
+                        UpdateOne(
+                            {"_id": row["_id"], "key": hit["key"]}, {"$set": fields}
+                        )
+                    )
+            if writes:
+                await db.intel_links.bulk_write(writes, ordered=False)
+    decided = {version_key(r) for r in rows if r["state"] != "pending"}
+    latest = {}
+    for row in rows:
+        group = version_key(row)
+        if row["state"] == "pending" and group not in decided:
+            if group not in latest or (row.get("crawled_at") or "") > (
+                latest[group].get("crawled_at") or ""
+            ):
+                latest[group] = row
+    return [
+        r for r in rows if r["state"] != "pending" or latest.get(version_key(r)) is r
+    ]
+
+
+async def search_entities(kinds, query, limit=50, *, matching=False):
     """按检索结果的真实索引和文档 ID 生成关联候选。"""
     es = get_es()
     if es is None:
@@ -322,15 +418,40 @@ async def search_entities(kinds, query, limit=50):
     body = {
         "query": query,
         "size": limit,
-        "_source": ["title", "clean_content", "publish_at", "platform"],
+        "_source": [
+            "title",
+            "clean_content",
+            "publish_at",
+            "crawled_at",
+            "source_id",
+            "platform",
+            "platform_uuid",
+            "url",
+        ],
         "sort": [{"crawled_at": {"order": "desc", "unmapped_type": "date"}}, "_doc"],
     }
+    if matching:
+        body["highlight"] = {
+            "pre_tags": ["<hit>"],
+            "post_tags": ["</hit>"],
+            "max_analyzed_offset": 500000,
+            "fragment_size": 140,
+            "number_of_fragments": 1,
+            "fields": {field: {} for field in FIELDS},
+        }
     result = await es.search(index=list(kinds), body=body, ignore_unavailable=True)
     items = []
+    seen = set()
     for hit in result["hits"]["hits"]:
         src = hit["_source"]
         kind = next((k for k in kinds if hit["_index"].startswith(k)), None)
         if kind:
+            metadata = content_metadata(src, hit["_id"])
+            group = (kind, metadata["identity"])
+            if matching and group in seen:
+                continue
+            seen.add(group)
+            fragments = hit.get("highlight") or {}
             items.append(
                 {
                     "kind": kind,
@@ -338,7 +459,13 @@ async def search_entities(kinds, query, limit=50):
                     "label": str(
                         src.get("title") or src.get("clean_content") or hit["_id"]
                     )[:160],
-                    "date": src.get("publish_at"),
+                    **metadata,
+                    "title": str(src.get("title") or "")[:1024],
+                    "matches": {
+                        field: parts[0][:600]
+                        for field, parts in fragments.items()
+                        if parts and field in FIELDS
+                    },
                 }
             )
     return items
@@ -379,11 +506,15 @@ async def save_link(data: Link):
     if not await db.intel_targets.find_one({"_id": data.target, "deleted": False}):
         return R.error(240409, "目标不存在")
     key = f"{data.target}:{data.kind}:{data.key}"
+    old = await db.intel_links.find_one(
+        {"target": data.target, "kind": data.kind, "key": data.key}
+    )
+    if old:
+        key = old["_id"]
     if data.state == "remove":
         await db.intel_links.delete_one({"_id": key})
         await audit("target", data.target, "移除关联", data.key)
         return R.success()
-    old = await db.intel_links.find_one({"_id": key})
     if old:
         item = old
     elif data.kind in ENTITIES:
@@ -412,6 +543,37 @@ async def save_link(data: Link):
     return R.success()
 
 
+@router.post("/review")
+async def review_links(data: Review):
+    """仅处理提交时仍处于待确认状态的指定版本，跳过并发审核或更新的条目。"""
+    db = get_mongodb()
+    rows = db.intel_links.find(
+        {"_id": {"$in": list(data.rows)}, "state": "pending"}, {"target": 1, "key": 1}
+    )
+    groups = defaultdict(list)
+    async for row in rows:
+        if data.rows[row["_id"]] == row["key"]:
+            groups[row["target"]].append({"_id": row["_id"], "key": row["key"]})
+    count = 0
+    async for target in db.intel_targets.find(
+        {"_id": {"$in": list(groups)}, "deleted": False}, {"_id": 1}
+    ):
+        key = target["_id"]
+        result = await db.intel_links.update_many(
+            {"state": "pending", "$or": groups[key]},
+            {"$set": {"state": data.state, "at": datetime.now()}},
+        )
+        if result.modified_count:
+            count += result.modified_count
+            await audit(
+                "target",
+                key,
+                "确认关联" if data.state == "linked" else "拒绝推荐",
+                f"{result.modified_count} 条",
+            )
+    return R.success(count)
+
+
 async def match_target(target: dict, ai=False):
     """执行目标规则或显式发起的模型推荐。
 
@@ -430,8 +592,11 @@ async def match_target(target: dict, ai=False):
         if not model:
             raise ValueError("请先在系统配置中指定目标推荐模型 ID")
         rules = [Rule(name="AI 推荐", groups=[[Clause(value=target["name"])]])]
+    candidates = {}
     for rule in sorted(rules, key=lambda r: r.review):
-        hits = await search_entities(rule.kinds, rule_query(rule), 30 if ai else 200)
+        hits = await search_entities(
+            rule.kinds, rule_query(rule), 30 if ai else 1000, matching=True
+        )
         if ai and hits:
             payload = {
                 "目标": target["name"],
@@ -468,23 +633,49 @@ async def match_target(target: dict, ai=False):
                         raise ValueError("模型未返回有效的推荐列表")
                     hits = [h for i, h in enumerate(hits) if i in indices]
         for item in hits:
-            key = f"{target['_id']}:{item['kind']}:{item['key']}"
-            result = await db.intel_links.update_one(
-                {"_id": key},
-                {
-                    "$setOnInsert": {
-                        **item,
-                        "target": target["_id"],
-                        "at": datetime.now(),
-                        "relation": "关联",
-                        "description": rule.name,
-                        "direction": "out",
-                        "state": "pending" if rule.review else "linked",
-                    }
-                },
-                upsert=True,
-            )
-            count += int(result.upserted_id is not None)
+            group = version_key({**item, "target": target["_id"]})
+            prior = candidates.get(group)
+            if not prior or (item.get("crawled_at") or "") > (
+                prior.get("crawled_at") or ""
+            ):
+                candidates[group] = {
+                    **item,
+                    "target": target["_id"],
+                    "description": rule.name,
+                    "relation": "关联",
+                    "direction": "out",
+                    "state": "pending" if rule.review else "linked",
+                }
+
+    if candidates:
+        existing = {
+            version_key(r): r for r in await target_links({"target": target["_id"]})
+        }
+        writes = []
+        for group, item in candidates.items():
+            previous = existing.get(group)
+            item["at"] = datetime.now()
+            if previous:
+                # 只替换仍待确认的旧版本，保护审核结果和人工建立的关联。
+                if previous["state"] == "pending" and (item.get("crawled_at") or "") > (
+                    previous.get("crawled_at") or ""
+                ):
+                    writes.append(
+                        UpdateOne(
+                            {
+                                "_id": previous["_id"],
+                                "state": "pending",
+                                "key": previous["key"],
+                            },
+                            {"$set": {**item, "state": "pending"}},
+                        )
+                    )
+                continue
+            key = f"{target['_id']}:{item['kind']}:source:{item['identity']}"
+            writes.append(UpdateOne({"_id": key}, {"$setOnInsert": item}, upsert=True))
+        if writes:
+            result = await db.intel_links.bulk_write(writes, ordered=False)
+            count = result.upserted_count
     if count or ai:
         await audit(
             "target", target["_id"], "AI 推荐" if ai else "规则匹配", f"新增 {count} 条"

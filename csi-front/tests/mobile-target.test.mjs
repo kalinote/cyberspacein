@@ -13,7 +13,7 @@ import * as formatters from '../src/utils/action/formatters.js'
  * @param {object} options 移动断点、接口、权限及组件属性。
  * @returns {object} 组件状态、模板及生命周期回调。
  */
-function loadComponent(path, { search, highlight, denied = [], mobile = true, props = {} } = {}) {
+function loadComponent(path, { search, highlight, request, denied = [], mobile = true, props = {} } = {}) {
   const { descriptor } = parse(readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8'))
   const script = compileScript(descriptor, { id: path })
   const hooks = { mounted: [], activated: [], deactivated: [], leave: [], unmount: [] }
@@ -24,7 +24,8 @@ function loadComponent(path, { search, highlight, denied = [], mobile = true, pr
   const imports = {
     vue: { ...Vue, onMounted: callback => hooks.mounted.push(callback), onActivated: callback => hooks.activated.push(callback), onDeactivated: callback => hooks.deactivated.push(callback), onBeforeUnmount: callback => hooks.unmount.push(callback) },
     'vue-router': { useRouter: () => ({ push() {} }), onBeforeRouteLeave: callback => hooks.leave.push(callback) },
-    'element-plus': { ElMessage: { success: text => messages.push(text), error: text => messages.push(text) } },
+    '@/utils/request': { request },
+    'element-plus': { ElMessageBox: { confirm: async () => true }, ElMessage: { warning: text => messages.push(text), success: text => messages.push(text), error: text => messages.push(text) } },
     '@/composables/useOverviewCounts': { useOverviewCounts: () => ({ counts: Vue.ref({ wiki: 8, chains: 3 }) }) },
     '@/api/search': { searchApi: { searchEntity: search || (async () => ({ code: 0, data: { items: [], total: 0 } })) } },
     '@/api/highlight': { highlightApi: { setHighlight: highlight || (async () => ({ code: 0 })) } },
@@ -317,4 +318,71 @@ test('取消重点失败保留卡片，缺少更新权限时不提交', async ()
     assert.ok(!entity._highlightLoading)
     page.stop()
   }
+})
+
+const targetsPath = 'views/studio/Targets.vue'
+
+test('待确认每页20条，跨页选择，搜索后只审核匹配标题', async () => {
+  const links = Array.from({ length: 41 }, (_, i) => ({
+    _id: String(i), target: 't', state: 'pending', kind: 'article', key: 'v'+i,
+    title: i % 2 ? '资料' : 'A新闻', matches: { title: '<hit>新闻</hit>摘要' }
+  }))
+  const data = { items: [{ _id: 't', deleted: false, name: '甲', tags: [] }], links, events: [] }
+  const calls = []
+  const page = loadComponent(targetsPath, { request: {
+    get: async () => ({ data }),
+    post: async (path, body) => { calls.push({ path, body }); return { data: Object.keys(body.rows).length } }
+  } })
+  const state = page.state
+  await state.reload()
+  state.checkPage(true)
+  assert.equal(state.selection.value.length, 20)
+  state.reviewPage.value = 3
+  state.checkPage(true)
+  assert.equal(state.selection.value.length, 21)
+  state.reviewQuery.value = 'a新'
+  await Vue.nextTick()
+  assert.equal(state.reviewPage.value, 1)
+  assert.equal(state.selection.value.length, 0)
+  assert.equal(state.pageRows.value.length, 20)
+  state.tab.value = '待确认'
+  await Vue.nextTick()
+  assert.equal(nodes(page.render(), 'mark').length, 20)
+  await state.review(state.filteredPending.value, 'rejected', true)
+  assert.equal(calls[0].path, '/studio/review')
+  assert.equal(Object.keys(calls[0].body.rows).length, 21)
+  assert.equal(calls[0].body.rows['40'], 'v40')
+  assert.equal(calls[0].body.rows['1'], undefined)
+  page.stop()
+})
+
+test('目标概览优先发布时间，缺失才取采集时间，不使用审核时间', () => {
+  const page = loadComponent(targetsPath)
+  const today = new Date().toISOString()
+  const old = '2000-01-01T12:00:00'
+  const base = { target: 't', state: 'linked', kind: 'article', at: today }
+  page.state.data.value = { items: [{ _id: 't', name: '甲' }], links: [
+    { ...base, date: old, crawled_at: today }, { ...base, date: today, crawled_at: old },
+    { ...base, crawled_at: today }, base, { ...base, kind: 'action', date: today }
+  ] }
+  page.state.selected.value = 't'
+  assert.equal(page.state.trend.value.at(-1).count, 2)
+  page.stop()
+})
+
+test('创建后匹配默认开启，关闭、无启用规则及编辑时均不额外匹配', async () => {
+  const calls = []
+  const page = loadComponent(targetsPath, { request: {
+    post: async (path, body) => { calls.push([path, body]); return { data: 't' } },
+    get: async () => ({ data: { items: [], links: [] } })
+  } })
+  const s = page.state
+  for (const [id, enabled, immediate] of [['', true, true], ['', true, false], ['', false, true], ['t', true, true]]) {
+    s.edit()
+    assert.equal(s.matchOnCreate.value, true)
+    s.matchOnCreate.value = immediate
+    await s.send('targets', { id, rules: [{ enabled }] })
+  }
+  assert.deepEqual(calls.filter(([path]) => path === '/studio/match'), [['/studio/match', { target: 't', ai: false }]])
+  page.stop()
 })

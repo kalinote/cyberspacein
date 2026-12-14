@@ -241,6 +241,7 @@ routes:
   - {method: POST, path: "/studio/targets", principal: public}
   - {method: POST, path: "/studio/types", principal: public}
   - {method: POST, path: "/studio/links", principal: public}
+  - {method: POST, path: "/studio/review", principal: public}
   - {method: POST, path: "/studio/match", principal: public}
   - {method: GET, path: "/studio/catalog", principal: public}
   - {method: GET, path: "/studio/metrics", principal: public}
