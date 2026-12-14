@@ -88,29 +88,19 @@
               </transition>
             </div>
             <router-link
-              v-if="canViewTarget"
-              :to="canAccessTarget ? '/target' : route.fullPath"
+              v-if="canViewTarget || canViewEvidence"
+              :to="intelligencePath || route.fullPath"
               class="shrink-0 font-medium px-2 xl:px-3 2xl:px-4 py-2 rounded-md transition-colors"
               :class="[
-                route.path === '/target' ? 'text-blue-600! bg-blue-50!' : '',
-                canAccessTarget
+                (route.path.startsWith('/target') || route.path.startsWith('/evidence') || route.path === '/studio/targets') ? 'text-blue-600! bg-blue-50!' : '',
+                intelligencePath
                   ? 'text-gray-600 hover:text-blue-600 hover:bg-blue-50'
                   : 'text-gray-400 bg-gray-50 cursor-not-allowed'
               ]"
-              @click="guardNav(canAccessTarget, $event)"
+              @click="guardNav(!!intelligencePath, $event)"
             >
               情报管理
             </router-link>
-            <router-link
-              v-if="canViewEvidence"
-              :to="canAccessEvidence ? '/evidence' : route.fullPath"
-              class="shrink-0 font-medium px-2 xl:px-3 2xl:px-4 py-2 rounded-md transition-colors"
-              :class="[
-                route.path.startsWith('/evidence') ? 'text-blue-600! bg-blue-50!' : '',
-                canAccessEvidence ? 'text-gray-600 hover:text-blue-600 hover:bg-blue-50' : 'text-gray-400 bg-gray-50 cursor-not-allowed'
-              ]"
-              @click="guardNav(canAccessEvidence, $event)"
-            >证据链</router-link>
             <router-link
               v-if="canViewAgent"
               :to="canAccessAgent ? '/agent' : route.fullPath"
@@ -268,7 +258,10 @@ const canAccessActionTask = computed(() => hasPerm(PERM.pages.action.tasks.acces
 const canViewTarget = computed(() => hasPerm(PERM.pages.target.visible))
 const canAccessTarget = computed(() => hasPerm(PERM.pages.target.access))
 const canViewEvidence = computed(() => hasPerm(PERM.pages.evidence.visible))
-const canAccessEvidence = computed(() => hasPerm(PERM.pages.evidence.access))
+const intelligencePath = computed(() => {
+  if (canViewTarget.value && canAccessTarget.value) return '/target'
+  return canViewEvidence.value && hasPerm(PERM.pages.evidence.access) ? '/target/evidence' : ''
+})
 const canViewAgent = computed(() => hasPerm(PERM.pages.agent.visible))
 const canAccessAgent = computed(() => hasPerm(PERM.pages.agent.access))
 const canViewSystemConfig = computed(() => hasPerm(PERM.pages.system.config.visible))

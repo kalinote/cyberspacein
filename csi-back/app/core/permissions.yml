@@ -1,4 +1,4 @@
-version: "2026-12-13.1"
+version: "2026-12-14.1"
 
 # 新增权限维护说明：
 # 1. 页面权限使用 page:<模块>[:<页面或Tab>]:visible/access，仅控制前端展示和访问，backend_enforced 必须为 false。
@@ -7,12 +7,12 @@ version: "2026-12-13.1"
 # 4. 新增或修改后端接口权限时，还要同步更新 route_permissions.yml；新增前端权限判断时，同步更新 csi-front/src/utils/permissions.js。
 # 5. 修改完成后运行后端权限/路由测试和前端测试；应用启动会将本清单幂等同步到 MongoDB，但不会重新启用已被管理员手动禁用的权限。
 permissions:
-  - {code: "page:evidence:visible", name: "证据链入口可见", module: "evidence", resource: "page", description: "证据链入口可见", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
-  - {code: "page:evidence:access", name: "证据链页面访问", module: "evidence", resource: "page", description: "证据链页面访问", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
-  - {code: "operation:evidence:chain:read", name: "读取证据链", module: "evidence", resource: "chain", description: "读取证据链", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
-  - {code: "operation:evidence:chain:create", name: "创建证据链", module: "evidence", resource: "chain", description: "创建证据链", tags: [create], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
-  - {code: "operation:evidence:chain:update", name: "编辑证据链", module: "evidence", resource: "chain", description: "编辑证据链", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
-  - {code: "operation:evidence:chain:delete", name: "删除证据链", module: "evidence", resource: "chain", description: "删除证据链", tags: [delete], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "page:evidence:visible", name: "证据链入口可见", module: "target", resource: "evidence-page", description: "证据链入口可见", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
+  - {code: "page:evidence:access", name: "证据链页面访问", module: "target", resource: "evidence-page", description: "证据链页面访问", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
+  - {code: "operation:evidence:chain:read", name: "读取证据链", module: "target", resource: "evidence", description: "读取证据链", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:evidence:chain:create", name: "创建证据链", module: "target", resource: "evidence", description: "创建证据链", tags: [create], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:evidence:chain:update", name: "编辑证据链", module: "target", resource: "evidence", description: "编辑证据链", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:evidence:chain:delete", name: "删除证据链", module: "target", resource: "evidence", description: "删除证据链", tags: [delete], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "*", name: "系统超级权限", module: "system", resource: "superuser", description: "仅供系统内置组使用", tags: [system, reserved], system_reserved: true, delegable: false, default_enabled: true, backend_enforced: true}
 
   - {code: "page:overview:visible", name: "总览入口可见", module: "overview", resource: "page", description: "显示总览入口", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
@@ -71,8 +71,8 @@ permissions:
   - {code: "page:agent:config:tools:access", name: "工具 Tab 访问", module: "agent", resource: "tools-tab", description: "访问工具 Tab", tags: [page, tab], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
   - {code: "page:agent:config:sandboxes:visible", name: "沙盒 Tab 可见", module: "agent", resource: "sandboxes-tab", description: "显示沙盒 Tab", tags: [page, tab], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
   - {code: "page:agent:config:sandboxes:access", name: "沙盒 Tab 访问", module: "agent", resource: "sandboxes-tab", description: "访问沙盒 Tab", tags: [page, tab], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
-  - {code: "page:target:visible", name: "目标入口可见", module: "target", resource: "page", description: "显示目标入口", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
-  - {code: "page:target:access", name: "目标页面访问", module: "target", resource: "page", description: "访问目标页面", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
+  - {code: "page:target:visible", name: "情报管理入口可见", module: "target", resource: "page", description: "显示情报管理入口", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
+  - {code: "page:target:access", name: "情报管理页面访问", module: "target", resource: "page", description: "访问情报管理页面", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
   - {code: "page:target:highlights:visible", name: "重点实体库入口可见", module: "target", resource: "highlights-page", description: "显示重点实体库入口", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
   - {code: "page:target:highlights:access", name: "重点实体库页面访问", module: "target", resource: "highlights-page", description: "访问重点实体库页面", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
   - {code: "page:target:wiki:visible", name: "Wiki 入口可见", module: "target", resource: "wiki-page", description: "显示 Wiki 入口", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}

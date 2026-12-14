@@ -1,5 +1,5 @@
 <template>
-  <article class="highlight-reading-card">
+  <article class="highlight-reading-card" :class="{ 'with-quick-action': iconOnly }">
     <div class="highlight-reading-card__tags">
       <span>{{ entityType === 'article' ? '文章' : entityType === 'forum' ? '论坛' : entityType === 'post' ? '贴文' : '资料' }}</span>
       <span v-if="entity.section">{{ entity.section }}</span>
@@ -18,8 +18,11 @@
     </div>
     <div class="highlight-reading-card__footer">
       <time :datetime="entity.update_at || undefined">更新于 {{ formatDateTime(entity.update_at, { defaultValue: '时间未记录' }) }}</time>
-      <el-button v-if="manageable && canCancel" link type="danger" :loading="entity._highlightLoading" @click="$emit('cancel', entity)">
-        <Icon icon="mdi:star-off-outline" />取消重点
+      <el-button v-if="manageable && canCancel" link type="danger" aria-label="取消重点目标" title="取消重点目标" :class="{ 'quick-cancel': iconOnly }" :loading="entity._highlightLoading" @click="$emit('cancel', entity)">
+        <svg v-if="iconOnly" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+          <path d="M3 3l18 18M9.6 6.5 12 2l3.1 6.2 6.9 1-4.4 4.3M6.2 8.6 2 9.2l5 4.9-1.2 7 6.2-3.3 3.2 1.7"/>
+        </svg>
+        <template v-else><Icon icon="mdi:star-off-outline" />取消重点</template>
       </el-button>
     </div>
     <p v-if="!detailPath" class="highlight-reading-card__permission">暂无正文阅读权限</p>
@@ -34,7 +37,7 @@ import { PERM } from '@/utils/permissions'
 import { formatDateTime } from '@/utils/action/formatters'
 import { plainExcerpt, entityDetailPath } from './targetContent'
 
-const props = defineProps({ entity: { type: Object, required: true }, manageable: { type: Boolean, default: false } })
+const props = defineProps({ entity: { type: Object, required: true }, iconOnly: Boolean, manageable: { type: Boolean, default: false } })
 defineEmits(['cancel'])
 const entityType = computed(() => String(props.entity.entity_type || '').toLowerCase())
 const detailPath = computed(() => entityDetailPath(props.entity))
@@ -61,4 +64,8 @@ const canCancel = computed(() => props.entity.uuid && ['article', 'forum', 'post
 .highlight-reading-card__footer time { overflow-wrap: anywhere; }
 .highlight-reading-card__footer .el-button { min-height: 44px; margin: 0; font-size: 12px; gap: 4px; }
 .highlight-reading-card__permission { margin: 8px 0 0; color: #94a3b8; font-size: 11px; }
+.with-quick-action { display:flex; flex-direction:column }
+.with-quick-action .highlight-reading-card__footer { margin-top:auto; padding-top:8px; flex-wrap:nowrap }
+.with-quick-action .quick-cancel { min-width:44px; margin-left:auto; color:#b45309; border-radius:10px }
+.with-quick-action .quick-cancel:hover { background:#fff7ed; color:#c2410c }
 </style>

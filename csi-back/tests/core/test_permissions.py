@@ -46,3 +46,18 @@ def test_component_signal_route_requires_dedicated_component_scope() -> None:
     assert rule.principal == "component"
     assert rule.scope == "sdk:signals"
     assert rule.permission is None
+
+
+def test_evidence_permissions_belong_to_target_without_changing_grants() -> None:
+    """证据链归入情报管理，兼容用户组已有的页面和操作授权。"""
+    for action in ("visible", "access"):
+        page = PERMISSION_REGISTRY[f"page:evidence:{action}"]
+        assert (page.module, page.resource) == ("target", "evidence-page")
+        assert not page.backend_enforced
+
+    operations = {f"operation:evidence:chain:{action}" for action in ("read", "create", "update", "delete")}
+    for code in operations:
+        permission = PERMISSION_REGISTRY[code]
+        assert (permission.module, permission.resource) == ("target", "evidence")
+        assert permission.backend_enforced
+    assert {rule.permission for rule in ROUTE_PERMISSIONS if rule.path.startswith("/evidence/")} == operations

@@ -3,11 +3,14 @@
     <Header />
 
     <main v-if="isMobile" class="mobile-library">
-      <header class="mobile-library__heading"><p>情报与资料</p><h1>资料库</h1><span>从检索发现线索，沉淀重点与专题</span></header>
-      <router-link class="block p-4 bg-blue-50 rounded-xl text-blue-700 font-semibold" to="/studio/targets">目标 · 关系图谱 · 待确认线索 →</router-link>
+      <header class="mobile-library__heading"><h1><span class="text-blue-500">情报</span>管理中心</h1><span>跟踪目标，查看重点资料与专题</span>
+        <dl class="mt-4 grid grid-cols-3 gap-2 text-center">
+          <div v-for="stat in stats" :key="stat.label" class="rounded-xl bg-blue-50 py-2"><dt class="text-xs text-gray-600">{{ stat.label }}</dt><dd class="text-lg font-semibold text-blue-700">{{ stat.value ?? '—' }}</dd></div>
+        </dl></header>
+      <router-link class="block mb-3 p-4 bg-blue-500 rounded-xl text-white! font-semibold" to="/studio/targets">目标工作台 · 图谱与线索审核 →</router-link>
       <nav class="mobile-library__entries" aria-label="资料入口">
         <button v-for="entry in mobileEntries" :key="entry.path" :disabled="!hasPerm(entry.permission.access)" @click="router.push(entry.path)">
-          <Icon :icon="entry.icon" /><strong>{{ entry.label === '专题' ? '专题 Wiki' : entry.label === '重点' ? '重点实体' : entry.label === '证据' ? '证据链' : '情报检索' }}</strong><span>{{ entryDescriptions[entry.path] }}</span><Icon icon="mdi:arrow-top-right" class="mobile-library__entry-arrow" />
+          <Icon :icon="entry.icon" /><strong>{{ entryLabels[entry.path] }}</strong><span>{{ entryDescriptions[entry.path] }}</span><Icon icon="mdi:arrow-top-right" class="mobile-library__entry-arrow" />
         </button>
       </nav>
       <section v-if="hasPerm(PERM.pages.target.highlights.visible)" class="mobile-library__recent" aria-labelledby="library-recent-title">
@@ -16,25 +19,50 @@
         <div v-else-if="highlightError" class="mobile-library__state" role="alert"><Icon icon="mdi:cloud-alert-outline" /><p>{{ highlightError }}</p><el-button @click="loadHighlightPreview">重新加载</el-button></div>
         <div v-else-if="highlightLoading && !highlightItems.length" class="mobile-library__state" role="status"><el-skeleton :rows="5" animated /><p>正在加载重点资料…</p></div>
         <div v-else-if="!highlightLoading && !highlightItems.length" class="mobile-library__state" role="status"><Icon icon="mdi:star-outline" /><p>还没有重点资料</p><span>在检索结果或正文页标记重点，方便下次继续阅读。</span></div>
-        <div v-else class="mobile-library__list" :aria-busy="highlightLoading"><MobileHighlightCard v-for="entity in highlightItems" :key="`${entity.entity_type}:${entity.uuid}`" :entity="entity" /></div>
+        <div v-else class="mobile-library__list" :aria-busy="highlightLoading"><MobileHighlightCard v-for="entity in highlightItems" :key="`${entity.entity_type}:${entity.uuid}`" :entity="entity" manageable icon-only @cancel="cancelHighlight" /></div>
       </section>
     </main>
-    <main v-else class="max-w-7xl mx-auto px-6 py-10">
-      <h1 class="text-3xl font-bold mb-6">情报管理</h1>
-      <router-link to="/studio/targets" class="block rounded-2xl p-7 bg-blue-50 text-blue-900">
-        <strong class="text-xl">目标工作台 →</strong>
-        <p class="mt-2">管理目标与关系图谱，设置跟踪规则，审核新线索。</p>
-      </router-link>
-      <nav class="my-6 grid grid-cols-4 gap-4">
-        <button v-for="entry in mobileEntries" :key="entry.path" class="bg-white text-left p-5 rounded-xl border border-gray-200 disabled:opacity-50" :disabled="!hasPerm(entry.permission.access)" @click="router.push(entry.path)">
-          <Icon :icon="entry.icon" class="text-2xl text-blue-600 mb-2" /><strong>{{ entry.label }}</strong><p class="text-sm mt-2 text-gray-600">{{ entryDescriptions[entry.path] }}</p>
-        </button>
-      </nav>
-      <section v-if="canPreview && hasPerm(PERM.pages.target.highlights.visible)">
-        <h2 class="text-lg font-bold my-4">近期重点资料</h2>
-        <el-alert v-if="highlightError" :title="highlightError" type="error" />
-        <el-empty v-else-if="!highlightLoading && !highlightItems.length" description="暂无重点资料" />
-        <div v-loading="highlightLoading" class="grid grid-cols-2 gap-4"><MobileHighlightCard v-for="entity in highlightItems" :key="entity.uuid" :entity="entity" /></div>
+    <main v-else>
+      <section class="bg-linear-to-br from-blue-50 to-white py-12">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-3 gap-8">
+          <div class="lg:col-span-2">
+            <h1 class="text-4xl font-bold text-gray-900 mb-4"><span class="text-blue-500">情报</span>管理中心</h1>
+            <p class="text-gray-600 text-lg mb-6">围绕人物、组织和事件跟踪新线索，梳理目标之间的关系。将重点资料整理为专题，沿证据链追溯每一条判断的依据。</p>
+            <div class="flex flex-wrap gap-4">
+              <div v-for="stat in stats" :key="stat.label" class="bg-white rounded-xl p-4 shadow-sm border border-blue-100 flex items-center gap-3">
+                <div class="w-10 h-10 rounded-lg grid place-items-center" :class="stat.color"><Icon :icon="stat.icon" class="text-xl" /></div>
+                <div><p class="text-sm text-gray-500">{{ stat.label }}</p><p class="text-xl font-bold text-gray-900">{{ stat.value ?? '—' }}</p></div>
+              </div>
+            </div>
+            <router-link to="/studio/targets" class="inline-flex items-center gap-2 mt-5 font-medium text-blue-600 hover:underline">
+              <Icon icon="mdi:target" />情报目标 · 关系图谱与线索审核 →
+            </router-link>
+          </div>
+          <div class="bg-white rounded-2xl p-6 shadow-lg border border-blue-100">
+            <h2 class="text-lg font-semibold text-gray-900 mb-4">快速开展情报工作</h2>
+            <nav class="space-y-3" aria-label="快速开展情报工作">
+              <button v-for="(entry,index) in collections" :key="entry.path" :disabled="!hasPerm(entry.permission.access)"
+                class="w-full flex items-center justify-center gap-2 py-3 rounded-lg font-medium disabled:opacity-50 transition-colors"
+                :class="index === 0 ? 'bg-blue-500 text-white hover:bg-blue-600' : 'border-2 border-blue-200 text-blue-600 hover:bg-blue-50'"
+                @click="router.push(entry.path)">
+                <Icon :icon="entry.icon" class="text-xl" />{{ entryLabels[entry.path] }}
+              </button>
+            </nav>
+          </div>
+        </div>
+      </section>
+      <section v-if="canPreview" class="py-12 bg-white border-y border-gray-100">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div class="flex items-center justify-between mb-8">
+            <h2 class="text-2xl font-bold text-gray-900 flex items-center gap-2"><Icon icon="mdi:star-outline" class="text-blue-600" /><span>近期<span class="text-blue-500">重点资料</span></span></h2>
+            <router-link class="text-sm text-blue-600" to="/target/highlights">查看全部 →</router-link>
+          </div>
+          <el-alert v-if="highlightError" :title="highlightError" type="error" :closable="false"><el-button link type="primary" @click="loadHighlightPreview">重新加载</el-button></el-alert>
+          <el-empty v-else-if="!highlightLoading && !highlightItems.length" description="暂无重点资料" />
+          <div v-else v-loading="highlightLoading" class="grid md:grid-cols-2 lg:grid-cols-3 gap-6 min-h-32">
+            <MobileHighlightCard v-for="entity in highlightItems" :key="`${entity.entity_type}:${entity.uuid}`" :entity="entity" manageable icon-only @cancel="cancelHighlight" />
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -46,6 +74,10 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import Header from '@/components/Header.vue'
 import { Icon } from '@iconify/vue'
+import { useOverviewCounts } from '@/composables/useOverviewCounts'
+import { wikiApi } from '@/api/wiki'
+import { evidenceApi } from '@/api/evidence'
+import { highlightApi } from '@/api/highlight'
 import { searchApi } from '@/api/search'
 import MobileHighlightCard from '@/components/target/MobileHighlightCard.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
@@ -57,9 +89,23 @@ defineOptions({ name: 'TargetManagement' })
 
 const router = useRouter()
 const { isMobile } = useMobileViewport()
-const mobileEntries = computed(() => KNOWLEDGE_DESTINATIONS.filter(entry => hasPerm(entry.permission.visible)))
-const entryDescriptions = { '/search': '搜索全部情报材料', '/target/highlights': '继续阅读重要线索', '/target/wiki': '查阅专题与引用', '/evidence/chains': '追溯材料之间的关联' }
+const mobileEntries = computed(() => KNOWLEDGE_DESTINATIONS
+  .filter(entry => hasPerm(entry.permission.visible))
+  .map(entry => entry.path === '/evidence/chains' ? { ...entry, path: '/target/evidence' } : entry))
+const collections = computed(() => mobileEntries.value.filter(entry => entry.path !== '/search'))
+const entryLabels = { '/search': '情报检索', '/target/highlights': '重点实体', '/target/wiki': '专题 Wiki', '/target/evidence': '证据链' }
+const entryDescriptions = { '/search': '搜索全部情报材料', '/target/highlights': '继续阅读重要线索', '/target/wiki': '查阅专题与引用', '/target/evidence': '追溯材料之间的关联' }
 const canPreview = computed(() => hasAll([PERM.pages.target.access, PERM.pages.target.highlights.visible, PERM.pages.target.highlights.access, PERM.operations.search.entity.execute]))
+const highlightTotal = ref(null)
+const { counts } = useOverviewCounts([
+  { permission: PERM.operations.target.wiki.read, fetch: () => wikiApi.listPages({ page: 1, pageSize: 1 }), fields: { wiki: 'total' } },
+  { permission: PERM.operations.evidence.chain.read, fetch: () => evidenceApi.overview(), fields: { chains: 'chains' } }
+])
+const stats = computed(() => [
+  { label: '重点实体', icon: 'mdi:star-outline', color: 'bg-blue-100 text-blue-600', value: canPreview.value ? highlightTotal.value : null },
+  { label: '专题 Wiki', icon: 'mdi:book-open-page-variant-outline', color: 'bg-green-100 text-green-600', value: counts.value.wiki },
+  { label: '证据链', icon: 'mdi:graph-outline', color: 'bg-amber-100 text-amber-600', value: counts.value.chains }
+])
 const highlightLoading = ref(false)
 const highlightItems = ref([])
 const highlightError = ref('')
@@ -72,6 +118,7 @@ let active = true
  */
 async function loadHighlightPreview() {
   if (!active) return
+  highlightTotal.value = null
   const sequence = ++previewSequence
   if (!canPreview.value) {
     highlightItems.value = []
@@ -92,6 +139,7 @@ async function loadHighlightPreview() {
     const response = await searchApi.searchEntity(params)
     if (!active || sequence !== previewSequence) return
     if (response?.code !== 0 || !response.data) throw new Error('重点资料加载失败')
+    highlightTotal.value = response.data.total
     highlightItems.value = response.data.items || []
   } catch (err) {
     if (!active || sequence !== previewSequence) return
@@ -101,6 +149,30 @@ async function loadHighlightPreview() {
     highlightItems.value = []
   } finally {
     if (sequence === previewSequence) highlightLoading.value = false
+  }
+}
+
+const cancelling = new Set()
+
+/** 取消指定资料的重点标记，成功后刷新最近六条和总数。 */
+async function cancelHighlight(entity) {
+  const type = String(entity.entity_type || '').toLowerCase()
+  const key = type + ':' + entity.uuid
+  if (!active || !canPreview.value || !hasPerm(PERM.operations.target.highlight.update)
+    || !entity.uuid || !['article', 'post', 'forum'].includes(type) || cancelling.has(key)) return
+  cancelling.add(key)
+  entity._highlightLoading = true
+  try {
+    const result = await highlightApi.setHighlight(type, entity.uuid, { is_highlighted: false })
+    if (!active) return
+    if (result?.code !== 0) return ElMessage.error(result?.message || '取消重点失败')
+    ElMessage.success('已取消重点目标')
+    await loadHighlightPreview()
+  } catch {
+    if (active) ElMessage.error('取消重点失败，请稍后重试')
+  } finally {
+    cancelling.delete(key)
+    entity._highlightLoading = false
   }
 }
 

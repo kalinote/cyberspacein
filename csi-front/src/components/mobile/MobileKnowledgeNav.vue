@@ -18,7 +18,7 @@ import { KNOWLEDGE_DESTINATIONS } from '@/utils/knowledgeNavigation'
 const router = useRouter()
 const route = useRoute()
 const entries = computed(() => KNOWLEDGE_DESTINATIONS.filter(entry => hasPerm(entry.permission.visible)))
-const activePath = computed(() => route.path.startsWith('/evidence') ? '/evidence/chains'
+const activePath = computed(() => (route.name === 'evidence-home' || route.path.startsWith('/evidence')) ? '/evidence/chains'
   : route.path.startsWith('/target/wiki') || route.path.startsWith('/details/wiki') ? '/target/wiki'
   : route.path.startsWith('/target/highlights') ? '/target/highlights' : route.path === '/search' ? '/search' : '')
 </script>

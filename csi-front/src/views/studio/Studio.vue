@@ -1,8 +1,11 @@
 <template>
   <div class="studio">
     <Header />
+    <FunctionalPageHeader v-if="route.params.section === 'targets' && !isMobile"
+      title-prefix="情报" title-suffix="目标" subtitle="管理跟踪目标与关系图谱，配置匹配规则，审核新线索。"
+      :back-handler="() => router.push('/target')" />
     <main>
-      <div class="line heading"><h1>{{ sections[route.params.section] }}</h1><span class="hint">共享工作区</span></div>
+      <div v-if="route.params.section !== 'targets' || isMobile" class="line heading"><h1>{{ sections[route.params.section] }}</h1><span class="hint">共享工作区</span></div>
       <nav class="studio-nav">
         <router-link v-for="(label, section) in sections" :key="section" :to="'/studio/' + section">{{ label }}</router-link>
       </nav>
@@ -14,12 +17,16 @@
 </template>
 
 <script setup>
-import { useRoute } from 'vue-router'
+import FunctionalPageHeader from '@/components/page-header/FunctionalPageHeader.vue'
+import { useMobileViewport } from '@/composables/useMobileViewport'
+import { useRoute, useRouter } from 'vue-router'
 import Header from '@/components/Header.vue'
 import Targets from './Targets.vue'
 import Lab from './Lab.vue'
 import Metrics from './Metrics.vue'
 const route = useRoute()
+const router = useRouter()
+const { isMobile } = useMobileViewport()
 const sections = { targets: '情报目标', metrics: '分析统计', resources: '系统资源', components: '组件运行' }
 </script>
 

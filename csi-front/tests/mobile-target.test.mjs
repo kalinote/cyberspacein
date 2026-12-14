@@ -25,6 +25,7 @@ function loadComponent(path, { search, highlight, denied = [], mobile = true, pr
     vue: { ...Vue, onMounted: callback => hooks.mounted.push(callback), onActivated: callback => hooks.activated.push(callback), onDeactivated: callback => hooks.deactivated.push(callback), onBeforeUnmount: callback => hooks.unmount.push(callback) },
     'vue-router': { useRouter: () => ({ push() {} }), onBeforeRouteLeave: callback => hooks.leave.push(callback) },
     'element-plus': { ElMessage: { success: text => messages.push(text), error: text => messages.push(text) } },
+    '@/composables/useOverviewCounts': { useOverviewCounts: () => ({ counts: Vue.ref({ wiki: 8, chains: 3 }) }) },
     '@/api/search': { searchApi: { searchEntity: search || (async () => ({ code: 0, data: { items: [], total: 0 } })) } },
     '@/api/highlight': { highlightApi: { setHighlight: highlight || (async () => ({ code: 0 })) } },
     '@/composables/useMobileViewport': { useMobileViewport: () => ({ isMobile: Vue.ref(mobile) }) },
@@ -266,5 +267,54 @@ test('正文卡片按实体类型检查阅读权限，页面可见不能代替�
     const allowedPage = loadComponent('components/target/MobileHighlightCard.vue', { props })
     assert.equal(allowedPage.state.detailPath.value, `/details/${type}/${encodeURIComponent('资料/一')}`)
     allowedPage.stop()
+  }
+})
+
+test('情报管理桌面主页显示资料总数、目标工作台和资料库入口', async () => {
+  const page = loadComponent(hubPath, { mobile: false, search: async () => ({ code: 0, data: { items: [], total: 27 } }) })
+  await page.state.loadHighlightPreview()
+  const text = renderedText(page.render())
+  assert.match(text, /情报管理中心/)
+  assert.match(text, /重点实体27专题 Wiki8证据链3/)
+  assert.match(text, /情报目标/)
+  assert.doesNotMatch(text, /检索情报|情报资料库/)
+  assert.deepEqual(nodes(page.render(), 'button').map(renderedText), ['重点实体', '专题 Wiki', '证据链'])
+  assert.equal(page.state.collections.value.at(-1).path, '/target/evidence')
+  assert.equal(page.state.collections.value.length, 3)
+  page.stop()
+})
+
+test('情报管理卡片取消重点时防止重复提交，并重新加载统计与资料', async () => {
+  const calls = []
+  const page = loadComponent(hubPath, {
+    highlight: async (...args) => { calls.push(args); return { code: 0 } },
+    search: async () => ({ code: 0, data: calls.length ? { total: 0, items: [] } : { total: 1, items: [{ entity_type: 'post', uuid: 'p' }] } })
+  })
+  await page.state.loadHighlightPreview()
+  const card = nodes(page.render(), 'MobileHighlightCard')[0]
+  const { onCancel, entity } = card.props
+  await Promise.all([onCancel(entity), onCancel(entity)])
+  assert.deepEqual(calls, [['post', 'p', { is_highlighted: false }]])
+  assert.equal(page.state.highlightTotal.value, 0)
+  assert.equal(nodes(page.render(), 'MobileHighlightCard').length, 0)
+  page.stop()
+})
+
+test('取消重点失败保留卡片，缺少更新权限时不提交', async () => {
+  for (const allowed of [true, false]) {
+    let calls = 0
+    const page = loadComponent(hubPath, {
+      denied: allowed ? [] : [PERM.operations.target.highlight.update],
+      highlight: async () => { calls++; return { code: 1, message: '更新失败' } },
+      search: async () => ({ code: 0, data: { total: 1, items: [{ entity_type: 'article', uuid: 'a' }] } })
+    })
+    await page.state.loadHighlightPreview()
+    const entity = page.state.highlightItems.value[0]
+    await page.state.cancelHighlight(entity)
+    assert.equal(calls, allowed ? 1 : 0)
+    assert.equal(page.state.highlightTotal.value, 1)
+    assert.equal(page.state.highlightItems.value[0], entity)
+    assert.ok(!entity._highlightLoading)
+    page.stop()
   }
 })

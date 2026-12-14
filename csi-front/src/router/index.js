@@ -40,7 +40,7 @@ const router = createRouter({
       component: () => import('../views/studio/Studio.vue')
     },
     {
-      path: '/evidence', name: 'evidence-home',
+      path: '/target/evidence', alias: '/evidence', name: 'evidence-home',
       component: () => import('../views/evidence/EvidenceHome.vue'),
       meta: { requiresAuth: true, pagePermission: PERM.pages.evidence.access }
     },

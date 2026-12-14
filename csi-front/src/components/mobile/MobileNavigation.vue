@@ -72,10 +72,10 @@ const groups = [
     { label: '工作台', path: '/', icon: 'mdi:view-dashboard-outline', permission: PERM.pages.overview },
     { label: '信息检索', path: '/search', icon: 'mdi:text-search', permission: PERM.pages.search },
     { label: '平台来源', path: '/platforms', icon: 'mdi:web', permission: PERM.pages.search },
-    { label: '资料库', path: '/target', icon: 'mdi:bookshelf', permission: PERM.pages.target },
+    { label: '情报管理', path: '/target', icon: 'mdi:bookshelf', permission: PERM.pages.target },
     { label: '重点实体', path: '/target/highlights', icon: 'mdi:star-outline', permission: PERM.pages.target.highlights },
     { label: '专题 Wiki', path: '/target/wiki', icon: 'mdi:book-open-page-variant-outline', permission: PERM.pages.target.wiki },
-    { label: '证据链', path: '/evidence', icon: 'mdi:graph-outline', permission: PERM.pages.evidence },
+    { label: '证据链', path: '/target/evidence', icon: 'mdi:graph-outline', permission: PERM.pages.evidence },
   ] },
   { title: '任务与分析', kind: 'tasks', items: [
     { label: '行动部署', path: '/action', icon: 'mdi:rocket-launch-outline', permission: PERM.pages.action },
@@ -102,7 +102,8 @@ const intelligenceActive = computed(() => route.path === '/studio/targets' || /^
 const taskActive = computed(() => (route.name === 'studio' && route.params.section !== 'targets') || /^\/(action|agent|alert)(\/|$)/.test(route.path))
 const displayUsername = computed(() => getAuthState().user?.display_name || getAuthState().user?.username || '当前用户')
 const pageTitle = computed(() => {
-  if (route.name === 'studio') return '共享工作区'
+  if (route.name === 'studio') return route.params.section === 'targets' ? '情报目标' : '共享工作区'
+  if (route.name === 'evidence-home') return '证据链'
   const entry = groups.flatMap(group => group.items).find(item => item.path === route.path)
   if (entry) return entry.label
   return {

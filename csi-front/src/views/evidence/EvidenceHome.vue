@@ -19,12 +19,11 @@
       <MobileActionBar aria-label="证据链操作"><el-button type="primary" :disabled="!canCreate" @click="openCreate('blank')"><Icon icon="mdi:plus" />新建证据链</el-button></MobileActionBar>
     </main>
     <template v-else>
-    <section class="bg-linear-to-br from-blue-50 to-white py-12">
+    <FunctionalPageHeader title-prefix="证据" title-suffix="链" subtitle="组织情报资料，记录判断、关系与原始依据。" :back-handler="() => router.push('/target')" />
+    <section class="bg-white pt-8">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8 items-center">
           <div class="lg:col-span-2">
-            <h1 class="text-4xl font-bold text-gray-900 mb-4"><span class="text-blue-500">证据链</span>分析中心</h1>
-            <p class="text-gray-600 text-lg mb-6">将分散的实体、版本与分析线索组织成关系图谱。为每一条联系记录依据，让事件的发展与信息之间的关联清晰可查。</p>
             <div class="flex flex-wrap gap-4" v-loading="loading">
               <div v-for="item in statItems" :key="item.key" class="bg-white rounded-xl p-4 shadow-sm border border-blue-100 flex items-center space-x-3">
                 <div class="w-10 h-10 rounded-lg flex items-center justify-center" :class="item.iconClass">
@@ -173,6 +172,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { Icon } from '@iconify/vue';
+import FunctionalPageHeader from '@/components/page-header/FunctionalPageHeader.vue'
 import Header from '@/components/Header.vue';
 import EvidenceCreateDialog from '@/components/evidence/EvidenceCreateDialog.vue';
 import EvidenceUsageTour from '@/components/evidence/EvidenceUsageTour.vue';
