@@ -1,6 +1,6 @@
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -349,6 +349,36 @@ async def test_ready_reconciliation_rotates_across_actions(monkeypatch) -> None:
     assert schedule.await_args_list[0].args == ("action-1", ["node-1"])
     assert schedule.await_args_list[1].args == ("action-2", ["node-2"])
     assert queries[1]["_id"] == {"$gt": "node-instance-1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claimed", [False, True])
+async def test_recover_only_stale_unsubmitted_queue_claim(monkeypatch, claimed):
+    """中断在节点领取后时，只有仍持有旧时间戳且尚未执行的节点能恢复。"""
+    node = SimpleNamespace(
+        id="instance", action_id="action", node_id="node",
+        status=ActionInstanceNodeStatusEnum.QUEUED, start_at=datetime(2026, 1, 1),
+    )
+    scan = Mock(return_value=_FindMany([node]))
+    writes = []
+    claim = Mock(return_value=_FindOne(modified_count=int(claimed), updates=writes))
+    schedule = AsyncMock(return_value=1)
+    monkeypatch.setattr(ActionInstanceNodeModel, "find", scan)
+    monkeypatch.setattr(ActionInstanceNodeModel, "find_one", claim)
+    monkeypatch.setattr(ActionInstanceService, "_ready_reconcile_cursor", None)
+    monkeypatch.setattr(ActionInstanceService, "schedule_ready_nodes", schedule)
+    assert await ActionInstanceService.reconcile_ready_nodes() == int(claimed)
+    stale = scan.call_args.args[0]["$or"][1]
+    assert stale["start_at"]["$lte"] < datetime.now()
+    assert stale["current_execution_id"] is None
+    assert stale["execution_ids.0"] == {"$exists": False}
+    assert stale["finalization_claimed"] is False
+    claim.assert_called_once_with({**stale, "_id": node.id, "start_at": node.start_at})
+    assert writes[0]["$set"] == {"status": "ready", "start_at": None}
+    if claimed:
+        schedule.assert_awaited_once_with("action", ["node"])
+    else:
+        schedule.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -91,6 +91,7 @@ class ActionInstanceModel(Document):
         description="本次行动重试所来源的行动ID",
     )
     is_deleted: bool = Field(default=False, description="是否已删除")
+    start_requested: bool = Field(default=False, description="独立行动已完成初始化，等待调度器领取")
 
     start_at: datetime | None = Field(default=None, description="行动实例化流程开始时间")
     deadline_at: datetime | None = Field(default=None, description="行动执行截止时间")
@@ -120,6 +121,7 @@ class ActionInstanceModel(Document):
             "id",
             "blueprint_id",
             "status",
+            IndexModel([("status", ASCENDING), ("start_requested", ASCENDING), ("_id", ASCENDING)]),
             "visibility",
             "root_action_id",
             "parent_action_id",

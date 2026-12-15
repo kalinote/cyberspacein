@@ -527,6 +527,7 @@ class ActionInstanceService:
         schedule_id: str | None = None,
         schedule_name: str | None = None,
         schedule_priority: int = 5,
+        request_start: bool = False,
         _replay_source: ActionInstanceModel | None = None,
         _lab_blueprint: ActionBlueprintModel | None = None,
         _lab_definition: ActionNodeModel | None = None,
@@ -1040,6 +1041,7 @@ class ActionInstanceService:
                 f"行动 Reference 队列预声明失败: {action_id}: {provision_error}"
             )
             return False, f"行动 Reference 队列预声明失败: {action_id}"
+        # 只有队列预声明成功后才能发布启动意图，子行动仍由父节点完成桥接后启动。
         activation = await ActionInstanceModel.find_one(
             {
                 "_id": action_id,
@@ -1050,6 +1052,12 @@ class ActionInstanceService:
             {
                 "$set": {
                     "reference_queue_lifecycle": "active",
+                    "start_requested": (
+                        request_start
+                        and invocation_mode == ActionInvocationModeEnum.STANDALONE
+                        and visibility == ActionVisibilityEnum.NORMAL
+                        and parent_action_id is None
+                    ),
                     "updated_at": datetime.now(),
                 }
             }
@@ -1090,33 +1098,53 @@ class ActionInstanceService:
         return await ActionInstanceService.init(
             source.blueprint_id,
             initiator_user_id=initiator_user_id,
+            request_start=True,
             _replay_source=source,
         )
 
     @staticmethod
-    async def start(action_id: str):
-        """
-        开始某个行动
-        """
-        action = await ActionInstanceModel.find_one(
-            {"_id": action_id, "status": ActionFlowStatusEnum.READY}
-        )
+    def pending_start_filter() -> dict[str, Any]:
+        """筛选显式请求启动的独立行动，兼容旧版尚未启动的定时实例。"""
+        return {
+            "status": ActionFlowStatusEnum.READY,
+            "reference_queue_lifecycle": "active",
+            "is_deleted": {"$ne": True},
+            "invocation_mode": ActionInvocationModeEnum.STANDALONE,
+            "visibility": ActionVisibilityEnum.NORMAL,
+            "parent_action_id": None,
+            "$or": [
+                {"start_requested": True},
+                {"start_requested": {"$exists": False}, "schedule_id": {"$type": "string"}},
+            ],
+        }
+
+    @staticmethod
+    async def start(action_id: str, *, pending_only: bool = False) -> bool:
+        """原子领取已就绪的行动，仅领取者推进节点。"""
+        query = {
+            "_id": action_id,
+            "status": ActionFlowStatusEnum.READY,
+            "reference_queue_lifecycle": "active",
+            "is_deleted": {"$ne": True},
+        }
+        if pending_only:
+            query.update(ActionInstanceService.pending_start_filter())
+        action = await ActionInstanceModel.find_one(query)
         if action is None:
             logger.info(f"行动已启动或不存在，跳过重复启动: {action_id}")
-            return
+            return False
         if action.reference_queue_lifecycle != "active":
             logger.error(
                 f"行动 Reference 队列尚未就绪，拒绝启动: {action_id}, "
                 f"状态: {action.reference_queue_lifecycle}"
             )
-            return
+            return False
         now = datetime.now()
-        claim = await ActionInstanceModel.find_one(
-            {"_id": action_id, "status": ActionFlowStatusEnum.READY}
-        ).update(
+        claim = await ActionInstanceModel.find_one(query).update(
             {
                 "$set": {
                     "status": ActionFlowStatusEnum.RUNNING,
+                    "start_requested": False,
                     "start_at": now,
                     "deadline_at": (
                         now + timedelta(seconds=action.implementation_period)
@@ -1129,11 +1157,10 @@ class ActionInstanceService:
         )
         if not claim or getattr(claim, "modified_count", 0) != 1:
             logger.info(f"行动已启动或不存在，跳过重复启动: {action_id}")
-            return
+            return False
         action = await ActionInstanceModel.find_one({"_id": action_id})
-        if action is None:
-            return
-        action.status = ActionFlowStatusEnum.RUNNING
+        if action is None or action.status != ActionFlowStatusEnum.RUNNING:
+            return False
         action.start_at = getattr(action, "start_at", None) or now
         action.deadline_at = (
             now + timedelta(seconds=action.implementation_period)
@@ -1152,6 +1179,7 @@ class ActionInstanceService:
         )
         if await ActionInstanceService.check_action_finished(action_id):
             await ActionInstanceService.finish_action(action_id)
+        return True
 
     @staticmethod
     async def pause(action_id: str) -> tuple[bool, str]:
@@ -1391,6 +1419,7 @@ class ActionInstanceService:
             {
                 "$set": {
                     "status": ActionFlowStatusEnum.STOPPED,
+                    "start_requested": False,
                     "paused_at": None,
                     "paused_duration": paused_duration,
                     "finished_at": now,
@@ -1675,15 +1704,24 @@ class ActionInstanceService:
     @staticmethod
     async def reconcile_ready_nodes(limit: int = 100) -> int:
         """轮转扫描待运行节点，补偿已持久化但尚未派发的就绪状态。"""
+        # QUEUED 只覆盖执行器启动前的准备阶段，已有执行记录的节点不能重新领取。
+        stale_claim = {
+            "status": ActionInstanceNodeStatusEnum.QUEUED,
+            "start_at": {"$lte": datetime.now() - timedelta(seconds=settings.ACTION_SCHEDULER_LOCK_SECONDS)},
+            "current_execution_id": None,
+            "execution_ids.0": {"$exists": False},
+            "finalization_claimed": False,
+        }
         query: dict[str, Any] = {
-            "status": {
-                "$in": [
+            "$or": [
+                {"status": {"$in": [
                     ActionInstanceNodeStatusEnum.PENDING,
                     ActionInstanceNodeStatusEnum.UNKNOWN,
                     ActionInstanceNodeStatusEnum.UNREADY,
                     ActionInstanceNodeStatusEnum.READY,
-                ]
-            }
+                ]}},
+                stale_claim,
+            ]
         }
         if ActionInstanceService._ready_reconcile_cursor is not None:
             query["_id"] = {
@@ -1708,6 +1746,12 @@ class ActionInstanceService:
             ActionInstanceService._ready_reconcile_cursor = nodes[-1].id
         nodes_by_action: dict[str, list[str]] = {}
         for node in nodes:
+            if getattr(node, "status", None) == ActionInstanceNodeStatusEnum.QUEUED:
+                released = await ActionInstanceNodeModel.find_one(
+                    {**stale_claim, "_id": node.id, "start_at": node.start_at}
+                ).update({"$set": {"status": ActionInstanceNodeStatusEnum.READY, "start_at": None}})
+                if not released or released.modified_count != 1:
+                    continue
             nodes_by_action.setdefault(node.action_id, []).append(node.node_id)
         reconciled = 0
         for action_id, node_ids in nodes_by_action.items():
@@ -2050,6 +2094,7 @@ class ActionInstanceService:
             {
                 "_id": node_instance.id,
                 "status": ActionInstanceNodeStatusEnum.QUEUED,
+                "start_at": node_instance.start_at,
                 "finalization_claimed": False,
             }
         ).update({"$set": {"status": ActionInstanceNodeStatusEnum.RUNNING}})

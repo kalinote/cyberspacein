@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import BackgroundTasks
 
 from app.api.v1.endpoints import component_lab as lab, metrics, studio
 from app.models.action.blueprint import ActionBlueprintModel
@@ -190,29 +189,34 @@ async def test_lab_isolation(monkeypatch):
     monkeypatch.setattr(lab, "audit", AsyncMock())
     monkeypatch.setattr(lab.ActionInstanceService, "init", AsyncMock())
     monkeypatch.setattr(lab.ActionInstanceService, "stop", AsyncMock())
-    tasks = BackgroundTasks()
     data = lab.Launch(
         component=lab.PURE, config={"field": "items"}, inputs={"items": [1, 2]}
     )
-    assert (await lab.launch(data, tasks)).code == 0
+    assert (await lab.launch(data)).code == 0
     assert store.insert_one.await_args.args[0]["output"] == {"items": [1, 2]}
     data.component = "other"
-    assert (await lab.launch(data, tasks)).code != 0
+    assert (await lab.launch(data)).code != 0
     assert (await lab.stop("ordinary")).code != 0
     lab.ActionInstanceService.init.assert_not_awaited()
     lab.ActionInstanceService.stop.assert_not_awaited()
-    assert not tasks.tasks
 
 
 @pytest.mark.asyncio
 async def test_standalone_compiles_one_component(monkeypatch):
     """仅将选定组件编入副本，不插入用户蓝图。"""
     monkeypatch.setattr(lab, "settings", SimpleNamespace(LAB_COMPONENT_IDS="only"))
-    monkeypatch.setattr(lab, "audit", AsyncMock())
+    history = Mock()
+    history.insert = AsyncMock()
+    history.audit = AsyncMock()
+    history.request = AsyncMock(return_value=SimpleNamespace(modified_count=1))
+    monkeypatch.setattr(lab, "audit", history.audit)
     monkeypatch.setattr(
         lab,
         "get_mongodb",
-        lambda: SimpleNamespace(lab_runs=SimpleNamespace(insert_one=AsyncMock())),
+        lambda: SimpleNamespace(
+            lab_runs=SimpleNamespace(insert_one=history.insert),
+            action_instances=SimpleNamespace(update_one=history.request),
+        ),
     )
     monkeypatch.setattr(ActionBlueprintModel, "get_motor_collection", Mock())
     node = lab.ActionNodeModel.model_construct(
@@ -230,11 +234,10 @@ async def test_standalone_compiles_one_component(monkeypatch):
     monkeypatch.setattr(
         lab.ActionInstanceService, "init", AsyncMock(return_value=(True, "run"))
     )
-    tasks = BackgroundTasks()
     data = lab.Launch(component="denied", mode="formal", node="node")
-    assert (await lab.launch(data, tasks)).code != 0
+    assert (await lab.launch(data)).code != 0
     data.component = "only"
-    result = await lab.launch(data, tasks)
+    result = await lab.launch(data)
     assert result.data == "run"
     kwargs = lab.ActionInstanceService.init.await_args.kwargs
     plan = BlueprintCompiler.compile(
@@ -245,7 +248,10 @@ async def test_standalone_compiles_one_component(monkeypatch):
     assert node.related_components == ["only", "another"]
     assert len(plan.nodes) == 1
     assert plan.nodes[0].execution.config["component"]["component_ids"] == ["only"]
-    assert tasks.tasks[0].args == ("run",)
+    assert not kwargs.get("request_start")
+    assert [entry[0] for entry in history.mock_calls] == ["insert", "audit", "request"]
+    assert history.request.await_args.args[0]["_id"] == "run"
+    assert history.request.await_args.args[1]["$set"]["start_requested"] is True
 
 
 @pytest.mark.asyncio

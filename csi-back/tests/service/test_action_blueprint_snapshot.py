@@ -187,7 +187,7 @@ async def test_init_managed_action_provisions_queues_before_active(monkeypatch):
     )
     claim, _, release = allow_queue_provision_lease(monkeypatch)
 
-    result, action_id = await ActionInstanceService.init("blueprint-1")
+    result, action_id = await ActionInstanceService.init("blueprint-1", request_start=True)
 
     assert result is True
     assert action_id
@@ -213,6 +213,7 @@ async def test_init_managed_action_provisions_queues_before_active(monkeypatch):
     assert update.await_args.args[0]["$set"][
         "reference_queue_lifecycle"
     ] == "active"
+    assert update.await_args.args[0]["$set"]["start_requested"] is True
 
 
 @pytest.mark.asyncio
@@ -373,6 +374,7 @@ async def test_init_child_action_provisions_backend_owned_queues(monkeypatch):
     result, action_id = await ActionInstanceService.init(
         "blueprint-1",
         parent_action_id="parent-action",
+        request_start=True,
     )
 
     assert result is True
@@ -381,6 +383,7 @@ async def test_init_child_action_provisions_backend_owned_queues(monkeypatch):
         "provisioning"
     )
     assert action_factory.call_args.kwargs["parent_action_id"] == "parent-action"
+    assert action_factory.find_one.return_value.update.await_args.args[0]["$set"]["start_requested"] is False
     provision.assert_awaited_once()
     assert provision.await_args.args == (["managed-queue"],)
 
@@ -693,6 +696,7 @@ async def test_retry_accepts_replayable_normal_standalone_actions(
     assert init.await_args.args == (source.blueprint_id,)
     assert init.await_args.kwargs == {
         "initiator_user_id": "retry-user",
+        "request_start": True,
         "_replay_source": source,
     }
 

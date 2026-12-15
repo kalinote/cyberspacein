@@ -1,5 +1,6 @@
 """行动计划调度服务。"""
 
+import asyncio
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -157,6 +158,8 @@ def validate_blueprint_params(blueprint: ActionBlueprintModel, params: dict) -> 
 class ActionScheduleService:
     """行动周期计划的校验、触发与恢复服务。"""
 
+    _start_cursor: str | None = None
+
     @staticmethod
     async def validate_payload(payload: ActionSchedulePayload) -> ActionBlueprintModel:
         """校验计划、蓝图和模板参数。"""
@@ -312,6 +315,7 @@ class ActionScheduleService:
                 schedule_id=schedule.id,
                 schedule_name=schedule.name,
                 schedule_priority=schedule.priority,
+                request_start=True,
             )
             if not ok:
                 schedule.last_trigger_status = "failed"
@@ -339,7 +343,6 @@ class ActionScheduleService:
         finally:
             await ActionScheduleService._release_lock(schedule_id, token)
 
-        await ActionInstanceService.start(action_id)
         return action_id
 
     @staticmethod
@@ -357,15 +360,33 @@ class ActionScheduleService:
             await ActionScheduleService.trigger_due_schedule(schedule.id, current)
         return len(schedules)
 
-    @staticmethod
-    async def recover_ready_actions() -> int:
-        """恢复已经创建但尚未启动的定时 Action。"""
-        actions = await ActionInstanceModel.find(
-            {"schedule_id": {"$type": "string"}, "status": ActionFlowStatusEnum.READY}
-        ).limit(settings.ACTION_SCHEDULER_BATCH_SIZE).to_list()
-        for action in actions:
-            await ActionInstanceService.start(action.id)
-        return len(actions)
+    @classmethod
+    async def recover_ready_actions(cls) -> int:
+        """轮转领取已持久化的独立行动，单个异常不阻塞其余请求。
+
+        Returns:
+            本轮成功取得启动权并完成启动的行动数量。
+        """
+        query = ActionInstanceService.pending_start_filter()
+        if cls._start_cursor is not None:
+            query["_id"] = {"$gt": cls._start_cursor}
+        limit = settings.ACTION_SCHEDULER_BATCH_SIZE
+        collection = ActionInstanceModel.get_motor_collection()
+        rows = await collection.find(query, {"_id": 1}).sort("_id", 1).limit(limit).to_list(length=limit)
+        cls._start_cursor = rows[-1]["_id"] if rows and len(rows) == limit else None
+        started = 0
+        for offset in range(0, len(rows), 8):
+            batch = rows[offset:offset + 8]
+            results = await asyncio.gather(
+                *(ActionInstanceService.start(row["_id"], pending_only=True) for row in batch),
+                return_exceptions=True,
+            )
+            for row, result in zip(batch, results, strict=True):
+                if isinstance(result, BaseException):
+                    logger.error(f"启动行动失败，行动 ID: {row['_id']}，错误: {result}")
+                elif result:
+                    started += 1
+        return started
 
     @staticmethod
     async def heartbeat(last_scan_at: datetime) -> None:

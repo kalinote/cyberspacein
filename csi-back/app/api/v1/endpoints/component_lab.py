@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.api.v1.endpoints.studio import audit
@@ -14,6 +14,7 @@ from app.db.mongodb import get_mongodb
 from app.models.action.action import ActionConfigIOModel
 from app.models.action.blueprint import ActionBlueprintModel
 from app.models.action.node import ActionNodeModel
+from app.schemas.constants import ActionFlowStatusEnum
 from app.schemas.response import ApiResponseSchema as R
 from app.service.action import ActionInstanceService
 from app.service.action.log import ActionLogService
@@ -187,12 +188,11 @@ async def template(data: Template):
 
 
 @router.post("/runs")
-async def launch(data: Launch, background: BackgroundTasks):
+async def launch(data: Launch):
     """执行受限的本地纯计算或创建独立的临时单节点行动。
 
     Args:
         data: 已选择的组件、参数、值输入和运行模式。
-        background: 通过现有行动服务派发正式实例。
 
     Returns:
         独立运行编号。拒绝使用未启用的组件、命令覆盖或外部队列。
@@ -303,7 +303,6 @@ async def launch(data: Launch, background: BackgroundTasks):
         )
         if not ok:
             return R.error(250004, key)
-        background.add_task(ActionInstanceService.start, key)
     await db.lab_runs.insert_one({"_id": key, **record})
     await audit(
         "component",
@@ -311,6 +310,20 @@ async def launch(data: Launch, background: BackgroundTasks):
         "调试组件" if data.mode == "debug" else "执行组件",
         data.component,
     )
+    if data.mode == "formal":
+        # 保持工作台先写入运行记录和审计，再允许正式任务启动的顺序。
+        requested = await db.action_instances.update_one(
+            {
+                "_id": key,
+                "status": ActionFlowStatusEnum.READY,
+                "reference_queue_lifecycle": "active",
+                "is_deleted": False,
+                "start_requested": False,
+            },
+            {"$set": {"start_requested": True, "updated_at": datetime.now()}},
+        )
+        if requested.modified_count != 1:
+            return R.error(250004, "组件运行状态已变化，未提交启动请求")
     return R.success(key)
 
 

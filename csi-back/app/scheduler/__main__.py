@@ -1,51 +1,52 @@
 import asyncio
 import signal
 import sys
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 
 from loguru import logger
 
-from app.core.config import settings
 from app.core.logging_config import setup_logging
 from app.db.mongodb import close_mongodb, init_mongodb
 from app.db.redis import close_redis, init_redis
-from app.service.action.schedule import ActionScheduleService, utc_now
+from app.service.action.schedule import ActionScheduleService
 
 logger = logger.bind(name=__name__)
 
 
 async def run_scheduler() -> None:
-    """运行独立的行动调度扫描循环。"""
-    await init_mongodb()
-    await init_redis()
+    """统一管理行动运行时的外部连接、后台消费者和调度循环。"""
+    from app.db.elasticsearch import close_elasticsearch, init_elasticsearch
+    from app.db.rabbitmq import close_rabbitmq, init_rabbitmq
+    from app.scheduler.runtime import run_action_runtime
+    from app.service.action.log import ActionLogService
+    from app.service.alert_source_bootstrap import register_builtin_alert_sources
+    from app.service.debug_output_runtime import DebugOutputRuntimeWorker
+    from app.service.entity_content_analysis_runtime import EntityContentAnalysisRuntimeWorker
+    from app.service.native_nodes import register_builtin_native_nodes
+
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGINT, signal.SIGTERM):
         with suppress(NotImplementedError):
             loop.add_signal_handler(signum, stop_event.set)
-    logger.info("行动调度器已启动")
-    try:
-        while not stop_event.is_set():
-            scan_at = utc_now()
-            try:
-                recovered = await ActionScheduleService.recover_ready_actions()
-                triggered = await ActionScheduleService.scan_due_schedules(scan_at)
-                await ActionScheduleService.heartbeat(scan_at)
-                if recovered or triggered:
-                    logger.info(f"调度扫描完成，恢复 {recovered} 个行动，处理 {triggered} 个计划")
-            except Exception as exc:
-                logger.exception(f"行动调度扫描失败: {exc}")
-            try:
-                await asyncio.wait_for(
-                    stop_event.wait(),
-                    timeout=settings.ACTION_SCHEDULER_POLL_SECONDS,
-                )
-            except TimeoutError:
-                pass
-    finally:
-        await close_redis()
-        await close_mongodb()
-        logger.info("行动调度器已停止")
+    async with AsyncExitStack() as stack:
+        for initialize, close in (
+            (init_mongodb, close_mongodb),
+            (init_redis, close_redis),
+            (init_elasticsearch, close_elasticsearch),
+            (init_rabbitmq, close_rabbitmq),
+        ):
+            stack.push_async_callback(close)
+            await initialize()
+        register_builtin_alert_sources()
+        register_builtin_native_nodes()
+        await ActionLogService.ensure_storage()
+        for worker in (EntityContentAnalysisRuntimeWorker(), DebugOutputRuntimeWorker()):
+            stack.push_async_callback(worker.stop)
+            await worker.start()
+        logger.info("行动调度器已启动")
+        await run_action_runtime(stop_event)
+    logger.info("行动调度器已停止")
 
 
 async def healthcheck() -> int:

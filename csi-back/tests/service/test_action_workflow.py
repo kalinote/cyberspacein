@@ -2156,9 +2156,52 @@ async def test_cleanup_does_not_wait_for_expired_abort_publish_token(
 
 
 @pytest.mark.asyncio
+async def test_concurrent_start_claim_and_restart(monkeypatch):
+    """两个领取者同时读取 READY，只有一个能启动，重启扫描也不能重复派发。"""
+    action = SimpleNamespace(
+        id="action-1", implementation_period=60, status=ActionFlowStatusEnum.READY,
+        reference_queue_lifecycle="active", start_requested=True,
+    )
+    barrier = asyncio.Barrier(2)
+
+    class Claim(_FindOne):
+        async def update(self, payload):
+            """模拟两个请求在同一持久状态上竞争条件更新。"""
+            await barrier.wait()
+            if not action.start_requested:
+                return SimpleNamespace(modified_count=0)
+            vars(action).update(payload["$set"])
+            return SimpleNamespace(modified_count=1)
+
+    def find_action(query):
+        """模拟扫描、原子领取和领取后重新加载。"""
+        if "status" not in query:
+            return _FindOne(action)
+        assert query == {"_id": action.id, **ActionInstanceService.pending_start_filter()}
+        return Claim(action if action.start_requested else None)
+
+    monkeypatch.setattr(ActionInstanceModel, "find_one", staticmethod(find_action))
+    monkeypatch.setattr(action_service, "publish_action_status_observation", AsyncMock())
+    dispatch = AsyncMock()
+    monkeypatch.setattr(ActionInstanceService, "schedule_ready_nodes", dispatch)
+    monkeypatch.setattr(ActionInstanceService, "check_action_finished", AsyncMock(return_value=False))
+    async with asyncio.timeout(2):
+        results = await asyncio.gather(
+            ActionInstanceService.start(action.id, pending_only=True),
+            ActionInstanceService.start(action.id, pending_only=True),
+        )
+    assert sorted(results) == [False, True]
+    assert not await ActionInstanceService.start(action.id, pending_only=True)
+    assert action.status == ActionFlowStatusEnum.RUNNING
+    assert action.start_requested is False
+    dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_start_accepts_action_with_active_reference_queues(monkeypatch):
     action = SimpleNamespace(
         id="action-1",
+        status=ActionFlowStatusEnum.RUNNING,
         implementation_period=60,
         reference_queue_lifecycle="active",
     )
@@ -2194,6 +2237,7 @@ async def test_start_accepts_action_with_active_reference_queues(monkeypatch):
     await ActionInstanceService.start("action-1")
 
     assert updates[0]["$set"]["status"] == ActionFlowStatusEnum.RUNNING
+    assert updates[0]["$set"]["start_requested"] is False
 
 
 @pytest.mark.asyncio
@@ -2226,7 +2270,12 @@ async def test_start_rejects_action_until_queues_are_active(
     await ActionInstanceService.start("action-1")
 
     find_one.assert_called_once_with(
-        {"_id": "action-1", "status": ActionFlowStatusEnum.READY}
+        {
+            "_id": "action-1",
+            "status": ActionFlowStatusEnum.READY,
+            "reference_queue_lifecycle": "active",
+            "is_deleted": {"$ne": True},
+        }
     )
     node_find.assert_not_called()
 

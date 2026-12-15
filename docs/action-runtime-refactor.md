@@ -1,6 +1,6 @@
 # CSI 行动调度、组件执行与采集器重构计划
 
-基线日期为 2026-12-15，计划版本为 1.3。P1 已完成代码和本地回归，Crawlab 仍是唯一注册的平台。项目负责人确认 Crawlab 实装 CSI SDK 2.7.0。本地 P1 测试使用 2.8.0，部署源码一致性及实际派发和取消联调仍待核实。下一阶段为 P2 独立调度，交接见第 10 节。
+基线日期为 2026-12-15，计划版本为 1.4。P2 独立调度已完成代码和本地回归，待隔离环境重启演练与上线验收，交接见第 11 节。Crawlab 仍是唯一注册的平台，实装 CSI SDK 2.7.0，本地测试使用 2.8.0。部署源码一致性及实际派发和取消联调仍待核实。
 
 ## 1. 后续开发从这里开始
 
@@ -34,8 +34,8 @@
 | 入口 | 基线行为与需要处理的边界 |
 |---|---|
 | [蓝图编译器](../csi-back/app/service/action/compiler.py)、[行动服务](../csi-back/app/service/action/service.py) | 保留执行计划快照、同步屏障和流式就绪规则、子行动、调试、Reference 队列、进度及终态聚合。按职责渐进抽离，保留原服务公开入口 |
-| [定时进程](../csi-back/app/scheduler/__main__.py)、[计划服务](../csi-back/app/service/action/schedule.py) | 已有到期扫描、心跳、触发去重、错过和重叠策略。当前 READY 恢复限定带计划 ID 的行动 |
-| [行动 API](../csi-back/app/api/v1/endpoints/action/instance.py)、[应用启动](../csi-back/app/main.py) | 手动启动和重试依赖 BackgroundTasks。超时、节点补偿、运行事件、队列清理和桥接等仍有 API 进程承担的工作 |
+| [调度进程](../csi-back/app/scheduler/__main__.py)、[计划服务](../csi-back/app/service/action/schedule.py) | 保留到期扫描、心跳、触发去重、错过和重叠策略。P2 统一领取待启动行动，接管行动后台循环 |
+| [行动 API](../csi-back/app/api/v1/endpoints/action/instance.py)、[应用启动](../csi-back/app/main.py) | 手动启动和重试持久化启动请求，API 保留同步控制、查询及 SDK 回调 |
 | [节点执行器](../csi-back/app/service/node_executors/component.py)、[组件服务](../csi-back/app/service/component/service.py)、[资源接口](../csi-back/app/api/v1/endpoints/action/resource.py) | Crawlab 提供组件目录、远程启动、停止和部分统计。行动停止、超时等路径也会直接调用取消服务 |
 | [组件运行模型](../csi-back/app/models/action/component_run.py)、[SDK 接口](../csi-back/app/api/v1/endpoints/action/sdk.py) | 已有运行 ID、attempt、派发引用、心跳、租约、取消标志、结果和日志。复用现有唯一索引和状态机，避免重复建立业务任务表 |
 | [打包配置](../base_components_sdk/setup.py)、[Runner](../base_components_sdk/csi_base_component_sdk/runner.py) | 默认启动命令为 `csi-component run main:run`，Runner 负责生命周期和关闭输出流。Crawlab 的临时结果提交与导入需改为可选 |
@@ -212,6 +212,7 @@ PC 端以筛选、任务时间线、版本对比和样本检查为主。移动�
 | 2026-12-15 | P0 在主仓库 cf711c0、采集仓库 1ca8a59 基础上新增 10 个测试场景，合计 459 通过、1 跳过。仅改测试和本文，无需运行回滚 | 见 9.4。可先做 P1 兼容适配器，执行机证据补齐前保留原部署与 SDK |
 | 2026-12-15 | P1 实现执行平台适配、快照及 SDK 2.8.0 可选依赖。480 通过、1 跳过。只读验证历史任务查询，未部署、未派发或取消真实任务 | 见 10.3。P2 先区分手动及定时启动意图，保留子行动和调试入口的独立约束 |
 | 2026-12-15 | 用户确认 Crawlab 运行 CSI SDK 2.7.0。8 个基础组件已共用本地测试环境，清理 5 个旧组件环境。入口加载、依赖检查和 31 项组件测试通过 | 本次本地调整无需部署。P2 范围不变 |
+| 2026-12-15 | P2 将启动领取与行动后台循环集中到现有调度进程。572 通过、1 跳过，未部署 | 见 11.3。先验证重启恢复和回滚，再推进 P3 单机执行 |
 
 ## 9. P0 兼容性基线（2026-12-15）
 
@@ -265,8 +266,8 @@ $root = Get-Location
 try {
     Set-Location "$root/csi-back"
     $env:CI = 'true'
-    $files = Get-ChildItem tests/api,tests/service -File | Where-Object Name -Match '^test_(action|service_action|component|reference|subflow|service_component)'
-    .venv/Scripts/python.exe -m pytest -q --tb=short @($files.FullName) tests/service/component_signal tests/service/alert/test_action_source.py
+    $files = Get-ChildItem tests/api,tests/service -File | Where-Object Name -Match '^test_(action|service_action|component|reference|subflow|service_component|debug_output|entity_content_analysis|studio|native_node|runtime_event)'
+    .venv/Scripts/python.exe -m pytest -p no:cacheprovider -q --tb=short @($files.FullName) tests/service/component_signal tests/service/alert/test_action_source.py tests/core/test_permissions.py
     $env:CI = $oldCI
     Set-Location "$root/csi-front"
     node --test --test-reporter=spec @((Get-ChildItem tests/*action*.mjs).FullName)
@@ -327,3 +328,24 @@ base_components/.venv/Scripts/python.exe -m pip check
 1. 只读抽查 Crawlab 目录中的一条历史任务，适配器成功取得状态。配置环境中的 186 条 ComponentRun 均无 platform_task_id，dispatch_ref 仅为本地占位符，无法从这些记录定位具体远程任务。未猜测或回填映射。当前环境实际提交响应的结构尚未通过新派发证实。
 2. 适配器兼容单任务对象、单元素数组、task_ids 单元素列表和单个 24 位十六进制 ID。无法确认唯一任务时记录警告，不取批量回执的第一项。切换前在隔离环境用可取消的测试组件记录脱敏回执结构，核对落库 ID、查询状态、取消目标、SDK 回传及平台附加上报。没有可用 ID 时继续依赖原有取消标志和 SDK 心跳，不跨平台重派。
 3. 后端和 SDK 可独立回退至原部署版本。旧记录读取兼容，不需要回填或删除字段。回退 SDK 时保留原 Crawlab 依赖。P2 继续使用当前组件服务接口，禁止将后台循环迁移与切换执行平台绑在同一发布中。
+
+## 11. P2 独立调度（2026-12-15）
+
+### 11.1 启动和恢复边界
+
+- 手动启动、重试和定时触发在 Reference 队列预声明成功后，将队列激活与 `start_requested=true` 写入同一条行动记录。工作台正式运行先保存运行记录和审计，再发布启动请求。子行动由父节点完成桥接后启动，调试实例不参与通用领取。
+- [计划服务](../csi-back/app/service/action/schedule.py) 轮转取出待启动 ID，每组最多并发启动 8 条。只领取未删除、队列已激活、无父行动的普通独立 READY 实例。兼容缺少新字段且有字符串计划 ID 的旧定时实例，不猜测旧手动实例的启动意图。
+- [行动服务](../csi-back/app/service/action/service.py) 用条件更新将 READY 改为 RUNNING 并清除请求，停止也清除请求。竞争失败者不推进节点。进程中断后由节点巡检补偿，只有未进入终态处理、无执行记录且已在 QUEUED 停留超过锁时长（默认 30 秒）的节点可按原时间戳释放。已有执行记录或远程提交结果不明时，不据此重派。
+- [调度运行时](../csi-back/app/scheduler/runtime.py) 分开执行计划扫描、行动启动、运行事件、超时与节点恢复、队列维护、父子桥接，并托管实体内容分析与调试输出消费者。计划默认每 10 秒轮询，启动和事件默认每轮结束后等 1 秒。退出时给巡检最多 5 秒收尾，再取消未结束的任务，停止消费者后释放连接。API 仍可通过控制和回调路径推进业务状态。
+
+### 11.2 本地回归
+
+第 9.3 节命令已扩展到 P2 范围。后端 374、SDK 123、前端 36、采集 8、媒体处理 19、实体验证存储 12 项通过，SDK 的 1 项 Linux 专用测试跳过。覆盖并发领取、异常隔离、轮转、过期节点条件释放、工作台审计顺序、循环互不阻塞及消费者退出。进程生命周期测试使用模拟依赖，尚未在真实队列和 Crawlab 上做重启演练。
+
+### 11.3 发布、验收与回滚
+
+1. 同版部署 `csi-back-api` 与单实例 `csi-action-scheduler`。两者共用 MongoDB、Redis、Elasticsearch、RabbitMQ 配置。确认调度进程的 `SERVER_HOST` 和 `SERVER_PORT` 指向执行机能访问的 API。初始化自动创建行动复合索引，需有建索引权限，无需手工回填。前端、SDK、基础组件、采集器和 Crawlab 不变。
+2. 在维护窗口暂停新请求和计划触发，等在途任务收尾，核对旧手动 READY 实例。先停旧调度，再停旧 API，启动新版 API 后启动新版调度，避免新旧后台循环重叠。调度离线时新提交的行动会等待领取。
+3. 分别检查 API 的 `/health/ready` 和调度容器内的 `python -m app.scheduler healthcheck`。Redis 心跳代表计划扫描成功，不能证明每个消费者都正常。另查启动积压、运行事件、桥接及清理错误日志。
+4. 隔离环境中停调度后提交手动和重试请求，重启 API 和调度，核对每条仅启动一次。再模拟定时实例已创建但未领取时重启，按触发键核对去重。覆盖领取前停止、子行动桥接、调试隔离、超时、回调和队列回收，检查任务 ID 和日志，完成第 10.3 节的派发与取消联调。
+5. 回滚前暂停新输入，先用新版调度处理完待启动请求或明确停止对应行动。旧调度无法领取新手动请求。停掉两进程后一起恢复旧版本，保留数据和索引，禁止批量重置行动状态。

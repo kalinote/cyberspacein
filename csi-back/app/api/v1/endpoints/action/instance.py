@@ -1,7 +1,7 @@
 import re
 from datetime import datetime
 from typing import List
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from elasticsearch import ApiError
 from app.core.config import settings
 from app.db.elasticsearch import get_es
@@ -71,7 +71,6 @@ def _build_history_filters(
 @router.post("/start", response_model=ApiResponseSchema[StartActionResponse], summary="开始行动")
 async def start_action(
     data: StartActionRequest,
-    background_tasks: BackgroundTasks,
     request: Request,
 ):
     blueprint = await ActionBlueprintModel.find_one({"_id": data.blueprint_id, "is_deleted": False})
@@ -85,10 +84,10 @@ async def start_action(
         initiator_user_id=getattr(user, "id", None),
         debug=data.debug,
         scheduling_mode=data.scheduling_mode,
+        request_start=True,
     )
     if not result:
         return ApiResponseSchema.error(code=250004, message=message)
-    background_tasks.add_task(ActionInstanceService.start, message)
     created_action = await ActionInstanceModel.find_one({"_id": message})
     effective_scheduling_mode = (
         ActionInstanceService._get_scheduling_mode(created_action)
@@ -570,7 +569,6 @@ async def get_embedded_action_logs(
 )
 async def retry_action(
     action_id: str,
-    background_tasks: BackgroundTasks,
     request: Request,
 ):
     """以失败、超时、已完成或部分完成行动的冻结上下文创建全新行动。"""
@@ -587,7 +585,6 @@ async def retry_action(
             code=250004,
             message="重试或重新执行行动的创建结果不存在",
         )
-    background_tasks.add_task(ActionInstanceService.start, message)
     return ApiResponseSchema.success(
         data=StartActionResponse(
             action_id=message,

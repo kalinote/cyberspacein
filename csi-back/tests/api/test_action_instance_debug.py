@@ -3,7 +3,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import BackgroundTasks
 
 from app.api.v1.endpoints.action import instance as instance_endpoint
 from app.models.action.action import ActionInstanceModel
@@ -86,11 +85,9 @@ async def test_start_action_passes_debug_mode_to_service(monkeypatch) -> None:
             )
         ),
     )
-    background_tasks = BackgroundTasks()
 
     response = await instance_endpoint.start_action(
         StartActionRequest(blueprint_id="blueprint-1", debug=True),
-        background_tasks,
         SimpleNamespace(
             state=SimpleNamespace(
                 auth_context=SimpleNamespace(
@@ -106,10 +103,10 @@ async def test_start_action_passes_debug_mode_to_service(monkeypatch) -> None:
     assert init.await_args.kwargs == {
         "initiator_user_id": "user-1",
         "debug": True,
+        "request_start": True,
         "scheduling_mode": None,
     }
     assert init.await_args.args == ("blueprint-1", None)
-    assert len(background_tasks.tasks) == 1
 
 
 @pytest.mark.asyncio
@@ -144,7 +141,6 @@ async def test_start_action_response_uses_frozen_plan_mode(monkeypatch) -> None:
 
     response = await instance_endpoint.start_action(
         StartActionRequest(blueprint_id="blueprint-1"),
-        BackgroundTasks(),
         SimpleNamespace(state=SimpleNamespace(auth_context=None)),
     )
 
@@ -167,11 +163,9 @@ async def test_retry_action_starts_new_action_with_current_user(monkeypatch) -> 
             )
         ),
     )
-    background_tasks = BackgroundTasks()
 
     response = await instance_endpoint.retry_action(
         "source-action",
-        background_tasks,
         SimpleNamespace(
             state=SimpleNamespace(
                 auth_context=SimpleNamespace(
@@ -188,11 +182,10 @@ async def test_retry_action_starts_new_action_with_current_user(monkeypatch) -> 
         "source-action",
         initiator_user_id="retry-user",
     )
-    assert len(background_tasks.tasks) == 1
 
 
 @pytest.mark.asyncio
-async def test_retry_action_failure_does_not_enqueue_background_start(
+async def test_retry_action_failure_returns_error_without_loading_action(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(
@@ -202,17 +195,14 @@ async def test_retry_action_failure_does_not_enqueue_background_start(
     )
     find_action = AsyncMock()
     monkeypatch.setattr(ActionInstanceModel, "find_one", find_action)
-    background_tasks = BackgroundTasks()
 
     response = await instance_endpoint.retry_action(
         "source-action",
-        background_tasks,
         SimpleNamespace(state=SimpleNamespace(auth_context=None)),
     )
 
     assert response.code != 0
     assert response.message == "当前状态不允许重试或重新执行"
-    assert background_tasks.tasks == []
     find_action.assert_not_awaited()
 
 
@@ -230,17 +220,14 @@ async def test_retry_action_missing_created_action_does_not_start(
         "find_one",
         AsyncMock(return_value=None),
     )
-    background_tasks = BackgroundTasks()
 
     response = await instance_endpoint.retry_action(
         "source-action",
-        background_tasks,
         SimpleNamespace(state=SimpleNamespace(auth_context=None)),
     )
 
     assert response.code != 0
     assert response.message == "重试或重新执行行动的创建结果不存在"
-    assert background_tasks.tasks == []
 
 
 @pytest.mark.asyncio

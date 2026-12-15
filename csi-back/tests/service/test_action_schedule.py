@@ -279,7 +279,8 @@ async def test_fire_once_uses_latest_slot_and_passes_priority(monkeypatch):
     assert captured["trigger_key"] == "schedule:schedule-1:2026-07-20T03:00:00+00:00"
     assert schedule.next_run_at == datetime(2026, 7, 20, 4, tzinfo=timezone.utc)
     assert schedule.last_trigger_status == "created"
-    assert started == ["action-1"]
+    assert captured["request_start"] is True
+    assert started == []
 
 
 @pytest.mark.asyncio
