@@ -1,0 +1,18 @@
+# 本地共享测试环境。安装时同时指定仓库构建的 SDK wheel。
+csi-base-component-sdk==2.8.0
+# 保留本地验证过的直接依赖版本，同时检查各组件自己的约束。
+beautifulsoup4==4.14.3
+bleach==6.3.0
+boto3==1.43.10
+pika==1.4.1
+playwright==1.60.0
+pymongo==4.16.0
+python-dotenv==1.2.2
+redis==7.3.0
+requests==2.34.2
+-r content_embedding/requirements.txt
+-r data_storage/requirements.txt
+-r data_verify_storage/requirements.txt
+-r html_analyze/requirements.txt
+-r media_processor/requirements.txt
+-r snapshot/requirements.txt

@@ -18,10 +18,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-# TODO(native-scheduler): Crawlab 仅用于开发阶段避免空结果错误。自研 Worker
-# 接管运行生命周期后删除此 import、save_item 调用和 crawlab-sdk 依赖。
-from crawlab import save_item
-
 from .backend_client import BackendClient
 from .context import (
     ComponentCancelled,
@@ -418,22 +414,21 @@ def run_component(args: argparse.Namespace) -> int:
         context.mark_successful_result()
 
     finished_at = datetime.now(timezone.utc)
-    crawlab_payload = {
-        "component_run_id": context.component_run_id,
-        "status": status,
-        "has_successful_result": bool(
-            getattr(context, "has_successful_result", False)
-        ),
-        "message": error or "运行成功",
-        "outputs": json.dumps(outputs, ensure_ascii=False),
-        "created_at": started_at.isoformat(),
-        "finished_at": finished_at.isoformat(),
-    }
-    try:
-        # TODO(native-scheduler): 自研 Worker 上线后删除此临时 Crawlab 结果提交。
-        save_item(crawlab_payload)
-    except Exception as exc:
-        _diagnostic(f"Crawlab 临时结果提交失败（不影响 CSI 结果）: {exc}", capture.original_stderr_fd)
+    if remote and init_data.get("execution_backend", "crawlab") == "crawlab":
+        try:
+            from crawlab import save_item
+
+            save_item({
+                "component_run_id": context.component_run_id,
+                "status": status,
+                "has_successful_result": bool(getattr(context, "has_successful_result", False)),
+                "message": error or "运行成功",
+                "outputs": json.dumps(outputs, ensure_ascii=False),
+                "created_at": started_at.isoformat(),
+                "finished_at": finished_at.isoformat(),
+            })
+        except Exception as exc:
+            _diagnostic(f"Crawlab 附加上报失败（不影响 CSI 结果）: {exc}", capture.original_stderr_fd)
 
     result_payload = {
         "result_id": str(uuid.uuid4()),

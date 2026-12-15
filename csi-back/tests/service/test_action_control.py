@@ -13,7 +13,6 @@ from app.schemas.constants import (
     ActionInstanceNodeStatusEnum,
     ComponentRunStatusEnum,
 )
-from app.service.action import service as action_service
 from app.service.component import service as component_service
 from app.service.action import ActionInstanceService
 from app.service.debug_output_runtime import DebugOutputRuntimeService
@@ -197,7 +196,7 @@ async def test_stop_is_terminal_cancels_components_and_cleans_queues(monkeypatch
         paused_at=None,
         paused_duration=4,
     )
-    active_run = SimpleNamespace(id="run-1")
+    active_run = SimpleNamespace(id="run-1", execution_backend="test", platform_task_id="task-1")
     action_updates = []
     component_updates = []
     node_updates = []
@@ -228,7 +227,7 @@ async def test_stop_is_terminal_cancels_components_and_cleans_queues(monkeypatch
     )
     cancel = AsyncMock(return_value=True)
     cleanup = AsyncMock(return_value=True)
-    monkeypatch.setattr(action_service, "cancel_component_run", cancel)
+    monkeypatch.setitem(component_service.BACKENDS, "test", SimpleNamespace(cancel=cancel))
     monkeypatch.setattr(ActionInstanceService, "cleanup_action_queues", cleanup)
 
     success, message = await ActionInstanceService.stop("action-1")
@@ -237,7 +236,7 @@ async def test_stop_is_terminal_cancels_components_and_cleans_queues(monkeypatch
     assert action_updates[0]["$set"]["status"] == ActionFlowStatusEnum.STOPPED
     assert component_updates[0]["$set"]["status"] == ComponentRunStatusEnum.CANCELLED
     assert node_updates[0]["$set"]["status"] == ActionInstanceNodeStatusEnum.CANCELLED
-    cancel.assert_awaited_once_with(active_run)
+    cancel.assert_awaited_once_with("task-1")
     cleanup.assert_not_awaited()
     assert "组件退出宽限后清理" in message
 

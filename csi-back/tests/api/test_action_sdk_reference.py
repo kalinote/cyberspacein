@@ -111,6 +111,7 @@ async def test_component_init_claim_guards_cancel_and_runtime_state(
         action_id="action-1",
         node_instance_id="node-1",
         component_id="component-1",
+        execution_backend="test",
         attempt=1,
         status=ComponentRunStatusEnum.DISPATCHED,
         cancel_requested=False,
@@ -191,6 +192,7 @@ async def test_component_init_claim_guards_cancel_and_runtime_state(
     assert updates[0]["$set"]["status"] == ComponentRunStatusEnum.RUNNING
     activate.assert_awaited_once_with(component_run.id)
     if expected_code == 0:
+        assert response.data.execution_backend == "test"
         assert response.data.reference_consumer_ack_timeout_seconds == 21600
         assert response.data.reference_consumer_ack_safety_margin_seconds == 300
 

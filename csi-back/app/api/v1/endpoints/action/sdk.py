@@ -17,6 +17,7 @@ from app.schemas.action.sdk import (
     SDKResultRequest,
 )
 from app.schemas.constants import (
+    CRAWLAB_BACKEND,
     ActionConfigIOTypeEnum,
     ActionFlowStatusEnum,
     ActionInstanceNodeStatusEnum,
@@ -295,6 +296,7 @@ async def get_component_init(component_run_id: str):
             node_instance_id=node_instance.id,
             component_run_id=component_run.id,
             component_id=component_run.component_id,
+            execution_backend=getattr(component_run, "execution_backend", CRAWLAB_BACKEND),
             attempt=component_run.attempt,
             config=config,
             inputs=inputs,

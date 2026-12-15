@@ -328,6 +328,8 @@ def test_execution_plan_v3_freezes_reference_edge_contract() -> None:
     )
 
     assert plan.plan_schema_version == 3
+    for node in plan.nodes:
+        assert node.execution.config["component"]["execution_backends"] == {"component": "crawlab"}
     assert plan.edges[0].data_type == "reference"
     assert plan.edges[0].reference_protocol == "eos-v1"
     assert plan.edges[0].source_handle_config_id == "source.out"

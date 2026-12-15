@@ -1,5 +1,7 @@
 # CSI 基础组件 SDK
 
+从 2.8.0 起，Crawlab 执行机安装 `csi-base-component-sdk[crawlab]`，保留平台结果上报。普通环境只需基础包。本地 `--local-config` 运行不访问 Crawlab。远端按初始化响应的 `execution_backend` 选择上报方式，旧后端缺少此字段时兼容 Crawlab。平台附加上报失败会输出诊断，CSI 结果仍独立提交。
+
 SDK 2.x 提供执行器无关的组件运行入口。Runner 负责初始化、心跳、取消、标准输出捕获、结构化日志、RabbitMQ 生命周期和幂等结果提交，业务组件只实现一个函数：
 
 ```python

@@ -1,89 +1,59 @@
 """行动组件调用与运行服务。"""
 
-import json
 from datetime import datetime, timedelta
 from loguru import logger
 from app.core.config import settings
 from app.models.action.action import ActionInstanceModel
-from app.utils.async_fetch import async_get, async_post, unwrap_response
 from app.models.action.component_run import ComponentRunModel
-from app.schemas.constants import ActionFlowStatusEnum, ComponentRunStatusEnum
+from app.schemas.constants import CRAWLAB_BACKEND, ActionFlowStatusEnum, ComponentRunStatusEnum
+from app.service.component.backends import BACKENDS, get_components as get_components
 
 logger = logger.bind(name=__name__)
 
-# TODO(native-scheduler): 自研 Worker 上线后删除 Crawlab 资源查询和派发调用；
-# CSI 的 Action 调度和 ComponentRun 数据保持不变。
 
-async def get_components(page: int = 1, page_size: int = 10):
-    try:
-        url = settings.CRAWLAB_BASE_URL + "/spiders"
-        response = await async_get(
-            url,
-            params={
-                "page": page,
-                "size": page_size,
-                "sort": json.dumps([]),
-                "stats": "true"
-            },
-            headers={"Authorization": settings.CRAWLAB_TOKEN}
-        )
-        data = unwrap_response(response)
-        return data if data is not None else None
-    except Exception as e:
-        logger.error(f"获取组件失败: {e}")
-        return None
-    
 async def run_component(
     component_id: str,
     command: str,
     command_args: list[str],
     priority: int = 5,
+    *,
+    execution_backend: str = CRAWLAB_BACKEND,
 ):
-    try:
-        url = settings.CRAWLAB_BASE_URL + f"/spiders/{component_id}/run"
-        response = await async_post(
-            url,
-            data={
-                "cmd": command,
-                "param": " ".join(command_args),
-                "mode": "random",
-                "priority": priority
-            },
-            headers={"Authorization": settings.CRAWLAB_TOKEN}
-        )
-        return unwrap_response(response)
-    except Exception as e:
-        logger.error(f"运行组件失败: {e}")
+    """按指定平台提交组件，兼容未指定平台的旧入口。"""
+    backend = BACKENDS.get(execution_backend)
+    if backend is None:
+        logger.error(f"未注册的组件执行平台: {execution_backend}")
         return None
+    return await backend.submit(component_id, command, command_args, priority)
+
+
+def _platform_task_id(component_run: ComponentRunModel) -> str | None:
+    """优先使用独立任务 ID，兼容仅在派发引用中保存任务 ID 的旧记录。"""
+    if component_run.platform_task_id:
+        return component_run.platform_task_id
+    _, separator, task_id = (component_run.dispatch_ref or "").rpartition(":")
+    if separator and task_id and task_id != component_run.id:
+        return task_id
+    return None
+
+
+async def inspect_component_run(component_run: ComponentRunModel) -> str | None:
+    """查询实际执行平台状态，不改变 CSI 的业务终态。"""
+    backend = BACKENDS.get(getattr(component_run, "execution_backend", CRAWLAB_BACKEND))
+    task_id = _platform_task_id(component_run)
+    if backend is None or not task_id:
+        return None
+    return await backend.inspect(task_id)
 
 
 async def cancel_component_run(component_run: ComponentRunModel) -> bool:
-    """请求 Crawlab 立即终止组件对应的运行任务。"""
-    platform_task_id = component_run.platform_task_id
-    if not platform_task_id and component_run.dispatch_ref:
-        dispatch_parts = component_run.dispatch_ref.rsplit(":", 1)
-        if len(dispatch_parts) == 2 and dispatch_parts[1] != component_run.id:
-            platform_task_id = dispatch_parts[1]
-    if not platform_task_id:
-        logger.warning(f"组件运行缺少平台任务ID，无法主动停止: {component_run.id}")
+    """按运行记录冻结的平台取消任务，禁止回退到其他平台。"""
+    backend = BACKENDS.get(getattr(component_run, "execution_backend", CRAWLAB_BACKEND))
+    task_id = _platform_task_id(component_run)
+    if backend is None or not task_id:
+        logger.warning(f"组件运行缺少可用平台或任务 ID，无法主动停止: {component_run.id}")
         return False
-    try:
-        response = await async_post(
-            settings.CRAWLAB_BASE_URL + f"/tasks/{platform_task_id}/cancel",
-            data={},
-            headers={"Authorization": settings.CRAWLAB_TOKEN},
-            timeout=5,
-        )
-        if response is None or (
-            isinstance(response, dict)
-            and response.get("code") not in {None, 0, 200}
-        ):
-            logger.error(f"停止组件平台任务失败: {component_run.id}, 响应: {response}")
-            return False
-        return True
-    except Exception as e:
-        logger.error(f"停止组件平台任务失败: {component_run.id}, 错误: {e}")
-        return False
+    return await backend.cancel(task_id)
 
 
 async def dispatch_component_run(
@@ -92,8 +62,7 @@ async def dispatch_component_run(
     command_args: list[str],
     priority: int = 5,
 ) -> bool:
-    # TODO(native-scheduler): Crawlab 仅用于开发阶段临时派发。自研 Worker
-    # 接管组件运行后，用内部任务队列替换本函数实现并删除 Crawlab 配置。
+    """原子领取组件运行，并将平台回执关联到该运行。"""
     action = await ActionInstanceModel.find_one({"_id": component_run.action_id})
     if action is not None and action.status == ActionFlowStatusEnum.PAUSED:
         return False
@@ -105,6 +74,13 @@ async def dispatch_component_run(
         component_run.updated_at = datetime.now()
         await component_run.save()
         return False
+    execution_backend = getattr(component_run, "execution_backend", CRAWLAB_BACKEND)
+    # 仅旧的 Crawlab 记录允许缺少平台字段，拒绝使用过期快照领取其他平台的任务。
+    platform_filter = (
+        {"$or": [{"execution_backend": CRAWLAB_BACKEND}, {"execution_backend": {"$exists": False}}]}
+        if execution_backend == CRAWLAB_BACKEND
+        else {"execution_backend": execution_backend}
+    )
     dispatch_key = f"component-run:{component_run.id}"
     now = datetime.now()
     claim = await ComponentRunModel.find_one(
@@ -112,12 +88,14 @@ async def dispatch_component_run(
             "_id": component_run.id,
             "status": ComponentRunStatusEnum.CREATED,
             "cancel_requested": False,
+            **platform_filter,
         }
     ).update(
         {
             "$set": {
                 "status": ComponentRunStatusEnum.DISPATCHED,
                 "dispatch_ref": dispatch_key,
+                "execution_backend": execution_backend,
                 "lease_expires_at": now
                 + timedelta(
                     seconds=settings.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS
@@ -139,6 +117,7 @@ async def dispatch_component_run(
         command,
         command_args,
         priority=priority,
+        execution_backend=execution_backend,
     )
     component_run = await ComponentRunModel.find_one({"_id": component_run.id})
     if component_run is None:
@@ -159,7 +138,11 @@ async def dispatch_component_run(
             {
                 "$set": {
                     "status": ComponentRunStatusEnum.FAILED,
-                    "error_message": "Crawlab 未接受组件运行任务",
+                    "error_message": (
+                        "Crawlab 未接受组件运行任务"
+                        if execution_backend == CRAWLAB_BACKEND
+                        else f"组件执行平台未接受任务: {execution_backend}"
+                    ),
                     "finished_at": now,
                     "updated_at": now,
                 }
@@ -168,16 +151,17 @@ async def dispatch_component_run(
         return False
     update_fields = {"updated_at": datetime.now()}
     if isinstance(result, dict):
-        platform_ref = str(
-            result.get("_id") or result.get("id") or result.get("task_id") or ""
-        ) or None
-        if platform_ref:
+        platform_ref = result.get("_id") or result.get("id") or result.get("task_id")
+        if isinstance(platform_ref, (str, int)) and not isinstance(platform_ref, bool) and platform_ref:
+            platform_ref = str(platform_ref)
             update_fields.update(
                 {
                     "platform_task_id": platform_ref,
                     "dispatch_ref": f"{dispatch_key}:{platform_ref}",
                 }
             )
+    if "platform_task_id" not in update_fields:
+        logger.warning(f"平台回执缺少唯一任务 ID，无法主动查询或停止: {component_run.id}")
     await ComponentRunModel.find_one({"_id": component_run.id}).update(
         {"$set": update_fields}
     )

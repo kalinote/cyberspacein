@@ -385,7 +385,12 @@ async def test_edge_v1_counts_multiple_edges_from_same_upstream(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_node_dispatches_custom_command_and_keeps_bootstrap_value(monkeypatch):
+@pytest.mark.parametrize(
+    ("snapshot", "backend"),
+    [({}, "crawlab"), ({"execution_backends": {"component-1": "test"}}, "test")],
+)
+async def test_run_node_dispatches_custom_command_and_keeps_bootstrap_value(monkeypatch, snapshot, backend):
+    """验证旧计划兼容、按组件冻结的平台、命令及启动凭据。"""
     node = SimpleNamespace(
         id="node-instance-1",
         node_id="start-node",
@@ -443,10 +448,12 @@ async def test_run_node_dispatches_custom_command_and_keeps_bootstrap_value(monk
         NodeExecutionSpec(
             driver=ActionExecutionDriverEnum.COMPONENT,
             handler="component.run",
+            config={"component": snapshot},
         ),
     )
 
     assert result.state == "running"
+    assert component_run_factory.call_args.kwargs["execution_backend"] == backend
     assert component_run_factory.call_args.kwargs["timeout_seconds"] == 30
     assert dispatch.await_args.args[1] == "python"
     command_args = dispatch.await_args.args[2]

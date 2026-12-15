@@ -8,7 +8,7 @@ with open("README.md", "r", encoding="utf-8") as f:
 
 setup(
     name="csi-base-component-sdk",
-    version="2.7.0",
+    version="2.8.0",
     author="kalinote",
     author_email="knote840746219@gmail.com",
     description="csi基本组件开发工具包",
@@ -28,6 +28,7 @@ setup(
     ],
     python_requires=">=3.10",
     install_requires=requirements,
+    extras_require={"crawlab": ["crawlab-sdk"]},
     entry_points={
         "console_scripts": [
             "csi-component=csi_base_component_sdk.runner:main",

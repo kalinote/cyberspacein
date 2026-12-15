@@ -16,6 +16,7 @@ from app.schemas.action.execution import (
     NodeStartResult,
 )
 from app.schemas.constants import (
+    CRAWLAB_BACKEND,
     DEFAULT_COMPONENT_COMMAND,
     DEFAULT_COMPONENT_COMMAND_ARGS,
     ComponentRunStatusEnum,
@@ -29,7 +30,7 @@ from app.utils.id_lib import generate_id
 
 
 class ComponentNodeExecutor:
-    """通过现有 Crawlab 组件派发门面运行普通节点。"""
+    """按冻结的执行计划派发普通组件节点。"""
 
     def __init__(
         self,
@@ -64,6 +65,7 @@ class ComponentNodeExecutor:
                 **(spec.config.get("component") or {}),
             }
         component_ids = component_config.get("component_ids") or []
+        execution_backends = component_config.get("execution_backends", {})
         component_timeouts = component_config.get("component_timeouts") or {}
 
         existing_runs = await ComponentRunModel.find(
@@ -81,6 +83,7 @@ class ComponentNodeExecutor:
                     action_id=action.id,
                     node_instance_id=node_instance.id,
                     component_id=component_id,
+                    execution_backend=execution_backends.get(component_id, CRAWLAB_BACKEND),
                     attempt=1,
                     timeout_seconds=(
                         component_timeouts.get(

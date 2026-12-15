@@ -154,7 +154,6 @@ class _Transport:
 def _run_with_context(monkeypatch, context, function):
     monkeypatch.setattr(runner, "_local_context", lambda *_: context)
     monkeypatch.setattr(runner, "_load_entrypoint", lambda _: function)
-    monkeypatch.setattr(runner, "save_item", lambda _: None)
     monkeypatch.setattr(runner, "LogTransport", _Transport)
     monkeypatch.setattr(runner, "OutputCapture", _Capture)
     monkeypatch.setattr(runner, "TransportLogHandler", lambda *_: runner.logging.NullHandler())
@@ -262,8 +261,47 @@ def test_component_context_marks_reference_publish_automatically(monkeypatch):
     assert context.has_successful_result is True
 
 
-def test_sdk_version_is_2_7_0():
-    assert csi_base_component_sdk.__version__ == "2.7.0"
+def test_sdk_version_is_2_8_0():
+    assert csi_base_component_sdk.__version__ == "2.8.0"
+
+
+@pytest.mark.parametrize("platform", [None, "crawlab", "local", "missing", "failure"])
+def test_remote_optional_crawlab_reporting(monkeypatch, platform):
+    """旧后端继续上报，额外上报不可用时仍须向 CSI 提交一次结果。"""
+    backend = MagicMock()
+    data = {
+        "action_id": "action-1", "node_instance_id": "node-1",
+        "component_run_id": "run-1", "component_id": "component-1", "attempt": 1,
+        "reference_consumer_ack_timeout_seconds": 7200,
+        "reference_consumer_ack_safety_margin_seconds": 120,
+    }
+    if platform is not None:
+        data["execution_backend"] = "crawlab" if platform in {"missing", "failure"} else platform
+    backend.initialize.return_value = data
+    monkeypatch.setattr(runner, "BackendClient", MagicMock(return_value=backend))
+    monkeypatch.setattr(runner, "LogTransport", _Transport)
+    monkeypatch.setattr(runner, "OutputCapture", _Capture)
+    monkeypatch.setattr(runner, "TransportLogHandler", lambda *_: runner.logging.NullHandler())
+    monkeypatch.setattr(runner, "_load_entrypoint", lambda _: lambda ctx: {"count": 1})
+    save = MagicMock()
+    if platform == "failure":
+        save.side_effect = RuntimeError("附加上报失败")
+    monkeypatch.setitem(sys.modules, "crawlab", None if platform == "missing" else SimpleNamespace(save_item=save))
+    args = SimpleNamespace(
+        local_config=None, api_base_url="http://localhost", component_run_id="run-1",
+        component_bootstrap="test", entrypoint="main:run",
+    )
+    assert runner.run_component(args) == 0
+    backend.submit_result.assert_called_once()
+    result = backend.submit_result.call_args.args[0]
+    assert result["status"] == "success"
+    assert result["outputs"] == {"count": 1}
+    if platform in {"missing", "local"}:
+        save.assert_not_called()
+    else:
+        save.assert_called_once()
+        assert save.call_args.args[0]["component_run_id"] == "run-1"
+        assert save.call_args.args[0]["outputs"] == '{"count": 1}'
 
 
 @pytest.mark.parametrize(

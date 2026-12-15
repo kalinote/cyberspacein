@@ -578,7 +578,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from csi_base_component_sdk import runner
 from test_media_processor import MemoryStorage
-with patch('processor.boto3.client', return_value=MemoryStorage()), patch.object(runner, 'save_item'), patch.object(runner._LocalClient, 'submit_result') as submit:
+with patch('processor.boto3.client', return_value=MemoryStorage()), patch.object(runner._LocalClient, 'submit_result') as submit:
     code = runner.run_component(SimpleNamespace(entrypoint='main:run', local_config=sys.argv[1]))
     print(json.dumps(submit.call_args.args[0], ensure_ascii=False))
     raise SystemExit(code)

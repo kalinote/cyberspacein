@@ -4,6 +4,7 @@ from enum import Enum
 
 DEFAULT_COMPONENT_COMMAND = "csi-component"
 DEFAULT_COMPONENT_COMMAND_ARGS = ["main:run"]
+CRAWLAB_BACKEND = "crawlab"
 
 _ACTION_NODE_TYPE_LABELS = {
     "construct": "构造器",

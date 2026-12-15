@@ -1,9 +1,7 @@
 import asyncio
 import logging
 import os
-import sys
 import threading
-import types
 
 import pytest
 
@@ -73,7 +71,6 @@ def test_fd_capture_collects_os_write() -> None:
 
 
 def test_runner_accepts_awaitable_return_value() -> None:
-    sys.modules.setdefault("crawlab", types.SimpleNamespace(save_item=lambda _: None))
     from csi_base_component_sdk.runner import _run_callable
 
     async def component(_):

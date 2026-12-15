@@ -17,7 +17,7 @@ from app.schemas.action.execution import (
 )
 from app.schemas.action.interface import BlueprintInterfaceSpec
 from app.schemas.constants import ActionInvocationModeEnum, ActionSchedulingModeEnum
-from app.schemas.constants import ActionExecutionDriverEnum
+from app.schemas.constants import CRAWLAB_BACKEND, ActionExecutionDriverEnum
 from app.schemas.constants import ActionNodeKindEnum
 from app.service.boundary_binding_validator import validate_boundary_bindings
 from app.service.native_nodes.compiler_registry import (
@@ -340,6 +340,7 @@ class BlueprintCompiler:
                     **execution.config,
                     "component": {
                         "component_ids": list(definition.related_components),
+                        "execution_backends": dict.fromkeys(definition.related_components, CRAWLAB_BACKEND),
                         "component_timeouts": dict(definition.component_timeouts),
                         "command": definition.command,
                         "command_args": list(definition.command_args),
