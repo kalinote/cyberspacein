@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -302,10 +302,28 @@ async def test_component_runtime_timeout_uses_own_limit_and_keeps_zero_unlimited
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_lease", [False, True])
+async def test_local_queue_wait_does_not_use_bootstrap_timeout(monkeypatch, legacy_lease):
+    """排队超过引导有效期仍可领取，包括升级前已派发的本机任务。"""
+    old = datetime.now() - timedelta(seconds=action_service.settings.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS + 60)
+    queued = SimpleNamespace(
+        execution_backend="local", local_claim_id=None, cancel_requested=False,
+        status=ComponentRunStatusEnum.DISPATCHED, started_at=None, updated_at=old,
+        lease_expires_at=old if legacy_lease else None, timeout_seconds=0,
+    )
+    monkeypatch.setattr(ComponentRunModel, "find", MagicMock(return_value=_FindMany([queued])))
+    finish = AsyncMock()
+    monkeypatch.setattr(ActionInstanceService, "finish_component_run", finish)
+    assert await ActionInstanceService.expire_stale_component_runs() == 0
+    finish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_dispatched_component_expires_when_sdk_never_initializes(monkeypatch):
     now = datetime.now()
     dispatched = SimpleNamespace(
         id="run-dispatched",
+        local_claim_id="claimed",
         execution_backend="local",
         platform_task_id="task-dispatched",
         attempt=1,

@@ -1106,6 +1106,44 @@ async def test_missing_value_output_aborts_edge_and_notifies_debug_runtime(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("finished", [True, False])
+async def test_upstream_completion_rechecks_action_with_downstream(monkeypatch, finished):
+    """有下游的节点最后完成时结束行动，仍有活动节点时保留运行状态。"""
+    action = SimpleNamespace(
+        id="a", status=ActionFlowStatusEnum.RUNNING,
+        execution_plan_snapshot=SimpleNamespace(public_interface_snapshot={}),
+    )
+    source = SimpleNamespace(id="html", action_id="a", node_id="html", outputs={}, start_at=None)
+    target = SimpleNamespace(
+        id="storage", node_id="storage",
+        status=ActionInstanceNodeStatusEnum.TIMEOUT if finished else ActionInstanceNodeStatusEnum.RUNNING,
+    )
+    monkeypatch.setattr(ActionInstanceModel, "find_one", AsyncMock(return_value=action))
+    monkeypatch.setattr(
+        ActionInstanceNodeModel, "find_one",
+        staticmethod(lambda query: _FindOne(source if query["_id"] == source.id else target)),
+    )
+    monkeypatch.setattr(ActionInstanceService, "get_instance_node_definition", AsyncMock(
+        return_value=SimpleNamespace(handles=[], extension=None)
+    ))
+    monkeypatch.setattr(ActionInstanceService, "_record_node_finished", AsyncMock())
+    monkeypatch.setattr(ActionInstanceService, "find_next_node", AsyncMock(return_value={target.id: []}))
+    monkeypatch.setattr(ActionInstanceService, "run_node", AsyncMock(return_value=False))
+    check = AsyncMock(return_value=finished)
+    finish = AsyncMock()
+    monkeypatch.setattr(ActionInstanceService, "check_action_finished", check)
+    monkeypatch.setattr(ActionInstanceService, "finish_action", finish)
+    assert await ActionInstanceService.finish_node(
+        source.id, SDKResultRequest(result_id="result", attempt=1, status="success", outputs={})
+    )
+    check.assert_awaited_once_with(action.id)
+    if finished:
+        finish.assert_awaited_once_with(action.id)
+    else:
+        finish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_cascade_cancel_aborts_intermediate_reference_producer(
     monkeypatch,
 ) -> None:

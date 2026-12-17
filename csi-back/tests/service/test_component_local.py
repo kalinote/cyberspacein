@@ -2,6 +2,7 @@
 
 import json
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -140,13 +141,42 @@ async def test_atomic_claim(enabled, monkeypatch):
     )
     issue = AsyncMock(return_value="one-use")
     monkeypatch.setattr(local, "issue_component_bootstrap", issue)
+    before = datetime.now()
     task = await local.claim_local_run()
     assert task["run_id"] == "r" and task["bootstrap"] == "one-use"
     query = db.find_one_and_update.await_args.args[0]
     assert query["local_claim_id"] is None and query["cancel_requested"] is False
     assert query["status"] == "dispatched" and query["execution_backend"] == "local"
+    assert "lease_expires_at" not in db.find.call_args.args[0]
+    assert "lease_expires_at" not in query
+    changes = db.find_one_and_update.await_args.args[1]["$set"]
+    assert changes["local_claim_id"] == task["claim_id"]
+    assert before <= changes["updated_at"] <= datetime.now()
+    assert changes["lease_expires_at"] == changes["updated_at"] + timedelta(
+        seconds=settings.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS
+    )
     assert await local.claim_local_run() is None
     issue.assert_awaited_once_with("a", "n", "r")
+
+
+@pytest.mark.asyncio
+async def test_failed_bootstrap_releases_claim_and_lease(enabled, monkeypatch):
+    """签发失败后任务回到排队状态，不能沿用失败领取的租约。"""
+    db = MagicMock()
+    row = {"_id": "r", "action_id": "a", "node_instance_id": "n"}
+    db.find.return_value.sort.return_value.__aiter__.return_value = [row]
+    db.find_one_and_update = AsyncMock(return_value=row)
+    db.update_one = AsyncMock()
+    monkeypatch.setattr(local.ComponentRunModel, "get_motor_collection", lambda: db)
+    monkeypatch.setattr(local.ActionInstanceModel, "find_one", AsyncMock(return_value=True))
+    monkeypatch.setattr(local, "issue_component_bootstrap", AsyncMock(side_effect=RuntimeError))
+    with pytest.raises(RuntimeError):
+        await local.claim_local_run()
+    claim = db.find_one_and_update.await_args.args[1]["$set"]["local_claim_id"]
+    db.update_one.assert_awaited_once_with(
+        {"_id": "r", "local_claim_id": claim, "status": "dispatched"},
+        {"$set": {"local_claim_id": None, "lease_expires_at": None}},
+    )
 
 
 @pytest.mark.asyncio

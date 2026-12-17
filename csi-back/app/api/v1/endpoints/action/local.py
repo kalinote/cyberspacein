@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -212,14 +212,13 @@ async def poll_worker(body: WorkerPoll):
 
 
 async def claim_local_run() -> dict | None:
-    """按优先级领取未过期任务，领取成功后才签发一次性引导码。"""
+    """按优先级原子领取任务并设置启动时限，领取成功后才签发一次性引导码。"""
     collection = ComponentRunModel.get_motor_collection()
     query = {
         "execution_backend": LOCAL_BACKEND,
         "status": Status.DISPATCHED,
         "local_claim_id": None,
         "cancel_requested": False,
-        "lease_expires_at": {"$gt": datetime.now()},
     }
     claim_id = uuid4().hex
     # 暂停中的高优先级任务不能堵住其他行动的领取。
@@ -234,9 +233,14 @@ async def claim_local_run() -> dict | None:
         if not action:
             skipped.add(item["action_id"])
             continue
+        now = datetime.now()
         run = await collection.find_one_and_update(
-            {**query, "_id": item["_id"], "lease_expires_at": {"$gt": datetime.now()}},
-            {"$set": {"local_claim_id": claim_id}},
+            {**query, "_id": item["_id"]},
+            {"$set": {
+                "local_claim_id": claim_id,
+                "lease_expires_at": now + timedelta(seconds=settings.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS),
+                "updated_at": now,
+            }},
             return_document=ReturnDocument.AFTER,
         )
         if not run:
@@ -246,7 +250,7 @@ async def claim_local_run() -> dict | None:
         except Exception:
             await collection.update_one(
                 {"_id": run["_id"], "local_claim_id": claim_id, "status": Status.DISPATCHED},
-                {"$set": {"local_claim_id": None}},
+                {"$set": {"local_claim_id": None, "lease_expires_at": None}},
             )
             raise
         return {

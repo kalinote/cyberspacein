@@ -40,5 +40,5 @@ async def test_dispatch_claim_and_lease(monkeypatch, claimed):
     assert find.call_count == (1 if claimed else 2)
     assert find.call_args_list[0].args[0]["execution_backend"] == "local"
     update = write.await_args.args[0]["$set"]
-    assert update["local_priority"] == 7 and update["lease_expires_at"] > update["updated_at"]
+    assert update["local_priority"] == 7 and update["lease_expires_at"] is None
     assert update["platform_task_id"] == run.id

@@ -1,6 +1,6 @@
 """行动组件的本机派发和取消。"""
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from app.core.config import settings
 from app.models.action.action import ActionInstanceModel
@@ -62,7 +62,8 @@ async def dispatch_component_run(
             "platform_task_id": component_run.id,
             "dispatch_ref": f"local:{component_run.id}",
             "local_priority": priority,
-            "lease_expires_at": now + timedelta(seconds=settings.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS),
+            # 排队期间只受行动总期限约束，领取时才开始计算启动时限。
+            "lease_expires_at": None,
             "updated_at": now,
         }})
         if claim and claim.modified_count == 1:

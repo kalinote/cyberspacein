@@ -43,6 +43,7 @@ from app.schemas.constants import (
     ActionNodeKindEnum,
     ActionVisibilityEnum,
     ComponentRunStatusEnum,
+    LOCAL_BACKEND,
 )
 from app.schemas.action.execution import (
     NodeDefinitionContract,
@@ -4292,6 +4293,13 @@ class ActionInstanceService:
             seconds=settings.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS
         )
         for run in active_runs:
+            if (
+                run.status == ComponentRunStatusEnum.DISPATCHED
+                and getattr(run, "execution_backend", None) == LOCAL_BACKEND
+                and run.local_claim_id is None
+                and not run.cancel_requested
+            ):
+                continue
             if run.lease_expires_at is not None and run.lease_expires_at <= now:
                 error_message = (
                     "组件启动超时，未在引导凭证有效期内完成初始化"
@@ -4920,6 +4928,13 @@ class ActionInstanceService:
             # 运行下一个节点
             if action.status == ActionFlowStatusEnum.RUNNING:
                 await ActionInstanceService.run_node(next_node_instance.id, action.id)
+
+        # 流式下游可能已先于上游结束，最后完成的节点也可能有出边。
+        if (
+            action.status == ActionFlowStatusEnum.RUNNING
+            and await ActionInstanceService.check_action_finished(action.id)
+        ):
+            await ActionInstanceService.finish_action(action.id)
         
         return True
     
