@@ -20,6 +20,11 @@ from app.middleware.response import ResponseMiddleware
 
 ROOT = Path(__file__).resolve().parents[3]
 PYTHON = ROOT / "base_components/.venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+# 本地仅开发后端时可缺少组件环境，GitHub 必须实际执行审核流程。
+pytestmark = pytest.mark.skipif(
+    not PYTHON.is_file() and os.getenv("GITHUB_ACTIONS") != "true",
+    reason="未配置组件共享虚拟环境",
+)
 SOURCE = ROOT / "csi-collectors/example_news"
 SAMPLE = ROOT / "csi-collectors/samples/example_news.json"
 COMPONENT = "collector_example_news"
@@ -113,7 +118,6 @@ def package(version):
     return stream.getvalue()
 
 
-@pytest.mark.skipif(not PYTHON.is_file(), reason="未配置组件共享虚拟环境")
 def test_review_publish_rollback(tmp_path, platform_api):
     """验证审核与发布分离，升级、旧修订冲突、回滚和停用均保留历史。"""
     client, published, redis = platform_api
@@ -185,7 +189,6 @@ def test_review_publish_rollback(tmp_path, platform_api):
     ]
 
 
-@pytest.mark.skipif(not PYTHON.is_file(), reason="未配置组件共享虚拟环境")
 def test_rejected_and_failed_uploads(tmp_path, platform_api):
     """拒绝或缺失离线页面时不得写入候选目录，也不能重新提交原审核。"""
     client, published, _ = platform_api
@@ -336,7 +339,6 @@ def test_rule_draft_review(platform_api, tmp_path, monkeypatch):
     assert result["check"]["duplicate_count"] == 1 and not published
 
 
-@pytest.mark.skipif(not PYTHON.is_file(), reason="未配置组件共享虚拟环境")
 def test_full_rule_comparison(tmp_path, platform_api):
     """第四条以后仍检查漏采、误采和正文，失败制品不可发布。"""
     client, published, _ = platform_api
@@ -368,7 +370,6 @@ def test_full_rule_comparison(tmp_path, platform_api):
     assert not published and not client.get("catalog").json()["data"]["versions"]
 
 
-@pytest.mark.skipif(not PYTHON.is_file(), reason="未配置组件共享虚拟环境")
 def test_json_collector_review(platform_api, tmp_path, monkeypatch):
     """验证字段编号约束、脱敏、跨页去重及人工批准前后隔离。"""
     client, published, _ = platform_api
@@ -517,7 +518,6 @@ def test_json_collector_review(platform_api, tmp_path, monkeypatch):
     assert not published
 
 
-@pytest.mark.skipif(not PYTHON.is_file(), reason="未配置组件共享虚拟环境")
 def test_json_html_review(platform_api, tmp_path, monkeypatch):
     """验证组合模板的匿名候选、列表翻页、独立详情、去重和失败拦截。"""
     client, published, _ = platform_api
@@ -830,7 +830,6 @@ def test_json_explicit_pagination(platform_api, tmp_path, monkeypatch):
     assert not published
 
 
-@pytest.mark.skipif(not PYTHON.is_file(), reason="未配置组件共享虚拟环境")
 def test_fixed_list_parameters(platform_api, tmp_path, monkeypatch):
     """核对固定参数只在列表使用，单页和四种翻页都通过真实审核进程。"""
     client, published, _ = platform_api
@@ -957,7 +956,6 @@ def test_fixed_list_parameters(platform_api, tmp_path, monkeypatch):
     assert not published
 
 
-@pytest.mark.skipif(not PYTHON.is_file(), reason="未配置组件共享虚拟环境")
 def test_post_and_initial_cursor(platform_api, tmp_path, monkeypatch):
     """离线核对同址 POST 的实际请求体、首游标、页序及独立详情。"""
     client, published, _ = platform_api
