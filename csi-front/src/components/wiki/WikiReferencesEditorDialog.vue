@@ -128,6 +128,7 @@ import { nextTick, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import { ElMessage } from 'element-plus'
 import { searchApi } from '@/api/search.js'
+import { safeMode } from '@/stores/safeMode'
 import { nextReferenceId } from '@/utils/wikiCitationIds.js'
 import { referenceFromSearchResult } from '@/utils/wikiReferenceFromSearch.js'
 
@@ -159,6 +160,15 @@ const searchPage = ref(1)
 const searchPageSize = 8
 const searchTotal = ref(0)
 const draftListRef = ref(null)
+let searchGeneration = 0
+
+watch(safeMode, () => {
+  ++searchGeneration
+  searchResults.value = []
+  searchPage.value = 1
+  searchTotal.value = 0
+  searchTried.value = searchLoading.value = false
+})
 
 async function scrollDraftListToBottom() {
   await nextTick()
@@ -232,6 +242,7 @@ async function fetchSearchPage(page) {
   const keywords = searchKeyword.value.trim()
   if (!keywords) return
 
+  const generation = ++searchGeneration
   searchLoading.value = true
   searchTried.value = true
   try {
@@ -243,6 +254,7 @@ async function fetchSearchPage(page) {
       sort_by: 'time',
       sort_order: 'desc',
     })
+    if (generation !== searchGeneration) return
     if (response?.code === 0 && response.data) {
       searchPage.value = page
       searchTotal.value = response.data.total ?? 0
@@ -252,10 +264,11 @@ async function fetchSearchPage(page) {
       searchTotal.value = 0
     }
   } catch {
+    if (generation !== searchGeneration) return
     searchResults.value = []
     searchTotal.value = 0
   } finally {
-    searchLoading.value = false
+    if (generation === searchGeneration) searchLoading.value = false
   }
 }
 

@@ -124,6 +124,7 @@ import { commitEvidenceRelation } from '@/components/evidence/mobile/mobileEvide
 import { evidenceRemovalImpact, moveEvidenceNodes, removeEvidenceNodes } from '@/components/evidence/mobile/mobileEvidenceGraph';
 import { useMobileViewport } from '@/composables/useMobileViewport';
 import { rememberRecentVisit } from '@/stores/recentVisits';
+import { safeMode } from '@/stores/safeMode';
 import { evidenceApi } from '@/api/evidence';
 import { CHAIN_STATUS, RELATION_STATUS, NODE_KINDS, evidenceId, makeEvidenceNode, graphPayload, projectEvidenceGraph, entityDetailPath } from '@/utils/evidence';
 import { hasPerm } from '@/utils/permissionKit';
@@ -209,6 +210,14 @@ let historyTimer,
   tracking = true,
   loadSequence = 0;
 const resolveSequence = new Map();
+watch(safeMode, () => {
+  // 只丢弃引用预览，保留当前图和未提交的修改。
+  resolveSequence.clear();
+  resolving.value.clear();
+  resolved.value = {};
+  resolveErrors.value = {};
+  expanded.value.clear();
+});
 let pageActive = true;
 const editable = computed(() => hasPerm(PERM.operations.evidence.chain.update));
 const serialized = computed(() => graph.value ? JSON.stringify(graphPayload(graph.value)) : '');
@@ -576,7 +585,7 @@ function selectNodeById(id, readMaterial = true) {
 async function resolveEntry(entry, page = 1) {
   if (!pageActive || !entry) return;
   const path = entry.id,
-    sequence = (resolveSequence.get(path) || 0) + 1,
+    sequence = Symbol(path),
     generation = loadSequence;
   resolveSequence.set(path, sequence);
   resolving.value.add(path);

@@ -12,6 +12,7 @@ from app.core.exceptions import (
     InternalServerException,
     NotFoundException,
 )
+from app.core.safe_mode import content_blocked, visibility_fields
 from app.models.auth.user import UserModel
 from app.schemas.evidence import EvidenceEntityRef, EvidenceGraph, EvidenceNode
 from app.service import evidence
@@ -189,9 +190,13 @@ async def read_source(ref: EvidenceEntityRef, user, cache: dict) -> dict:
             hit = await es.get(
                 index=ref.entity_type,
                 id=ref.uuid,
-                _source_includes=evidence.ENTITY_FIELDS,
+                _source_includes=visibility_fields(evidence.ENTITY_FIELDS),
             )
             source = hit.get("_source", {})
+            if content_blocked(source):
+                source = None
+            else:
+                source.pop("nsfw", None)
         except NotFoundError:
             source = None
     cache[key] = source if source is not None else {"missing": True}

@@ -4,6 +4,7 @@ import re
 from fastapi import APIRouter, Depends, Query
 from typing import Annotated, List, Optional
 
+from app.core.safe_mode import BLOCKED_MESSAGE, platform_filter, safe_mode
 from app.db.elasticsearch import get_es
 from app.schemas.overview import (
     OverviewTimeSeriesParamsSchema,
@@ -148,7 +149,7 @@ async def get_platform_list(
 ):
     skip = (params.page - 1) * params.page_size
     
-    query_filters = {"is_deleted": {"$ne": True}}
+    query_filters = {"is_deleted": {"$ne": True}, **platform_filter()}
     if type:
         query_filters["type"] = type
     if status:
@@ -176,6 +177,8 @@ async def get_platform_detail(platform_id: str):
     platform = await PlatformModel.find_one({"_id": platform_id})
     if not platform:
         return ApiResponseSchema.error(code=240407, message=f"平台不存在，ID: {platform_id}")
+    if safe_mode.get() and any(tag.strip().upper() == "NSFW" for tag in platform.tags):
+        return ApiResponseSchema.error(code=240451, message=BLOCKED_MESSAGE)
     
     return ApiResponseSchema.success(data=PlatformBaseInfoSchema.from_doc(platform))
 
@@ -210,13 +213,13 @@ async def get_platform_new_data_status(
 
 @router.get("/filter/platforms", response_model=ApiResponseSchema[List[PlatformFilterItemSchema]], summary="平台过滤器列表")
 async def get_platform_filter_list():
-    platforms = await PlatformModel.find({"is_deleted": {"$ne": True}}).to_list()
+    platforms = await PlatformModel.find({"is_deleted": {"$ne": True}, **platform_filter()}).to_list()
     results = [PlatformFilterItemSchema.from_doc(p) for p in platforms]
     return ApiResponseSchema.success(data=results)
 
 
 @router.get("/filter/sub_category", response_model=ApiResponseSchema[List[str]], summary="子分类过滤器列表")
 async def get_platform_sub_category_filter():
-    values = await PlatformModel.distinct("sub_category", filter={"is_deleted": {"$ne": True}})
+    values = await PlatformModel.distinct("sub_category", filter={"is_deleted": {"$ne": True}, **platform_filter()})
     result = sorted({v for v in values if v})
     return ApiResponseSchema.success(data=result)

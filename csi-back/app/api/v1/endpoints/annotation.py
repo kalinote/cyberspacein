@@ -2,6 +2,9 @@ import uuid
 from datetime import datetime
 from fastapi import APIRouter, Path, Query
 
+from app.core.safe_mode import SAFE_FILTER, safe_mode
+from app.db.elasticsearch import get_es
+from app.schemas.constants import ALL_INDEX
 from app.models.annotation import AnnotationModel, AnnotationTargetModel, TextOffsetModel
 from app.schemas.annotation import (
     AnnotationCreateSchema,
@@ -21,6 +24,12 @@ async def list_annotations(
     entity_uuid: str = Query(..., description="实体 UUID"),
     entity_type: str = Query(..., description="实体类型，如 article / forum"),
 ):
+    if safe_mode.get() and entity_type in ALL_INDEX:
+        es = get_es()
+        query = {"bool": {"filter": [SAFE_FILTER, {"ids": {"values": [entity_uuid]}}]}}
+        result = await es.count(index=entity_type, query=query) if es is not None else {}
+        if not result.get("count"):
+            return ApiResponseSchema.success(data=[])
     annotations = await AnnotationModel.find(
         AnnotationModel.entity_uuid == entity_uuid,
         AnnotationModel.entity_type == entity_type,

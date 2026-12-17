@@ -2,6 +2,7 @@ from elasticsearch.exceptions import NotFoundError
 from fastapi import APIRouter
 from loguru import logger
 
+from app.core.safe_mode import BLOCKED_MESSAGE, content_blocked
 from app.db.elasticsearch import get_es
 from app.models.platform.platform import PlatformModel
 from app.schemas.post import PostSchema
@@ -30,6 +31,8 @@ async def get_post_detail(uuid: str):
     try:
         result = await es.get(index="post", id=uuid)
         source = result.get("_source", {})
+        if content_blocked(source):
+            return ApiResponseSchema.error(code=240451, message=BLOCKED_MESSAGE)
         data = {**source, "uuid": source.get("uuid") or uuid, "entity_type": "post", "platform_uuid": None}
         if source.get("platform"):
             try:

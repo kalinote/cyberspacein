@@ -25,6 +25,7 @@ function loadComponent(path, { search, highlight, request, denied = [], mobile =
     vue: { ...Vue, onMounted: callback => hooks.mounted.push(callback), onActivated: callback => hooks.activated.push(callback), onDeactivated: callback => hooks.deactivated.push(callback), onBeforeUnmount: callback => hooks.unmount.push(callback) },
     'vue-router': { useRouter: () => ({ push() {} }), onBeforeRouteLeave: callback => hooks.leave.push(callback) },
     '@/utils/request': { request },
+    '@/stores/safeMode': { safeMode: Vue.ref(false) },
     'element-plus': { ElMessageBox: { confirm: async () => true }, ElMessage: { warning: text => messages.push(text), success: text => messages.push(text), error: text => messages.push(text) } },
     '@/composables/useOverviewCounts': { useOverviewCounts: () => ({ counts: Vue.ref({ wiki: 8, chains: 3 }) }) },
     '@/api/search': { searchApi: { searchEntity: search || (async () => ({ code: 0, data: { items: [], total: 0 } })) } },

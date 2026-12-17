@@ -1,4 +1,5 @@
 import { getAuthState } from '@/stores/auth'
+import { safeMode } from '@/stores/safeMode'
 import { handleApiAuthorizationFailure } from '@/utils/request'
 
 export class AgentSseError extends Error {
@@ -35,6 +36,7 @@ export async function openAuthenticatedSse(url, { signal, onOpen, onEvent } = {}
             method: 'GET',
             headers: {
                 Accept: 'text/event-stream',
+                ...(safeMode.value ? { 'X-Safe-Mode': '1' } : {}),
                 Authorization: `Bearer ${token}`,
             },
             cache: 'no-store',

@@ -193,6 +193,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as echarts from 'echarts'
 import { request } from '@/utils/request'
+import { safeMode } from '@/stores/safeMode'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 
 const { isMobile: mobile } = useMobileViewport()
@@ -285,6 +286,14 @@ const other=l=>l.target===selected.value?l.key:l.target
 const arrow=l=>l.direction==='both'?'↔':(l.direction==='out')===(l.target===selected.value)?'→':'←'
 const href=l=>({evidence:'/evidence/chains/'+l.key,blueprint:'/action/blueprints/'+l.key+'/edit',action:'/action/'+l.key,schedule:'/action/tasks',alert:'/alert',alarm:'/alert',analysis:'/agent/analysis/'+l.key}[l.kind]||'/details/'+l.kind+'/'+encodeURIComponent(l.key))
 let seq=0,lookupId=0,chart,observer
+watch(safeMode,()=>{
+  ++lookupId
+  results.value=[]
+  picked.value=[]
+  linking.value=false
+  data.value={...data.value,links:[],events:[],activity:[]}
+  reload()
+})
 /** 刷新目录并丢弃先前目标的迟到响应。 */
 async function reload(){
   const id=++seq

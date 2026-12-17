@@ -8,6 +8,7 @@ from fastapi import Request
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
+from app.core.safe_mode import BLOCKED_MESSAGE, content_blocked
 from app.db.elasticsearch import get_es
 from app.db.mongodb import get_mongodb
 from app.schemas.response import ApiResponseSchema
@@ -54,6 +55,8 @@ async def save_safe_content(kind: str, uuid: str, data: SafeContentEdit, request
         doc = await es.get(index=kind, id=uuid)
     except NotFoundError:
         return ApiResponseSchema.error(code=240415, message="原文不存在")
+    if content_blocked(doc["_source"]):
+        return ApiResponseSchema.error(code=240451, message=BLOCKED_MESSAGE)
     current = await read_safe_content(kind, uuid, doc["_source"])
     conflict = ApiResponseSchema.error(code=240409, message="内容已更新，请复制当前编辑后刷新再试")
     if data.version != current["safe_content_version"]:

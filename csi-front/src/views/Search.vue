@@ -106,7 +106,7 @@
               <el-checkbox-button value="post">贴文</el-checkbox-button>
             </el-checkbox-group>
           </fieldset>
-          <fieldset>
+          <fieldset v-if="!safeMode">
             <legend>NSFW 内容</legend>
             <el-radio-group v-model="mobileFilterDraft.nsfw">
               <el-radio-button :value="0">排除</el-radio-button>
@@ -207,7 +207,7 @@
               <el-option label="发布时间" value="publish_at" />
               <el-option label="采集时间" value="crawled_at" />
             </el-select>
-            <div class="flex flex-col items-center gap-0">
+            <div v-if="!safeMode" class="flex flex-col items-center gap-0">
               <el-slider
                 v-model="nsfwFilter"
                 :min="0"
@@ -408,7 +408,7 @@
               <el-option label="发布时间" value="publish_at" />
               <el-option label="采集时间" value="crawled_at" />
             </el-select>
-            <div class="flex flex-col items-center gap-0">
+            <div v-if="!safeMode" class="flex flex-col items-center gap-0">
               <el-slider
                 v-model="nsfwFilter"
                 :min="0"
@@ -621,6 +621,7 @@ import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileKnowledgeNav from '@/components/mobile/MobileKnowledgeNav.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import { searchApi } from '@/api/search'
+import { safeMode } from '@/stores/safeMode'
 import { highlightApi } from '@/api/highlight'
 import { PERM } from '@/utils/permissions'
 import { hasPerm, hasAny, noPerm, guardPermission } from '@/utils/permissionKit'
@@ -657,11 +658,11 @@ let searchRequestId = 0
 let resettingPage = false
 
 const mobileFilterCount = computed(() => Number(timeRange.value !== 'all') + categories.value.length
-  + Number(nsfwFilter.value !== 1) + Number(aigcFilter.value !== 1))
+  + Number(!safeMode.value && nsfwFilter.value !== 1) + Number(aigcFilter.value !== 1))
 const mobileFilterSummary = computed(() => [
   timeRange.value !== 'all' ? filterOptions.timeRange.find(option => option.value === timeRange.value)?.label : '',
   ...categories.value.map(category => entityTypeLabels[category] || category),
-  nsfwFilter.value !== 1 ? formatNsfwTooltip(nsfwFilter.value) : '',
+  !safeMode.value && nsfwFilter.value !== 1 ? formatNsfwTooltip(nsfwFilter.value) : '',
   aigcFilter.value !== 1 ? formatAigcTooltip(aigcFilter.value) : ''
 ].filter(Boolean).join(' · '))
 
@@ -737,7 +738,7 @@ function getCurrentRules() {
     entityType: [...categories.value],
     sources: [...sources.value],
     priorities: [...priorities.value],
-    nsfw: nsfwFilter.value,
+    nsfw: safeMode.value ? 0 : nsfwFilter.value,
     aigc: aigcFilter.value,
     sortBy: sortBy.value
   }
@@ -919,6 +920,18 @@ async function submitOverwriteTemplate() {
 
 const searchResults = ref([])
 
+watch(safeMode, () => {
+  // 先清除旧卡片和操作面板，再请求当前模式下的第一页。
+  ++searchRequestId
+  searchResults.value = []
+  totalResults.value = 0
+  loading.value = false
+  mobileSelectedResult.value = null
+  mobileResultActionsVisible.value = false
+  mobileFiltersVisible.value = false
+  if (hasSearched.value && canSearch.value) performSearch({ resetPage: true })
+})
+
 const filterRulesText = computed(() => {
   const rule = {
     timeRange: timeRange.value,
@@ -1081,7 +1094,7 @@ function truncateContent(content, maxLength) {
         conditions.push(priorityLabels.join(', ') + '置信度')
       }
 
-      if (rule.nsfw !== undefined && rule.nsfw !== null) {
+      if (!safeMode.value && rule.nsfw !== undefined && rule.nsfw !== null) {
         conditions.push(formatNsfwTooltip(rule.nsfw))
       }
 
@@ -1157,7 +1170,7 @@ function truncateContent(content, maxLength) {
           sort_order: 'desc'
         }
 
-        if (nsfwFilter.value === 0) {
+        if (safeMode.value || nsfwFilter.value === 0) {
           params.nsfw = false
         } else if (nsfwFilter.value === 2) {
           params.nsfw = true
@@ -1183,7 +1196,7 @@ function truncateContent(content, maxLength) {
         if (response.code === 0 && response.data) {
           searchResults.value = response.data.items || []
           totalResults.value = response.data.total || 0
-          if (searchResults.value.length === 0 && !isMobile.value) {
+          if (searchResults.value.length === 0 && !isMobile.value && route.name === 'search') {
             ElMessage({
               message: '没有找到相关内容',
               type: 'error',
@@ -1260,7 +1273,7 @@ function truncateContent(content, maxLength) {
         const draft = mobileFilterDraft.value
         timeRange.value = draft.timeRange
         categories.value = [...draft.entityType]
-        nsfwFilter.value = draft.nsfw
+        if (!safeMode.value) nsfwFilter.value = draft.nsfw
         aigcFilter.value = draft.aigc
         mobileFiltersVisible.value = false
         handleSearchFromResults()
@@ -1303,7 +1316,7 @@ function truncateContent(content, maxLength) {
           priorities.value = []
         }
 
-        if (rules.nsfw !== undefined && rules.nsfw !== null) {
+        if (!safeMode.value && rules.nsfw !== undefined && rules.nsfw !== null) {
           nsfwFilter.value = rules.nsfw
         }
 

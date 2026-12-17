@@ -45,6 +45,7 @@
 import { ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { searchApi } from '@/api/search';
+import { safeMode } from '@/stores/safeMode';
 import { wikiApi } from '@/api/wiki';
 import { evidenceApi } from '@/api/evidence';
 import { makeEvidenceNode, plainEntityTitle } from '@/utils/evidence';
@@ -78,6 +79,15 @@ const versionNode = ref(null),
   versionTotal = ref(0),
   versionSelection = ref({});
 let requestId = 0;
+watch(safeMode, () => {
+  ++requestId;
+  items.value = [];
+  versions.value = [];
+  selected.value = {};
+  versionSelection.value = {};
+  versionNode.value = null;
+  if (props.modelValue) emit('update:modelValue', false);
+});
 function keyOf(item) {
   return `${item.entity_type}:${item.uuid}`;
 }

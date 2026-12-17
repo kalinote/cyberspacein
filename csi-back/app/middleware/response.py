@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
+from app.core.safe_mode import safe_mode
 from app.schemas.response import ApiResponseSchema
 import app.utils.status_codes as status_codes
 
@@ -18,8 +19,10 @@ class ResponseMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         response = None
+        token = safe_mode.set(request.headers.get("X-Safe-Mode") == "1")
         try:
             response = await call_next(request)
+            response.headers.add_vary_header("X-Safe-Mode")
             authorization_version = getattr(request.state, "authorization_version", None)
             if isinstance(authorization_version, int):
                 response.headers["X-Authorization-Version"] = str(authorization_version)
@@ -73,3 +76,5 @@ class ResponseMiddleware(BaseHTTPMiddleware):
                 ).model_dump(),
                 status_code=200
             )
+        finally:
+            safe_mode.reset(token)

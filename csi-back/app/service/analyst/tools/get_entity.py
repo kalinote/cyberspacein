@@ -155,6 +155,7 @@ class GetEntityTool(Tool):
         return True
 
     async def execute(self, **kwargs: Any) -> str:
+        from app.core.safe_mode import BLOCKED_MESSAGE, content_blocked, visibility_fields
         from app.db.elasticsearch import get_es
 
         entity_type = kwargs.get("entity_type")
@@ -169,10 +170,11 @@ class GetEntityTool(Tool):
         if es is None:
             return "[错误] Elasticsearch 未初始化"
         get_kw: dict[str, Any] = {"index": index, "id": entity_uuid}
+        cleaned = []
         if isinstance(raw_fields, list) and raw_fields:
             cleaned = [str(f).strip() for f in raw_fields if str(f).strip()]
             if cleaned:
-                get_kw["_source_includes"] = cleaned
+                get_kw["_source_includes"] = visibility_fields(cleaned)
         try:
             resp = await es.get(**get_kw)
         except Exception as exc:
@@ -181,6 +183,10 @@ class GetEntityTool(Tool):
             )
             return f"[错误] 查询实体失败: {exc}"
         source = resp.get("_source") or {}
+        if content_blocked(source):
+            return BLOCKED_MESSAGE
+        if cleaned and get_kw["_source_includes"] != cleaned:
+            source.pop("nsfw", None)
         limited_source = _apply_field_limits(source, limits)
         payload = json.dumps(limited_source, ensure_ascii=False)
         if len(payload) > _MAX_RESULT_CHARS:

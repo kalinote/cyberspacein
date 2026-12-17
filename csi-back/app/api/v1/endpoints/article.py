@@ -3,6 +3,7 @@ from app.service.safe_content import SafeContentEdit, read_safe_content, save_sa
 from fastapi import Request, APIRouter
 from elasticsearch.exceptions import NotFoundError
 
+from app.core.safe_mode import BLOCKED_MESSAGE, content_blocked
 from app.db.elasticsearch import get_es
 from app.schemas.article import ArticleSchema
 from app.schemas.response import ApiResponseSchema
@@ -33,6 +34,8 @@ async def get_article_detail(uuid: str):
     try:
         result = await es.get(index="article", id=uuid)
         source_data = result.get("_source", {})
+        if content_blocked(source_data):
+            return ApiResponseSchema.error(code=240451, message=BLOCKED_MESSAGE)
         
         platform = source_data.get("platform")
         platform_uuid = None

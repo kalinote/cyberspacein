@@ -150,7 +150,7 @@ function editorHarness(api = {}, options = {}) {
   const viewport = { keyboardOpen: ref(false), viewportHeight: ref(400), viewportTop: ref(0) }
   const document = { activeElement: null }
   const dependencies = {
-    computed, nextTick, ref, watch: () => {}, defineOptions: () => {}, document,
+    computed, nextTick, ref, safeMode: ref(false), watch: () => {}, defineOptions: () => {}, document,
     useRoute: () => route,
     useRouter: () => ({ push: value => navigation.push(value), replace: value => navigation.push(value) }),
     onBeforeRouteLeave: fn => { hooks.leave = fn }, onBeforeRouteUpdate: fn => { hooks.update = fn }, onBeforeUnmount: fn => { hooks.unmount = fn },

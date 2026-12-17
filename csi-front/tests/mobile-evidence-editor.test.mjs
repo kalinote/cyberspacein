@@ -31,6 +31,7 @@ function componentState(file, { props = {}, imports = {}, emit = () => {} } = {}
     '@/utils/permissions': { PERM },
     '@/composables/useMobileViewport': { useMobileViewport: () => ({ isMobile: Vue.ref(true) }) },
     '@/stores/recentVisits': { rememberRecentVisit() {} },
+    '@/stores/safeMode': { safeMode: Vue.ref(false) },
     ...imports
   }
   const { descriptor } = parse(readFileSync(new URL(file, import.meta.url), 'utf8'))

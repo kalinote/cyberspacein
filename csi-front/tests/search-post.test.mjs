@@ -21,7 +21,7 @@ function pageHarness(t, file, options = {}) {
   const events = []
   const props = Vue.reactive(options.props || {})
   const bindings = {
-    ref: Vue.ref, computed: Vue.computed, watch: Vue.watch,
+    ref: Vue.ref, computed: Vue.computed, watch: Vue.watch, safeMode: Vue.ref(false),
     nextTick: Vue.nextTick, markRaw: Vue.markRaw, PERM,
     useRoute: () => Vue.reactive({ query: {}, params: { id: 'twitter-id' } }),
     useRouter: () => ({ push: path => events.push(path) }),
@@ -31,7 +31,7 @@ function pageHarness(t, file, options = {}) {
     formatDate: value => value, formatDateTime: value => value,
     sanitizeHtml: value => String(value || ''), getCosUrl: value => value,
     platformApi: options.platformApi || {}, searchApi: options.searchApi || {}, highlightApi: {},
-    ElMessage: Object.assign(value => messages.push(value), { error: value => messages.push(value) }),
+    ElMessage: Object.assign(value => messages.push(value), { error: value => messages.push(value), success: value => messages.push(value) }),
     ElNotification: value => messages.push(value),
     document: { getElementById: () => null }, window: { removeEventListener() {} },
     console: { error() {} },
@@ -98,6 +98,37 @@ test('桌面和手机搜索提交贴文筛选，并开放贴文、文章和论�
     assert.ok(links.includes('/details/forum/forum-1'))
     assert.ok(links.includes('/details/post/post-1'))
   }
+})
+
+test('切换安全模式清除旧结果，两端隐藏筛选，模板与迟到响应不能恢复受限内容', async t => {
+  const calls = []
+  const { page, nodes } = pageHarness(t, 'views/Search.vue', {
+    searchApi: { searchEntity: params => new Promise(resolve => calls.push({ params, resolve })) },
+  })
+  page.nsfwFilter.value = 2
+  page.searchQuery.value = '测试'
+  const old = page.performSearch()
+  page.searchResults.value = results
+  page.safeMode.value = true
+  await Vue.nextTick()
+  assert.equal(page.searchResults.value.length, 0)
+  assert.equal(calls[1].params.nsfw, false)
+  assert.equal(calls[1].params.keywords, '测试')
+  calls[0].resolve({ code: 0, data: { items: results, total: 3 } })
+  await old
+  assert.equal(page.searchResults.value.length, 0)
+  page.applyTemplateFilters({ rules: { nsfw: 2, aigc: 2 } })
+  assert.equal(calls.at(-1).params.nsfw, false)
+  assert.equal(calls.at(-1).params.aigc, true)
+  assert.equal(page.getCurrentRules().nsfw, 0)
+  assert.doesNotMatch(page.mobileFilterSummary.value, /NSFW/)
+  for (const mobile of [true, false]) {
+    page.isMobile.value = mobile
+    assert.ok(!nodes().some(node => node.children === 'NSFW 内容' || node.props?.formatTooltip === page.formatNsfwTooltip || node.props?.['format-tooltip'] === page.formatNsfwTooltip))
+  }
+  page.safeMode.value = false
+  await Vue.nextTick()
+  assert.equal(calls.at(-1).params.nsfw, true)
 })
 
 test('平台关联情报按当前平台分页请求，桌面只保留已实现的详情入口', async t => {

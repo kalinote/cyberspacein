@@ -5,6 +5,7 @@ from typing import Optional
 from elasticsearch import AsyncElasticsearch
 
 from app.schemas.constants import ALL_INDEX
+from app.core.safe_mode import SAFE_FILTER, safe_mode, visible_query
 from app.utils.search import CONTENT_TIME
 from app.schemas.overview import (
     OverviewLatestIntelligenceItemSchema,
@@ -97,12 +98,13 @@ def _change_rate_percent(first_count: int, last_count: int, bucket_count: int) -
 
 
 async def fetch_platform_status(es: AsyncElasticsearch) -> OverviewPlatformStatusSchema:
-    count_result = await es.count(index=ALL_INDEX, ignore_unavailable=True)
+    count_filter = {"query": SAFE_FILTER} if safe_mode.get() else {}
+    count_result = await es.count(index=ALL_INDEX, ignore_unavailable=True, **count_filter)
     total_doc_count = int(count_result.get("count", 0))
 
     body = {
         "size": 0,
-        "query": {"match_all": {}},
+        "query": visible_query({"match_all": {}}),
         "aggs": {
             "by_platform": {
                 "terms": {"field": "platform.keyword", "size": 500, "order": {"_count": "desc"}}
@@ -169,6 +171,8 @@ async def fetch_summary_status(es: AsyncElasticsearch) -> OverviewSummaryStatusS
             "latest_last_edit": {"max": {"field": "content_time"}},
         },
     }
+    if safe_mode.get():
+        body["query"] = SAFE_FILTER
     result = await es.search(index=ALL_INDEX, ignore_unavailable=True, body=body)
     total = _get_es_total(result)
     aggs = result.get("aggregations") or {}
@@ -200,7 +204,7 @@ async def fetch_latest_intelligence(
         "size": limit,
         "track_total_hits": False,
         "runtime_mappings": CONTENT_TIME,
-        "query": {"exists": {"field": "content_time"}},
+        "query": visible_query({"exists": {"field": "content_time"}}),
         "sort": [
             {"content_time": {"order": "desc", "unmapped_type": "date"}},
         ],
@@ -264,6 +268,8 @@ async def fetch_time_field_stats(
     ]
     if platform_keyword:
         filter_clauses.append({"term": {"platform.keyword": platform_keyword}})
+    if safe_mode.get():
+        filter_clauses.append(SAFE_FILTER)
 
     body = {
         "query": {

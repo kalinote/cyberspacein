@@ -862,6 +862,11 @@ const loadArticleDetail = async () => {
         }
     } catch (err) {
         if (requestId !== detailRequest || requestedUuid !== uuid.value) return
+        if (err.code === 240451) {
+            articleData.value = null
+            error.value = err.message
+            return
+        }
         console.error(`加载${entityLabel.value}详情失败:`, err)
         error.value = `加载${entityLabel.value}详情失败，请稍后重试`
     } finally {

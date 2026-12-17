@@ -32,6 +32,11 @@
     <div v-if="panel === 'account'" class="mobile-account">
       <Icon icon="mdi:account-circle" /><div><strong>{{ displayUsername }}</strong><p>按当前账号权限显示可用功能</p></div>
     </div>
+    <button v-if="panel === 'account'" class="mobile-safe-mode" role="switch" :aria-checked="safeMode" @click="toggleSafeMode">
+      <Icon icon="mdi:shield-check-outline" />
+      <span>安全模式<small>仅显示已标记为安全的内容</small></span>
+      <span aria-hidden="true" class="mode-track"></span>
+    </button>
     <section v-if="panel === 'all'" class="mobile-menu-group">
       <h2>共享工作区</h2>
       <div class="mobile-menu-grid">
@@ -56,6 +61,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import { authApi } from '@/api/auth'
 import { clearAuth, getAuthState } from '@/stores/auth'
+import { safeMode, toggleSafeMode } from '@/stores/safeMode'
 import { hasPerm } from '@/utils/permissionKit'
 import { PERM } from '@/utils/permissions'
 import { KNOWLEDGE_DESTINATIONS } from '@/utils/knowledgeNavigation'
@@ -173,5 +179,12 @@ button:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
 .mobile-account > svg { font-size: 44px; color: #2563eb; }
 .mobile-account strong { overflow-wrap: anywhere; }
 .mobile-account p { margin: 4px 0 0; font-size: 12px; color: #64748b; }
+.mobile-safe-mode { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px; margin-bottom: 20px; border-radius: 12px; background: #f1f5f9; color: #1e293b; text-align: left; }
+.mobile-safe-mode svg { font-size: 24px; color: #2563eb; }
+.mobile-safe-mode small { display: block; margin-top: 4px; color: #64748b; font-size: 12px; }
+.mode-track { flex: none; margin-left: auto; width: 44px; padding: 3px; border-radius: 14px; background: #94a3b8; }
+.mode-track::after { content: ''; display: block; height: 20px; width: 20px; border-radius: 50%; background: white; }
+.mobile-safe-mode[aria-checked="true"] .mode-track { background: #2563eb; }
+.mobile-safe-mode[aria-checked="true"] .mode-track::after { transform: translateX(18px); }
 .mobile-logout { display: block; width: 100%; min-height: 48px; margin-top: 24px; color: #dc2626; border: 1px solid #fecaca; border-radius: 12px; }
 </style>

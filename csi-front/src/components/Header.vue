@@ -208,7 +208,13 @@
             </div>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="logout">
+                <el-dropdown-item command="safe-mode">
+                  <Icon icon="mdi:shield-check-outline" class="mr-2" />
+                  <span>安全模式</span>
+                  <span class="ml-4 text-xs" :class="safeMode ? 'text-blue-600' : 'text-gray-500'">{{ safeMode ? '已开启' : '已关闭' }}</span>
+                </el-dropdown-item>
+                <el-dropdown-item command="logout" divided>
+                  <Icon icon="mdi:logout" class="mr-2" />
                   退出登录
                 </el-dropdown-item>
               </el-dropdown-menu>
@@ -226,6 +232,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import { authApi } from '@/api/auth'
 import { clearAuth, getAuthState } from '@/stores/auth'
+import { safeMode, toggleSafeMode } from '@/stores/safeMode'
 import { PERM } from '@/utils/permissions'
 import { noPerm, hasPerm } from '@/utils/permissionKit'
 import { useMobileViewport } from '@/composables/useMobileViewport'
@@ -311,6 +318,7 @@ function handleUserDropdownVisibleChange(visible) {
 }
 
 async function handleUserCommand(command) {
+  if (command === 'safe-mode') return toggleSafeMode()
   if (command !== 'logout') return
   try {
     await authApi.logout()

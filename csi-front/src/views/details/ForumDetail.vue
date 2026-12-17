@@ -819,6 +819,11 @@ const loadForumDetail = async () => {
         }
     } catch (err) {
         if (requestId !== detailRequest || requestedUuid !== uuid.value) return
+        if (err.code === 240451) {
+            forumData.value = null
+            error.value = err.message
+            return
+        }
         console.error('加载帖子详情失败:', err)
         error.value = '加载帖子详情失败，请稍后重试'
     } finally {

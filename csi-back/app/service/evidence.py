@@ -16,6 +16,7 @@ from app.core.exceptions import (
     InternalServerException,
     NotFoundException,
 )
+from app.core.safe_mode import BLOCKED_MESSAGE, SAFE_FILTER, content_blocked, safe_mode, visibility_fields
 from app.db.elasticsearch import get_es
 from app.db.mongodb import get_mongodb
 from app.models.evidence import EvidenceChainModel
@@ -332,13 +333,15 @@ async def read_entity(ref: EvidenceEntityRef, user) -> dict:
         raise InternalServerException("实体检索服务尚未连接")
     try:
         hit = await es.get(
-            index=ref.entity_type, id=ref.uuid, _source_includes=ENTITY_FIELDS
+            index=ref.entity_type, id=ref.uuid, _source_includes=visibility_fields(ENTITY_FIELDS)
         )
     except NotFoundError:
         return {**ref.model_dump(), "missing": True, "title": "原始实体已不可用"}
     source = hit.get("_source", {})
+    if content_blocked(source):
+        return {**ref.model_dump(), "missing": True, "title": BLOCKED_MESSAGE}
     return {
-        **source,
+        **{k: v for k, v in source.items() if k != "nsfw"},
         **ref.model_dump(),
         "clean_content": (source.get("clean_content") or "")[:2000],
     }
@@ -363,6 +366,7 @@ async def query_versions(
                     "filter": [
                         {"term": {"source_id.keyword": source.source_id}},
                         {"term": {"platform.keyword": source.platform}},
+                        *([SAFE_FILTER] if safe_mode.get() else []),
                     ]
                 }
             },

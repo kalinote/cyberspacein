@@ -3,6 +3,7 @@ from app.service.safe_content import SafeContentEdit, read_safe_content, save_sa
 from fastapi import Request, APIRouter, Query, Depends
 from elasticsearch.exceptions import NotFoundError
 
+from app.core.safe_mode import BLOCKED_MESSAGE, content_blocked, visible_query
 from app.db.elasticsearch import get_es
 from app.schemas.forum import ForumSchema, CommentResultSchema
 from app.schemas.response import ApiResponseSchema
@@ -33,6 +34,8 @@ async def get_forum_detail(uuid: str):
     try:
         result = await es.get(index="forum", id=uuid)
         source_data = result.get("_source", {})
+        if content_blocked(source_data):
+            return ApiResponseSchema.error(code=240451, message=BLOCKED_MESSAGE)
         
         platform = source_data.get("platform")
         platform_uuid = None
@@ -70,7 +73,7 @@ async def get_forum_detail(uuid: str):
                     "size": 1,
                     "_source": ["uuid"]
                 }
-                # logger.info(f"查询论坛详情: {query_body}")
+                query_body["query"] = visible_query(query_body["query"])
                 search_result = await es.search(index="forum", body=query_body)
                 hits = search_result.get("hits", {}).get("hits", [])
                 if hits:
@@ -203,6 +206,7 @@ async def get_comments(
         }
         
         logger.info(f"查询论坛{thread_type}: platform={platform}, source_id={source_id}, page={params.page}, page_size={params.page_size}")
+        query_body["query"] = visible_query(query_body["query"])
         result = await es.search(index="forum", body=query_body)
         buckets = result.get("aggregations", {}).get("dedup_groups", {}).get("buckets", [])
         

@@ -5,6 +5,7 @@
             :range="currentRange" :buckets="mobileTrendBuckets" :trend-loading="platformTrendLoading" :trend-error="trendError" :daily="trendDailyDisplay" :change="trendChangeDisplay"
             :intelligence="relatedIntelligence" :intelligence-loading="intelligenceLoading" :intelligence-error="intelligenceError" :sort="intelligenceSortBy" :page="intelligenceCurrentPage" :page-size="intelligencePageSize" :total="intelligenceTotalResults"
             @retry="loadPlatformDetail" @range-change="currentRange = $event; onTrendRangeChange()" @retry-trend="fetchPlatformNewDataStatus" @retry-intelligence="loadRelatedIntelligence" @sort-change="intelligenceSortBy = $event" @page-change="intelligenceCurrentPage = $event" @highlight="toggleHighlight" />
+        <el-empty v-else-if="detailError" :description="detailError" />
         <template v-else>
         <!-- 顶部标题区域 -->
         <DetailPageHeader
@@ -669,6 +670,10 @@ async function loadPlatformDetail() {
             } else throw new Error(response.message || '平台资料不存在');
         } catch (error) {
             if (!pageAlive || generation !== detailGeneration || id !== platformId.value) return;
+            if (error.code === 240451) {
+                detailError.value = error.message;
+                return;
+            }
             detailError.value = '平台资料加载失败，请重试';
             console.error("加载平台详情失败:", error);
             ElNotification({ title: "加载失败", message: "获取平台详情失败，请稍后重试", type: "error", position: "top-right", duration: 3000 });

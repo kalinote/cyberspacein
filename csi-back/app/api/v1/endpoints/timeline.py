@@ -1,6 +1,7 @@
 from datetime import datetime
 from fastapi import APIRouter, Depends, Path
 
+from app.core.safe_mode import BLOCKED_MESSAGE, content_blocked, visibility_fields, visible_query
 from app.db.elasticsearch import get_es
 from app.schemas.general import PageParamsSchema, PageResponseSchema
 from app.schemas.response import ApiResponseSchema
@@ -40,6 +41,7 @@ async def get_timeline(
         "from": from_,
         "size": params.page_size
     }
+    query_body["query"] = visible_query(query_body["query"])
     result = await es.search(index=index_name, body=query_body)
     total = result["hits"]["total"]["value"]
     hits = result["hits"]["hits"]
@@ -80,8 +82,11 @@ async def get_timeline_diff_compare(
         return ApiResponseSchema.error(code=250001, message="Elasticsearch连接未初始化")
 
     index_name = entity_type.value
-    result = await es.get(index=index_name, id=uuid, _source_includes=["raw_content", "last_edit_at", "title", "update_at", "crawled_at"])
+    fields = ["raw_content", "last_edit_at", "title", "update_at", "crawled_at"]
+    result = await es.get(index=index_name, id=uuid, _source_includes=visibility_fields(fields))
     source_data = result.get("_source", {})
+    if content_blocked(source_data):
+        return ApiResponseSchema.error(code=240451, message=BLOCKED_MESSAGE)
     last_edit_at = parse_datetime(source_data.get("last_edit_at")) or parse_datetime(source_data.get("update_at")) or parse_datetime(source_data.get("crawled_at"))
     return ApiResponseSchema.success(data=TimelineDiffCompareResponseSchema(
         raw_content=source_data.get("raw_content") or "",

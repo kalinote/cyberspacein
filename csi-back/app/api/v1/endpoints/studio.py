@@ -16,6 +16,7 @@ from pymongo import UpdateOne
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import settings
+from app.core.safe_mode import platform_filter, safe_mode, visible_query
 from app.db.elasticsearch import get_es
 from app.db.mongodb import get_mongodb
 from app.schemas.response import ApiResponseSchema as R
@@ -151,15 +152,26 @@ async def targets(id: str = ""):
         types[item["_id"]] = item["fields"]
     items = await db.intel_targets.find().sort("updated", -1).to_list(None)
     links = await target_links(
-        {"target": {"$in": [t["_id"] for t in items if not t.get("deleted")]}}
+        {"target": {"$in": [t["_id"] for t in items if not t.get("deleted")]}},
+        check_visibility=safe_mode.get(),
     )
     links = [row for row in links if row["state"] != "rejected"]
+    if safe_mode.get():
+        platform_ids = [row["key"] for row in links if row["kind"] == "platform"]
+        if platform_ids:
+            allowed = set(await db.platforms.distinct("_id", {"_id": {"$in": platform_ids}, **platform_filter()}))
+            links = [row for row in links if row["kind"] != "platform" or row["key"] in allowed]
     events = (
         await db.studio_events.find({"kind": "target", "key": id})
         .sort("at", -1)
         .limit(200)
         .to_list(None)
     )
+    if safe_mode.get():
+        # 历史关联日志只保存标题，无法复核原文时不回显。
+        for event in events:
+            if event["event"] not in {"创建目标", "编辑目标", "删除目标", "恢复目标", "AI 推荐", "规则匹配", "确认关联"}:
+                event["detail"] = ""
     activity = []
     if id:
         attached = [l for l in links if l["target"] == id and l["state"] == "linked"]
@@ -362,32 +374,37 @@ def version_key(item):
     return (item.get("target"), item["kind"], item.get("identity") or item["key"])
 
 
-async def target_links(query):
+async def target_links(query, *, check_visibility=False):
     """兼容旧记录，补齐版本和采集时间并合并待审版本。
 
     已确认、已拒绝的记录保留人工决定，历史重复待审记录不再展示。
-    检索不可用时仍可读取已有资料。
+    安全模式下重新验证缓存标题所属的原文，检索不可用时隐藏未确认的资料。
     """
     db = get_mongodb()
     rows = await db.intel_links.find(query).sort("at", -1).to_list(None)
-    legacy = defaultdict(lambda: defaultdict(list))
+    records_by_kind = defaultdict(lambda: defaultdict(list))
+    visible = set()
     for row in rows:
-        if row["kind"] in ENTITIES and not row.get("identity"):
-            legacy[row["kind"]][row["key"]].append(row)
-    for kind, records in legacy.items():
+        if row["kind"] in ENTITIES and (check_visibility or not row.get("identity")):
+            records_by_kind[row["kind"]][row["key"]].append(row)
+    for kind, records in records_by_kind.items():
         keys = list(records)
         for start in range(0, len(keys), 500):
             try:
                 hits = await search_entities(
-                    [kind], {"ids": {"values": keys[start : start + 500]}}, 500
+                    [kind], {"ids": {"values": keys[start : start + 500]}}, 500,
+                    check_visibility=check_visibility, metadata_only=True,
                 )
             except Exception:
                 logger.warning("暂时无法补齐历史关联的采集信息")
                 break
             writes = []
             for hit in hits:
+                visible.add((kind, hit["key"]))
                 fields = {k: hit[k] for k in ("identity", "date", "crawled_at")}
                 for row in records[hit["key"]]:
+                    if row.get("identity"):
+                        continue
                     row.update(fields)
                     writes.append(
                         UpdateOne(
@@ -396,6 +413,8 @@ async def target_links(query):
                     )
             if writes:
                 await db.intel_links.bulk_write(writes, ordered=False)
+    if check_visibility:
+        rows = [r for r in rows if r["kind"] not in ENTITIES or (r["kind"], r["key"]) in visible]
     decided = {version_key(r) for r in rows if r["state"] != "pending"}
     latest = {}
     for row in rows:
@@ -410,17 +429,16 @@ async def target_links(query):
     ]
 
 
-async def search_entities(kinds, query, limit=50, *, matching=False):
+async def search_entities(kinds, query, limit=50, *, matching=False, check_visibility=True, metadata_only=False):
     """按检索结果的真实索引和文档 ID 生成关联候选。"""
     es = get_es()
     if es is None:
         raise ValueError("检索服务未就绪")
     body = {
-        "query": query,
+        "query": visible_query(query) if check_visibility else query,
         "size": limit,
         "_source": [
-            "title",
-            "clean_content",
+            *([] if metadata_only else ["title", "clean_content"]),
             "publish_at",
             "crawled_at",
             "source_id",
@@ -489,6 +507,8 @@ async def catalog(kind: str, q: str = Query("", max_length=160)):
         return R.error(240409, "未知资源类型")
     fields = ["name", "title", "summary", "agent_id", "blueprint_snapshot.name", "_id"]
     filters = {"deleted": {"$ne": True}, "is_deleted": {"$ne": True}}
+    if kind == "platform":
+        filters.update(platform_filter())
     if q:
         filters["$or"] = [{k: re.compile(re.escape(q), re.I)} for k in fields]
     cursor = get_mongodb()[CATALOG[kind]].find(

@@ -97,6 +97,7 @@ import Header from '@/components/Header.vue'
 import WikiMarkdown from '@/components/wiki/WikiMarkdown.vue'
 import { wikiApi } from '@/api/wiki.js'
 import { searchApi } from '@/api/search.js'
+import { safeMode } from '@/stores/safeMode'
 import { hasPerm } from '@/utils/permissionKit'
 import { PERM } from '@/utils/permissions'
 import { useMobileViewport } from '@/composables/useMobileViewport'
@@ -141,6 +142,13 @@ const searchPage = ref(1)
 const searchTotal = ref(0)
 let loadGeneration = 0
 let searchGeneration = 0
+watch(safeMode, () => {
+  ++searchGeneration
+  searchResults.value = []
+  searchTotal.value = 0
+  searchPage.value = 1
+  searchLoading.value = searchDone.value = false
+})
 
 /** """键盘或输入焦点变化后，将当前字段放入实际可视区。""" */
 async function revealEditorInput() {

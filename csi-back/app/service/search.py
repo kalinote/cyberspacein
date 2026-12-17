@@ -13,6 +13,7 @@ from app.schemas.search import (
 from app.schemas.constants import ALL_INDEX, SearchModeEnum
 from app.schemas.general import PageResponseSchema
 from app.core.config import settings
+from app.core.safe_mode import safe_mode
 from app.models.platform.platform import PlatformModel
 from app.utils.date_time import parse_datetime
 from app.utils.search import CONTENT_TIME, merge_highlight_tags, has_keywords, rrf_merge
@@ -39,8 +40,9 @@ def build_filter_must(params: SearchFilterParams) -> list:
         must.append({"term": {"author_name.keyword": params.author}})
     if params.aigc is not None:
         must.append({"term": {"aigc": params.aigc}})
-    if params.nsfw is not None:
-        must.append({"term": {"nsfw": params.nsfw}})
+    nsfw = False if safe_mode.get() else params.nsfw
+    if nsfw is not None:
+        must.append({"term": {"nsfw": nsfw}})
     if params.is_highlighted is not None:
         must.append({"term": {"is_highlighted": params.is_highlighted}})
     if params.start_at is not None or params.end_at is not None:

@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { clearAuth, getAuthState } from '@/stores/auth'
+import { safeMode } from '@/stores/safeMode'
 import { classifyAuthorizationFailure } from '@/utils/authHttpPolicy'
 
 const baseURL = import.meta.env.VITE_API_BASE_URL || 'http://192.168.31.51:8080/api/v1'
@@ -80,6 +81,7 @@ service.interceptors.request.use(config => {
   if (token) {
     config.headers = config.headers || {}
     config.headers.Authorization = `Bearer ${token}`
+    if (safeMode.value) config.headers['X-Safe-Mode'] = '1'
   }
   return config
 })

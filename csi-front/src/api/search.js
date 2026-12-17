@@ -1,8 +1,9 @@
 import { request } from '@/utils/request'
+import { safeMode } from '@/stores/safeMode'
 
 export const searchApi = {
   searchEntity(params) {
-    return request.post('/search/entity', params)
+    return request.post('/search/entity', safeMode.value ? { ...params, nsfw: false } : params)
   },
   getTemplateList(params) {
     return request.get('/search/templates', params)
