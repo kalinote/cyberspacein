@@ -106,7 +106,7 @@ const detailFields = computed(() => {
   if (props.activeTab === 'nodeHandles') return [{ label: '接口 ID', value: data.id }, { label: '接口名称', value: data.handle_name }, { label: '类型', value: data.type }, { label: '颜色', value: data.color }, { label: '兼容接口', value: data.other_compatible_interfaces }, { label: '自定义样式', value: data.custom_style }]
   return [{ label: '节点 ID', value: data.id }, { label: '说明', value: data.description }, { label: '类型', value: data.type || data.node_kind }, { label: '定义来源', value: data.definition_origin === 'backend_builtin' ? '系统内置' : data.definition_origin }, { label: '版本', value: data.definition_version || data.version },
     ...(detailMode.value === 'version' ? [{ label: '资源族 ID', value: data.node_family_id }, { label: '源蓝图', value: detail.value.source_blueprint?.name || data.source_blueprint_id }, { label: '源 Revision', value: data.source_revision_id }] : []),
-    { label: '运行命令', value: data.command }, { label: '运行参数', value: data.command_args }, { label: '关联组件', value: data.related_components }, { label: '组件超时', value: data.component_timeouts }, { label: '默认配置', value: data.default_configs }, ...(data.execution ? [{ label: '执行设置', value: data.execution }] : []),
+    { label: '关联组件', value: data.related_components }, { label: '组件超时', value: data.component_timeouts }, { label: '默认配置', value: data.default_configs }, ...(data.execution ? [{ label: '执行设置', value: data.execution }] : []),
   ]
 })
 

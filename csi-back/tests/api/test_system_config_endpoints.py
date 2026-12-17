@@ -151,7 +151,7 @@ def test_history_detail_masks_sensitive_values(monkeypatch: pytest.MonkeyPatch) 
         operation="runtime_update",
         status="applied",
         changes=[SimpleNamespace(
-            key="CRAWLAB_TOKEN",
+            key="DOCKER_HOST",
             apply_mode="runtime",
             before="old-secret",
             after="new-secret",
@@ -162,13 +162,13 @@ def test_history_detail_masks_sensitive_values(monkeypatch: pytest.MonkeyPatch) 
         applied_at=None,
         restored_from_version=None,
         message=None,
-        snapshot={"CRAWLAB_TOKEN": "new-secret"},
+        snapshot={"DOCKER_HOST": "new-secret"},
     )
     monkeypatch.setattr(
         config_ep.system_config_manager,
         "restore_modes",
         lambda _: {
-            "runtime": ["CRAWLAB_TOKEN"], "restart": []
+            "runtime": ["DOCKER_HOST"], "restart": []
         },
     )
     payload = config_ep._history_item(document, detail=True)

@@ -65,7 +65,6 @@ CONFIG_FIELDS = (
     _f("MONGODB_DB_NAME", "MongoDB 数据库", "infrastructure", "readonly", "string"),
     _f("REDIS_URL", "Redis 地址", "infrastructure", "readonly", "string", sensitive=True),
     _f("REDIS_PASSWORD", "Redis 密码", "infrastructure", "readonly", "string", sensitive=True),
-    _f("LOCAL_COMPONENT_RESOURCES", "资源页使用本机组件目录和统计", "infrastructure", "readonly", "boolean"),
     _f("LOCAL_COMPONENT_CATALOG", "本机组件候选目录", "infrastructure", "readonly", "string"),
     _f("LOCAL_COMPONENT_INBOX", "本机组件审核目录", "infrastructure", "readonly", "string"),
     _f("LOCAL_EXECUTOR_IP", "本机执行服务来源地址", "infrastructure", "readonly", "string"),
@@ -111,10 +110,6 @@ CONFIG_FIELDS = (
     _f("TARGET_MATCH_MINUTES", "目标规则扫描间隔（分钟）", "integration", "runtime", "integer", constraints=POSITIVE),
     _f("COLLECTOR_AI_MODEL_ID", "采集器生成模型配置 ID（留空停用）", "integration", "readonly", "string"),
     _f("TARGET_AI_MODEL_ID", "目标推荐模型配置 ID（留空停用）", "integration", "runtime", "string"),
-    # TODO(native-scheduler): 自研调度上线后删除 Crawlab 临时系统配置项。
-    _f("CRAWLAB_ENABLED", "允许旧平台执行", "infrastructure", "readonly", "boolean"),
-    _f("CRAWLAB_BASE_URL", "Crawlab 地址", "integration", "runtime", "string", description="仅启用旧平台时使用", constraints={"format": "url", "optional": True}),
-    _f("CRAWLAB_TOKEN", "Crawlab Token", "integration", "runtime", "string", description="仅启用旧平台时使用", sensitive=True),
     _f("COS_ENDPOINT", "COS Endpoint", "integration", "restart", "string", constraints={"format": "url"}),
     _f("COS_ACCESS_KEY_ID", "COS Access Key", "integration", "restart", "string", sensitive=True),
     _f("COS_SECRET_ACCESS_KEY", "COS Secret Key", "integration", "restart", "string", sensitive=True),

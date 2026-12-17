@@ -1,4 +1,4 @@
-"""纽约时报中文网的旧版消息与下游离线对照。"""
+"""纽约时报中文网的样本消息与下游离线对照。"""
 
 import importlib.util
 import json
@@ -6,10 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from scrapy.http import HtmlResponse
-from csi_crawlers.spiders.nytimes_cn import NytimesCnSpider
 from csi_base_component_sdk.collector import CollectorContext
-from validator import validate_and_transform
+from test_news_modes import check_records
 
 
 class TestNytimes(unittest.TestCase):
@@ -27,27 +25,10 @@ class TestNytimes(unittest.TestCase):
         self.ctx = CollectorContext(manifest, {"page": 2}, {}, Mock(), self.samples)
 
     def test_contract(self):
-        """逐页运行原回调，核对业务标识、HTML、标题和全部非采集时间字段。"""
-        spider = NytimesCnSpider(page="2")
-        self.assertEqual({k: self.site.BASE + v for k, v in self.site.SECTIONS.items()}, spider.section_map)
-        pending = list(spider.default_start(None))
-        old = []
-        while pending:
-            request = pending.pop(0)
-            response = HtmlResponse(
-                request.url, request=request, body=self.samples[request.url], encoding="utf-8"
-            )
-            if request.callback == spider.parse_detail:
-                old.extend(dict(item) for item in request.callback(response))
-            else:
-                pending.extend(request.callback(response))
+        """逐页读取样本，核对业务标识、HTML、标题和全部非采集时间字段。"""
         new = list(self.site.collect(self.ctx))
         self.assertEqual([item["source_id"] for item in new], ["sample-id", "20260210_second"])
-        for before, after in zip(old, new, strict=True):
-            self.assertEqual(validate_and_transform(dict(after))["uuid"], before["uuid"])
-            before.pop("crawled_at")
-            after.pop("crawled_at")
-            self.assertEqual(after, before)
+        check_records(self.ctx, new)
 
     def test_paging(self):
         """别名栏目去重，拦截外站翻页并遵守单页上限。"""

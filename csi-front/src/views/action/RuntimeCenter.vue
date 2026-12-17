@@ -27,7 +27,7 @@
           <el-option v-for="item in phases" :key="item.value" v-bind="item" />
         </el-select>
           <el-select v-if="phase !== 'waiting'" v-model="backend" aria-label="执行平台">
-          <el-option label="全部平台" value="all"/><el-option label="本机" value="local"/><el-option label="Crawlab" value="crawlab"/>
+          <el-option label="全部平台" value="all"/><el-option label="本机" value="local"/><el-option label="历史记录" value="historical"/>
         </el-select>
         <el-button native-type="submit" type="primary">查询</el-button>
       </form>
@@ -151,7 +151,7 @@ async function refresh() {
   rows.value = (r.value?.data.items || []).map(row => {
     const waiting = phase.value === 'waiting'
     const stage = runStage(row, waiting)
-    return { ...row, stage, platform: waiting ? '待确定' : row.execution_backend === 'local' ? '本机' : 'Crawlab',
+    return { ...row, stage, platform: waiting ? '待确定' : row.execution_backend === 'local' ? '本机' : '历史记录',
       canLog: !waiting && hasPerm(ops.runtimeLogs),
       color: /失败|超时|过期|超期/.test(stage) ? 'danger' : row.status === 'succeeded' ? 'success' : 'primary' }
   })

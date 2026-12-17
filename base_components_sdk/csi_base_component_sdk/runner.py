@@ -14,7 +14,6 @@ import time
 import traceback
 import uuid
 from collections.abc import Sized
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -101,7 +100,7 @@ def _load_entrypoint(spec: str) -> Callable[[ComponentContext], Any]:
         raise ComponentFailure("组件入口必须使用 module:function 格式")
 
     # pip 生成的 console-script 会将 sys.path[0] 指向 Scripts/bin，而不是
-    # 当前组件目录。Crawlab 和本地直接运行 csi-component 时都需要显式加入 cwd。
+    # 直接运行 csi-component 时显式加入当前组件目录。
     component_dir = os.getcwd()
     if component_dir not in sys.path:
         sys.path.insert(0, component_dir)
@@ -226,7 +225,6 @@ def _local_context(
 
 
 def run_component(args: argparse.Namespace) -> int:
-    started_at = datetime.now(timezone.utc)
     remote = not bool(args.local_config)
     backend: BackendClient | _LocalClient
     init_data: dict[str, Any] = {}
@@ -412,23 +410,6 @@ def run_component(args: argparse.Namespace) -> int:
         outputs,
     ):
         context.mark_successful_result()
-
-    finished_at = datetime.now(timezone.utc)
-    if remote and init_data.get("execution_backend", "crawlab") == "crawlab":
-        try:
-            from crawlab import save_item
-
-            save_item({
-                "component_run_id": context.component_run_id,
-                "status": status,
-                "has_successful_result": bool(getattr(context, "has_successful_result", False)),
-                "message": error or "运行成功",
-                "outputs": json.dumps(outputs, ensure_ascii=False),
-                "created_at": started_at.isoformat(),
-                "finished_at": finished_at.isoformat(),
-            })
-        except Exception as exc:
-            _diagnostic(f"Crawlab 附加上报失败（不影响 CSI 结果）: {exc}", capture.original_stderr_fd)
 
     result_payload = {
         "result_id": str(uuid.uuid4()),

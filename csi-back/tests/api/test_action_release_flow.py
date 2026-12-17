@@ -20,8 +20,8 @@ from app.middleware.response import ResponseMiddleware
 
 ROOT = Path(__file__).resolve().parents[3]
 PYTHON = ROOT / "base_components/.venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-SOURCE = ROOT / "collectors/example_news"
-SAMPLE = ROOT / "collectors/samples/example_news.json"
+SOURCE = ROOT / "csi-collectors/example_news"
+SAMPLE = ROOT / "csi-collectors/samples/example_news.json"
 COMPONENT = "collector_example_news"
 
 
@@ -118,7 +118,7 @@ def test_review_publish_rollback(tmp_path, platform_api):
     """验证审核与发布分离，升级、旧修订冲突、回滚和停用均保留历史。"""
     client, published, redis = platform_api
     initial = client.get("catalog").json()["data"]
-    assert initial["versions"] == {} and "example_news" not in initial["legacy_collectors"]
+    assert initial["versions"] == {}
     releases = []
     for revision, version in enumerate(("1.0.0", "1.1.0")):
         upload = client.post(
@@ -171,8 +171,9 @@ def test_review_publish_rollback(tmp_path, platform_api):
     body.update(expected_revision=2)
     assert client.post("publish", json=body).json()["data"] == {"revision": 3}
     assert published[0]["release"] == releases[0]
-    body.update(expected_revision=3, operation="crawlab")
-    assert client.post("publish", json=body).json()["code"] != 0
+    body.update(expected_revision=3, operation="unsupported")
+    assert client.post("publish", json=body).status_code == 422
+    assert published[0]["revision"] == 3
     body.update(operation="disable")
     assert client.post("publish", json=body).json()["data"] == {"revision": 4}
     current = client.get("catalog").json()["data"]["published"][0]

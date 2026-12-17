@@ -117,10 +117,13 @@ def _mock_empty_reference_abort_publish_state(monkeypatch):
     return collection
 
 
-def test_action_node_uses_default_component_command():
+def test_action_node_ignores_obsolete_command_fields():
+    """旧节点仍可读取，命令不再进入执行契约。"""
     node = ActionNode(
         name="分析节点",
-        description="测试默认运行命令",
+        description="旧节点",
+        command="python",
+        command_args=["worker.py"],
         type=ActionNodeTypeEnum.PROCESSOR,
         version="1.0.0",
         handles=[],
@@ -128,52 +131,8 @@ def test_action_node_uses_default_component_command():
         related_components=[],
     )
 
-    assert node.command == "csi-component"
-    assert node.command_args == ["main:run"]
-
-
-def test_action_node_empty_command_uses_shared_default():
-    node = ActionNode(
-        name="分析节点",
-        description="测试空命令兼容",
-        type=ActionNodeTypeEnum.PROCESSOR,
-        version="1.0.0",
-        handles=[],
-        inputs=[],
-        related_components=[],
-        command="   ",
-        command_args=["should-be-replaced"],
-    )
-
-    assert node.command == "csi-component"
-    assert node.command_args == ["main:run"]
-
-
-@pytest.mark.parametrize(
-    ("command", "command_args", "message"),
-    [
-        ("python;whoami", ["worker.py"], "组件命令"),
-        ("python", ["worker.py", "--component-run-id=fake"], "运行时保留"),
-        ("python", ["worker.py && whoami"], "不安全字符"),
-    ],
-)
-def test_unsafe_component_command_is_rejected(
-    command: str,
-    command_args: list[str],
-    message: str,
-):
-    with pytest.raises(ValueError, match=message):
-        ActionNode(
-            name="组件节点",
-            description="测试自定义命令安全校验",
-            type=ActionNodeTypeEnum.PROCESSOR,
-            version="1.0.0",
-            handles=[],
-            inputs=[],
-            related_components=[],
-            command=command,
-            command_args=command_args,
-        )
+    assert "command" not in node.model_dump()
+    assert "command_args" not in node.model_dump()
 
 
 @pytest.mark.asyncio
@@ -385,17 +344,11 @@ async def test_edge_v1_counts_multiple_edges_from_same_upstream(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("snapshot", "backend"),
-    [
-        ({}, "crawlab"),
-        ({"execution_backends": {"component-1": "test"}}, "test"),
-        ({"execution_backends": {"component-1": "local"}, "local_releases": {"component-1": {"version": "1.0.0"}}}, "local"),
-    ],
-)
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_run_node_dispatches_custom_command_and_keeps_bootstrap_value(monkeypatch, snapshot, backend):
-    """验证旧计划兼容、按组件冻结的平台、命令及启动凭据。"""
+async def test_run_node_dispatches_frozen_release(monkeypatch):
+    """仅使用本机制品，不从节点传递命令和引导凭证。"""
+    release = dict(component_id="component-1", version="1.0.0", sha256="a"*64, environment="b"*64)
+    backend = "local"
+    snapshot = {"execution_backends":{"component-1":backend},"local_releases":{"component-1":release}}
     node = SimpleNamespace(
         id="node-instance-1",
         node_id="start-node",
@@ -435,11 +388,6 @@ async def test_run_node_dispatches_custom_command_and_keeps_bootstrap_value(monk
         "ComponentRunModel",
         component_run_factory,
     )
-    monkeypatch.setattr(
-        component_executor,
-        "issue_component_bootstrap",
-        AsyncMock(return_value="-bootstrap"),
-    )
     dispatch = AsyncMock(return_value=True)
     monkeypatch.setattr(component_executor, "dispatch_component_run", dispatch)
 
@@ -461,15 +409,8 @@ async def test_run_node_dispatches_custom_command_and_keeps_bootstrap_value(monk
     assert result.state == "running"
     assert component_run_factory.call_args.kwargs["execution_backend"] == backend
     assert component_run_factory.call_args.kwargs["timeout_seconds"] == 30
-    assert dispatch.await_args.args[1] == "python"
-    command_args = dispatch.await_args.args[2]
-    assert "worker.py" in command_args
-    if backend == "local":
-        assert component_run_factory.call_args.kwargs["local_release"] == {"version": "1.0.0"}
-        component_executor.issue_component_bootstrap.assert_not_awaited()
-    else:
-        assert "--component-bootstrap=-bootstrap" in command_args
-    assert "--component-bootstrap" not in command_args
+    assert component_run_factory.call_args.kwargs["local_release"] == release
+    dispatch.assert_awaited_once_with(component_run, priority=5)
 
 
 @pytest.mark.asyncio

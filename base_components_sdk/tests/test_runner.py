@@ -265,9 +265,8 @@ def test_sdk_version_is_2_10_0():
     assert csi_base_component_sdk.__version__ == "2.19.0"
 
 
-@pytest.mark.parametrize("platform", [None, "crawlab", "local", "missing", "failure"])
-def test_remote_optional_crawlab_reporting(monkeypatch, platform):
-    """旧后端继续上报，额外上报不可用时仍须向 CSI 提交一次结果。"""
+def test_remote_result_only_once(monkeypatch):
+    """远程运行只向 CSI 提交一次业务结果。"""
     backend = MagicMock()
     data = {
         "action_id": "action-1", "node_instance_id": "node-1",
@@ -275,18 +274,12 @@ def test_remote_optional_crawlab_reporting(monkeypatch, platform):
         "reference_consumer_ack_timeout_seconds": 7200,
         "reference_consumer_ack_safety_margin_seconds": 120,
     }
-    if platform is not None:
-        data["execution_backend"] = "crawlab" if platform in {"missing", "failure"} else platform
     backend.initialize.return_value = data
     monkeypatch.setattr(runner, "BackendClient", MagicMock(return_value=backend))
     monkeypatch.setattr(runner, "LogTransport", _Transport)
     monkeypatch.setattr(runner, "OutputCapture", _Capture)
     monkeypatch.setattr(runner, "TransportLogHandler", lambda *_: runner.logging.NullHandler())
     monkeypatch.setattr(runner, "_load_entrypoint", lambda _: lambda ctx: {"count": 1})
-    save = MagicMock()
-    if platform == "failure":
-        save.side_effect = RuntimeError("附加上报失败")
-    monkeypatch.setitem(sys.modules, "crawlab", None if platform == "missing" else SimpleNamespace(save_item=save))
     args = SimpleNamespace(
         local_config=None, api_base_url="http://localhost", component_run_id="run-1",
         component_bootstrap="test", entrypoint="main:run",
@@ -296,12 +289,6 @@ def test_remote_optional_crawlab_reporting(monkeypatch, platform):
     result = backend.submit_result.call_args.args[0]
     assert result["status"] == "success"
     assert result["outputs"] == {"count": 1}
-    if platform in {"missing", "local"}:
-        save.assert_not_called()
-    else:
-        save.assert_called_once()
-        assert save.call_args.args[0]["component_run_id"] == "run-1"
-        assert save.call_args.args[0]["outputs"] == '{"count": 1}'
 
 
 @pytest.mark.parametrize(

@@ -29,7 +29,7 @@ MAX_PACKAGE = 8 * 1024 * 1024
 @router.get("/runs", summary="按运行阶段查看行动组件")
 async def runtime_runs(
     phase: Literal["all", "waiting", "queued", "running", "problem", "done"] = "all",
-    backend: Literal["all", "local", "crawlab"] = "all",
+    backend: Literal["all", "local", "historical"] = "all",
     keyword: str = Query("", max_length=100),
     page: int = Query(1, ge=1, le=10000),
 ):
@@ -50,7 +50,7 @@ async def runtime_runs(
     if waiting:
         match["execution_spec_snapshot.driver"] = "component"
     elif backend != "all":
-        match["execution_backend"] = "local" if backend == "local" else {"$in": [None, "crawlab"]}
+        match["execution_backend"] = "local" if backend == "local" else {"$ne": "local"}
     query = [
         {"$match": match},
         {"$sort": {"_id": -1} if waiting else {"updated_at": -1, "_id": -1}},
@@ -120,7 +120,7 @@ async def runtime_runs(
                     "lease_expires_at": 1,
                     "error_message": 1,
                     "log_count": 1,
-                    "execution_backend": {"$ifNull": ["$execution_backend", "crawlab"]},
+                    "execution_backend": {"$cond": [{"$eq": ["$execution_backend", "local"]}, "local", "historical"]},
                     "claimed": {"$ne": [{"$ifNull": ["$local_claim_id", None]}, None]},
                     "version": "$local_release.version",
                     "collectors": "$collector_releases",

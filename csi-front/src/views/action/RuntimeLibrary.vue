@@ -126,9 +126,8 @@
           <div class="actions">
             <el-button v-if="!selected.active" type="primary" :disabled="!selected.tested || busy" @click="publish('activate')">{{ selected.rollback ? '回滚至此版本' : '发布此版本' }}</el-button>
             <el-button v-if="selected.active" type="danger" plain :disabled="busy" @click="publish('disable')">停用</el-button>
-            <el-button v-if="selected.current && selected.current.mode !== 'crawlab' && selected.canFallback" :disabled="busy" @click="publish('crawlab')">切回 Crawlab</el-button>
           </div>
-          <p v-if="!selected.canFallback" class="warn">如需撤回，可停用或回滚到已验证的本机版本。</p>
+          <p class="warn">如需撤回，可停用或回滚到已验证的本机版本。</p>
         </template>
       </section>
     </el-drawer>
@@ -149,7 +148,7 @@ import { request } from '@/utils/request'
 
 const props = defineProps({ tab:String, mobile:Boolean, enabled:{type:Boolean,default:undefined} })
 const emit = defineEmits(['updated'])
-const operations = { activate:'发布', disable:'停用', crawlab:'切回 Crawlab' }
+const operations = { activate:'发布', disable:'停用' }
 const labels = { checking:'校验中', pending:'待审核', rejected:'已拒绝', testing:'试跑中', tested:'试跑通过', failed:'未通过' }
 const loading = ref(false), busy = ref(false), message = ref(''), keyword = ref(''), packageFile = ref(null)
 const catalog = ref({}), uploads = ref({}), selected = ref(null), open = ref(false), sample = ref(''), usage = ref(null), usageNote = ref('')
@@ -180,7 +179,7 @@ const routeLabel = computed(() => {
   if (!item) return '尚未发布'
   if (item.mode === 'activate') return '本机 ' + item.release.version
   if (item.mode === 'disable') return '已停用'
-  return catalog.value.crawlab_enabled === false ? '旧平台已关闭，待本机发布' : 'Crawlab'
+  return '尚未发布'
 })
 function reviewRow(row) {
     const m = row.inspection?.manifest

@@ -1,4 +1,4 @@
-"""仅在离线对照中使用旧采集仓库的 Scrapy 环境。"""
+"""验证发现栏目离线结果及请求边界。"""
 
 import importlib.util
 import json
@@ -6,10 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from scrapy.http import HtmlResponse
-from csi_crawlers.spiders.bearblog import BearblogSpider
 from csi_base_component_sdk.collector import CollectorContext
-from validator import validate_and_transform
+from test_news_modes import check_records
 
 
 class TestBearblog(unittest.TestCase):
@@ -24,25 +22,11 @@ class TestBearblog(unittest.TestCase):
             "bearblog"
         ]
 
-    def test_equal_to_scrapy(self):
+    def test_contract(self):
         """对照原始消息、业务去重键与实际下游校验器。"""
-        spider = BearblogSpider(page="2")
-        (first,) = spider.default_start(None)
-        listing = HtmlResponse(first.url, request=first, body=self.samples[first.url], encoding="utf-8")
-        detail, following = first.callback(listing)
-        self.assertIn(following.url, self.samples)
-        (old,) = detail.callback(
-            HtmlResponse(detail.url, request=detail, body=self.samples[detail.url], encoding="utf-8")
-        )
         ctx = CollectorContext(self.manifest, {"page": 2}, {}, Mock(), self.samples)
         (new,) = self.site.collect(ctx)
-        checked = validate_and_transform(dict(new))
-        self.assertEqual(checked["source_id"], "sample")
-        self.assertEqual(checked["uuid"], old["uuid"])
-        self.assertEqual(checked["title"], "样本标题")
-        for key in set(old) | set(new):
-            if key != "crawled_at":
-                self.assertEqual(old[key], new[key], key)
+        check_records(ctx, [new])
 
     def test_limit_and_time(self):
         """页数上限、时间范围与外部链接过滤不依赖真实网站。"""

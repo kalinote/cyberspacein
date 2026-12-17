@@ -312,13 +312,15 @@ def test_subflow_keeps_boundaries_and_public_interface() -> None:
 
 
 def test_local_release_snapshot_and_rollback():
-    """非灰度组件走旧平台，停用和回滚只影响新编译的计划。"""
+    """未发布组件拦截，停用和回滚只影响新编译的计划。"""
     release = {"component_id": "component", "version": "1.0.0", "sha256": "a" * 64, "environment": "b" * 64}
     definition = _ordinary("source", inputs=(), outputs=())
-    definition.related_components.append("legacy")
+    with pytest.raises(ValueError, match="尚未在本机发布"):
+        BlueprintCompiler.compile(_graph([_node("source", "source")], []), {"source": definition},
+                                  ActionInvocationModeEnum.STANDALONE, local_releases={})
     args = (_graph([_node("source", "source")], []), {"source": definition}, ActionInvocationModeEnum.STANDALONE)
     frozen = BlueprintCompiler.compile(*args, local_releases={"component": release}).nodes[0].execution.config["component"]
-    assert frozen["execution_backends"] == {"component": "local", "legacy": "crawlab"}
+    assert frozen["execution_backends"] == {"component": "local"}
     with pytest.raises(ValueError, match="停用"):
         BlueprintCompiler.compile(*args, local_releases={"component": None})
     assert "local_releases" not in BlueprintCompiler.compile(*args).nodes[0].execution.config["component"]
@@ -338,6 +340,7 @@ def test_collector_candidates_are_frozen_only_on_collection_nodes():
     assert component["collector_catalog"]["bearblog"]["version"] == "1.0.0"
     assert "collector_catalog" not in BlueprintCompiler.compile(*args).nodes[0].execution.config["component"]
     definition.related_components = ["other"]
+    sites["other"] = {"version": "1.0.0"}
     assert "collector_catalog" not in BlueprintCompiler.compile(*args, local_releases=sites).nodes[0].execution.config["component"]
 
 
@@ -359,7 +362,7 @@ def test_execution_plan_v3_freezes_reference_edge_contract() -> None:
 
     assert plan.plan_schema_version == 3
     for node in plan.nodes:
-        assert node.execution.config["component"]["execution_backends"] == {"component": "crawlab"}
+        assert node.execution.config["component"]["execution_backends"] == {"component": "local"}
     assert plan.edges[0].data_type == "reference"
     assert plan.edges[0].reference_protocol == "eos-v1"
     assert plan.edges[0].source_handle_config_id == "source.out"
@@ -1566,12 +1569,12 @@ def test_local_only_compiles_complete_groups_or_fails():
     definition.related_components.append(COLLECTOR_COMPONENT_ID)
     args = (_graph([_node("source", "source")], []), {"source": definition}, ActionInvocationModeEnum.STANDALONE)
     with pytest.raises(ValueError, match="尚未在本机发布"):
-        BlueprintCompiler.compile(*args, local_only=True)
+        BlueprintCompiler.compile(*args, local_releases={})
     releases = {"component": {"version": "1.0.0"}}
     with pytest.raises(ValueError, match="没有可用采集器"):
-        BlueprintCompiler.compile(*args, local_only=True, local_releases=releases)
+        BlueprintCompiler.compile(*args, local_releases=releases)
     releases["collector_bearblog"] = {"version": "1.1.0", "capabilities": "default"}
-    result = BlueprintCompiler.compile(*args, local_only=True, local_releases=releases)
+    result = BlueprintCompiler.compile(*args, local_releases=releases)
     assert result.nodes[0].execution.config["component"]["execution_backends"] == {
         "component": "local", COLLECTOR_COMPONENT_ID: "local"
     }

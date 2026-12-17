@@ -1,8 +1,6 @@
 from typing import Any, Literal
 from pydantic import BaseModel, Field
 
-from app.schemas.constants import CRAWLAB_BACKEND
-
 
 class SDKResultRequest(BaseModel):
     result_id: str = Field(min_length=1, max_length=128)
@@ -33,7 +31,6 @@ class SDKComponentInitResponse(BaseModel):
     node_instance_id: str
     component_run_id: str
     component_id: str
-    execution_backend: str = CRAWLAB_BACKEND
     attempt: int
     config: dict[str, Any] = Field(default_factory=dict)
     inputs: dict[str, Any] = Field(default_factory=dict)

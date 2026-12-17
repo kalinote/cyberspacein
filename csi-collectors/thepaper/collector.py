@@ -28,6 +28,7 @@ def collect(ctx):
     if not search and not {"要闻", "__default__"}.intersection(ctx.sections):
         raise ValueError("未找到支持的栏目")
     seen = set()
+    blocked = produced = False
     for keyword in ctx.keywords if search else [None]:
         cursor = ""
         for page in range(1, ctx.page_limit + 1):
@@ -53,9 +54,16 @@ def collect(ctx):
                 if not key or key in seen:
                     continue
                 seen.add(key)
-                url, doc = ctx.html(
-                    "https://www.thepaper.cn/newsDetail_forward_" + quote(key, safe=""), detail=True
-                )
+                try:
+                    url, doc = ctx.html(
+                        "https://www.thepaper.cn/newsDetail_forward_" + quote(key, safe=""), detail=True
+                    )
+                except ValueError as exc:
+                    # 固定站内详情可能重定向到外站。仅跳过 SDK 已拒绝的链接，预算等错误继续上报。
+                    if str(exc) != "请求目标或次数不符合站点约束":
+                        raise
+                    blocked = True
+                    continue
                 script = doc.select_one("script#__NEXT_DATA__")
                 if not script or not script.string:
                     continue
@@ -66,6 +74,7 @@ def collect(ctx):
                 if not source or not raw:
                     raise ValueError("文章标识或正文缺失")
                 edited = timestamp(detail.get("updateTime"))
+                produced = True
                 yield {
                     "uuid": hashlib.md5(
                         f"article{source}{edited}{raw}".encode(), usedforsecurity=False
@@ -100,3 +109,5 @@ def collect(ctx):
                 break
             else:
                 cursor = str(data["startTime"])
+    if blocked and not produced:
+        raise ValueError("请求目标或次数不符合站点约束")

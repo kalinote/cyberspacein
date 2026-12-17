@@ -17,7 +17,7 @@ from app.schemas.action.execution import (
 )
 from app.schemas.action.interface import BlueprintInterfaceSpec
 from app.schemas.constants import ActionInvocationModeEnum, ActionSchedulingModeEnum
-from app.schemas.constants import COLLECTOR_COMPONENT_ID, CRAWLAB_BACKEND, LOCAL_BACKEND, ActionExecutionDriverEnum
+from app.schemas.constants import COLLECTOR_COMPONENT_ID, LOCAL_BACKEND, ActionExecutionDriverEnum
 from app.schemas.constants import ActionNodeKindEnum
 from app.service.boundary_binding_validator import validate_boundary_bindings
 from app.service.native_nodes.compiler_registry import (
@@ -204,7 +204,6 @@ class BlueprintCompiler:
         *,
         revision_id: str | None = None,
         local_releases: dict[str, dict[str, str] | None] | None = None,
-        local_only: bool = False,
         debug: bool = False,
         scheduling_mode: ActionSchedulingModeEnum | str = (
             ActionSchedulingModeEnum.BARRIER
@@ -345,10 +344,10 @@ class BlueprintCompiler:
                     if component_id == COLLECTOR_COMPONENT_ID:
                         sites = {key.removeprefix("collector_"): value for key, value in releases.items()
                                  if key.startswith("collector_")}
-                        if local_only and not any(sites.values()):
+                        if local_releases is not None and not any(sites.values()):
                             raise ValueError("没有可用采集器，请先发布需要采集的站点")
                         continue
-                    if local_only and component_id not in releases:
+                    if local_releases is not None and component_id not in releases:
                         raise ValueError(f"组件 {component_id} 尚未在本机发布，请先发布组件")
                     if component_id in releases:
                         if releases[component_id] is None:
@@ -359,14 +358,12 @@ class BlueprintCompiler:
                     "component": {
                         "component_ids": list(definition.related_components),
                         "execution_backends": {
-                            key: LOCAL_BACKEND if local_only or key in frozen else CRAWLAB_BACKEND
+                            key: LOCAL_BACKEND
                             for key in definition.related_components
                         },
                         **({"local_releases": frozen} if frozen else {}),
                         **({"collector_catalog": sites} if sites else {}),
                         "component_timeouts": dict(definition.component_timeouts),
-                        "command": definition.command,
-                        "command_args": list(definition.command_args),
                     },
                 }
             plan_nodes.append(

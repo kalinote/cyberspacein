@@ -1,4 +1,4 @@
-"""对照旧站点的默认栏目、搜索和分页输出，全程仅使用本地合成页面。"""
+"""核对站点的默认栏目、搜索和分页输出，全程仅使用本地合成页面。"""
 
 import importlib.util
 import json
@@ -6,17 +6,21 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from scrapy import Request
-from scrapy.http import HtmlResponse
-from csi_crawlers.spiders.anwangxia import AnwangxiaSpider
-from csi_crawlers.spiders.ifeng_news import IfengNewsSpider
-from csi_crawlers.spiders.thepaper import ThepaperSpider
-from csi_crawlers.spiders.wforum import WForumNewsSpider
 from csi_base_component_sdk.collector import CollectorContext, validate_manifest
 from validator import validate_and_transform
 
 ROOT = Path(__file__).resolve().parent
-SITES = (AnwangxiaSpider, IfengNewsSpider, WForumNewsSpider, ThepaperSpider)
+SITES = ("anwangxia", "ifeng_news", "wforum", "thepaper")
+EXPECTED = json.loads((ROOT / "expected.json").read_bytes())
+
+
+def check_records(ctx, rows):
+    """对照已核验的脱敏基线，逐字段检查采集结果及下游去重标识。"""
+    expected = EXPECTED[f"{ctx.site}:{ctx.mode}"]
+    for row, original in zip(rows, expected, strict=True):
+        assert validate_and_transform(dict(row))["uuid"] == original["uuid"]
+        assert row["crawled_at"]
+        assert {key: value for key, value in row.items() if key != "crawled_at"} == original
 
 
 def load_site(name, mode, pages=2):
@@ -35,49 +39,27 @@ def load_site(name, mode, pages=2):
 
 class TestNewsModes(unittest.TestCase):
     def test_contract(self):
-        """用真实旧回调和下游校验器核对各站两种模式的正文、标识及可选字段。"""
-        for spider_class in SITES:
+        """用脱敏基线和下游校验器核对各站两种模式的正文、标识及可选字段。"""
+        for site in SITES:
             for mode in ("default", "keyword"):
-                with self.subTest(site=spider_class.name, mode=mode):
-                    module, ctx, samples = load_site(spider_class.name, mode)
-                    spider = spider_class(page="2", crawler_type=mode, keywords=ctx.keywords)
-                    start = spider.search_start if mode == "keyword" else spider.default_start
-                    pending = list(start(None))
-                    old = []
-                    while pending:
-                        request = pending.pop(0)
-                        body = samples[request.url]
-                        if request.method == "POST":
-                            (entry,) = [row for row in body if row["request"] == json.loads(request.body)]
-                            body = json.dumps(entry["response"])
-                        response = HtmlResponse(request.url, request=request, body=body, encoding="utf-8")
-                        for record in request.callback(response):
-                            if isinstance(record, Request):
-                                pending.append(record)
-                            else:
-                                old.append(dict(record))
-                    self.assertEqual(len(old), 2)
-                    new = list(module.collect(ctx))
-                    for before, after in zip(old, new, strict=True):
-                        self.assertEqual(validate_and_transform(dict(after))["uuid"], before["uuid"])
-                        before.pop("crawled_at")
-                        after.pop("crawled_at")
-                        self.assertEqual(before, after)
+                with self.subTest(site=site, mode=mode):
+                    module, ctx, _ = load_site(site, mode)
+                    check_records(ctx, list(module.collect(ctx)))
 
     def test_page_limit(self):
         """限制为一页时，默认和搜索模式均不发起翻页请求。"""
-        for spider_class in SITES:
+        for site in SITES:
             for mode in ("default", "keyword"):
-                with self.subTest(site=spider_class.name, mode=mode):
-                    module, ctx, _ = load_site(spider_class.name, mode, 1)
+                with self.subTest(site=site, mode=mode):
+                    module, ctx, _ = load_site(site, mode, 1)
                     with unittest.mock.patch.object(ctx, "_request", wraps=ctx._request) as requests:
                         self.assertEqual(len(list(module.collect(ctx))), 1)
                         self.assertEqual(requests.call_count, 2)
 
     def test_dedup_and_domains(self):
         """重复链接和域名相似的站外链接不会触发第二次详情请求。"""
-        for spider_class in (AnwangxiaSpider, IfengNewsSpider):
-            module, ctx, samples = load_site(spider_class.name, "default", 1)
+        for site in ("anwangxia", "ifeng_news"):
+            module, ctx, samples = load_site(site, "default", 1)
             if ctx.site == "ifeng_news":
                 samples["https://news.ifeng.com/"] += (
                     '<a href="//news.ifeng.com/c/first">重复</a><a href="https://badifeng.com/c/third">外站</a>'
@@ -94,6 +76,19 @@ class TestNewsModes(unittest.TestCase):
         samples[next(key for key in samples if "getSoFengData" in key)] = "unexpected"
         with self.assertRaisesRegex(ValueError, "搜索响应"):
             list(module.collect(ctx))
+
+    def test_thepaper_external_redirect(self):
+        """外站详情不影响后续文章，全部被拦截时仍提示授权问题，预算错误直接上报。"""
+        module, ctx, _ = load_site("thepaper", "default")
+        blocked = ValueError("请求目标或次数不符合站点约束")
+        ctx.html = Mock(side_effect=[blocked, ctx.html("https://www.thepaper.cn/newsDetail_forward_412")])
+        self.assertEqual([x["source_id"] for x in module.collect(ctx)], ["412"])
+        for message in (str(blocked), "站点请求预算耗尽，次数不符合站点约束"):
+            module, ctx, _ = load_site("thepaper", "default")
+            ctx.html = Mock(side_effect=ValueError(message))
+            with self.assertRaisesRegex(ValueError, message):
+                list(module.collect(ctx))
+            self.assertEqual(ctx.html.call_count, 2 if message == str(blocked) else 1)
 
     def test_cursor_and_page_selection(self):
         """澎湃栏目缺游标停止，搜索仅在显式指定页数时忽略提前结束标识。"""

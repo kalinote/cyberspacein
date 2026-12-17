@@ -59,14 +59,7 @@ def test_reference_ack_safety_margin_must_be_less_than_timeout(
         Settings().validate_auth_security()
 
 
-def test_native_only_requires_no_crawlab_settings(monkeypatch):
-    """在干净环境中，只有显式开启旧平台才需要旧平台凭证。"""
+def test_component_settings_are_optional_for_api(monkeypatch):
+    """仅部署后端时不需要额外的平台凭证。"""
     apply_minimal_settings_env(monkeypatch)
-    for key in ("CRAWLAB_TOKEN", "CRAWLAB_BASE_URL", "CRAWLAB_ENABLED"):
-        monkeypatch.delenv(key, raising=False)
-    config = Settings(_env_file=None)
-    assert not config.CRAWLAB_ENABLED and not config.CRAWLAB_BASE_URL and not config.CRAWLAB_TOKEN
-    config.validate_auth_security()
-    config.CRAWLAB_ENABLED = True
-    with pytest.raises(RuntimeError, match="旧平台"):
-        config.validate_auth_security()
+    Settings(_env_file=None).validate_auth_security()

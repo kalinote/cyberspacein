@@ -48,7 +48,7 @@ def test_readonly_and_blank_secret_changes_are_rejected(monkeypatch: pytest.Monk
     with pytest.raises(ConfigError, match="不允许"):
         manager.preview({"MONGODB_URL": "mongodb://other"})
     with pytest.raises(ConfigError, match="没有可应用"):
-        manager.preview({"CRAWLAB_TOKEN": ""})
+        manager.preview({"DOCKER_HOST": ""})
 
 
 def test_sensitive_values_are_never_returned(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -57,8 +57,8 @@ def test_sensitive_values_are_never_returned(monkeypatch: pytest.MonkeyPatch, tm
 
     fields = {item["key"]: item for item in manager.public_config()["fields"]}
 
-    assert fields["CRAWLAB_TOKEN"]["value"] is None
-    assert fields["CRAWLAB_TOKEN"]["configured"] is True
+    assert fields["DOCKER_HOST"]["value"] is None
+    assert fields["DOCKER_HOST"]["configured"] is True
     assert fields["MARIADB_URL"]["value"] is None
 
 

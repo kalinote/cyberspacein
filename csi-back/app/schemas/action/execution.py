@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -11,8 +10,6 @@ from app.schemas.constants import (
     ActionInvocationModeEnum,
     ActionNodeKindEnum,
     ActionSchedulingModeEnum,
-    DEFAULT_COMPONENT_COMMAND,
-    DEFAULT_COMPONENT_COMMAND_ARGS,
 )
 from app.schemas.action.reference import ReferenceStreamDescriptor
 
@@ -22,45 +19,7 @@ _DRIVER_BY_NODE_KIND = {
     ActionNodeKindEnum.BACKEND_NATIVE: ActionExecutionDriverEnum.BACKEND_NATIVE,
     ActionNodeKindEnum.ENCAPSULATED: ActionExecutionDriverEnum.SUBFLOW,
 }
-_COMPONENT_COMMAND_PATTERN = re.compile(r"^[A-Za-z0-9_./:\\-]+$")
-_UNSAFE_COMPONENT_ARGUMENT = re.compile(r"[\x00-\x1f\x7f;&|<>`]")
-_RESERVED_COMPONENT_ARGUMENTS = {
-    "--api-base-url",
-    "--component-run-id",
-    "--component-bootstrap",
-}
 MAX_EXTENSION_PAYLOAD_BYTES = 262_144
-
-
-def validate_component_command(
-    command: str,
-    command_args: list[str],
-) -> tuple[str, list[str]]:
-    """规范化组件命令并拒绝注入字符、超长值和运行时保留参数。"""
-    normalized_command = command.strip()
-    if not normalized_command:
-        return DEFAULT_COMPONENT_COMMAND, list(DEFAULT_COMPONENT_COMMAND_ARGS)
-    if len(normalized_command) > 256 or not _COMPONENT_COMMAND_PATTERN.fullmatch(
-        normalized_command
-    ):
-        raise ValueError("组件命令只能包含可执行名称或路径，且长度不能超过256字符")
-    if len(command_args) > 64:
-        raise ValueError("组件命令参数不能超过64项")
-    normalized_args = []
-    for argument in command_args:
-        if len(argument) > 1024:
-            raise ValueError("单个组件命令参数长度不能超过1024字符")
-        if (
-            _UNSAFE_COMPONENT_ARGUMENT.search(argument)
-            or "$(" in argument
-            or "${" in argument
-        ):
-            raise ValueError("组件命令参数包含不安全字符")
-        argument_name = argument.split("=", 1)[0]
-        if argument_name in _RESERVED_COMPONENT_ARGUMENTS:
-            raise ValueError(f"组件命令参数 {argument_name} 由运行时保留")
-        normalized_args.append(argument)
-    return normalized_command, normalized_args
 
 
 def validate_extension_payload(

@@ -2,9 +2,6 @@ from __future__ import annotations
 
 from enum import Enum
 
-DEFAULT_COMPONENT_COMMAND = "csi-component"
-DEFAULT_COMPONENT_COMMAND_ARGS = ["main:run"]
-CRAWLAB_BACKEND = "crawlab"
 LOCAL_BACKEND = "local"
 COLLECTOR_COMPONENT_ID = "694251b96d9534925bd9f6f3"
 

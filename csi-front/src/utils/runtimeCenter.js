@@ -10,9 +10,7 @@ export function releases(catalog) {
       const changes = live ? [...new Set([...Object.keys(live), ...Object.keys(record.manifest)])]
         .filter(key => JSON.stringify(live[key]) !== JSON.stringify(record.manifest[key]))
         .map(key => ({ key, from: live[key], to: record.manifest[key] })) : []
-      const canFallback = catalog.crawlab_enabled !== false && (record.manifest.type !== 'collector' ||
-        (catalog.legacy_collectors || []).includes(record.manifest.id))
-      return { ...record, id, version, current, active, changes, canFallback, rollback: Boolean(previous && !active),
+      return { ...record, id, version, current, active, changes, rollback: Boolean(previous && !active),
         group: record.manifest.type === 'collector' ? 'collectors' : 'components',
         status: active ? '已生效' : !record.tested ? '未试跑' : previous ? '历史版本' : '待发布' }
     })

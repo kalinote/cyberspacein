@@ -17,7 +17,7 @@
         <template v-if="step === 1">
           <el-form-item label="关联组件" required><el-select v-model="draft.related_components" multiple filterable><el-option v-for="component in options.components" :key="component.id" :label="component.name" :value="component.id" /></el-select></el-form-item>
           <div v-if="draft.related_components.length" class="resource-timeouts"><p>组件超时（秒）</p><label v-for="id in draft.related_components" :key="id"><span>{{ options.components.find(item => item.id === id)?.name || id }}</span><el-input-number v-model="draft.component_timeouts[id]" :min="0" :precision="0" controls-position="right" /></label><small>0 表示不限制该组件的运行时间。</small></div>
-          <el-form-item label="运行命令" required><el-input v-model="draft.command" /></el-form-item><el-form-item label="运行参数"><TagInput :disabled="disabled" v-model="draft.command_args" placeholder="例如 main:run" /></el-form-item><el-form-item label="默认配置"><MobileResourceKeyValues :disabled="disabled" v-model="draft.default_configs" /></el-form-item>
+          <el-form-item label="默认配置"><MobileResourceKeyValues :disabled="disabled" v-model="draft.default_configs" /></el-form-item>
         </template>
         <template v-if="step === 2">
           <div class="resource-form-list-heading"><span>{{ draft.handles.length }} 个接口</span><el-button plain @click="draft.handles.push({ id: '', type: '', relabel: '', position: '', custom_style: {} }); selectedHandle = draft.handles.length - 1">添加接口</el-button></div>

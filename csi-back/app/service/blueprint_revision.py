@@ -20,8 +20,6 @@ from app.models.action.node import (
 from app.schemas.action.execution import NodeExecutionSpec
 from app.schemas.action.interface import BlueprintInterfaceSpec
 from app.schemas.constants import (
-    DEFAULT_COMPONENT_COMMAND,
-    DEFAULT_COMPONENT_COMMAND_ARGS,
     ActionExecutionDriverEnum,
     ActionInvocationModeEnum,
     ActionNodeDefinitionOriginEnum,
@@ -404,8 +402,6 @@ class BlueprintRevisionService:
             default_configs=[],
             related_components=[],
             component_timeouts={},
-            command=DEFAULT_COMPONENT_COMMAND,
-            command_args=list(DEFAULT_COMPONENT_COMMAND_ARGS),
         )
         await node.insert()
         await normalize_encapsulated_latest(

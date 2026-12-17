@@ -8,11 +8,8 @@ from app.schemas.action.execution import (
     NativeNodeExtensionSpec,
     NodeDefinitionContract,
     NodeExecutionSpec,
-    validate_component_command,
 )
 from app.schemas.constants import (
-    DEFAULT_COMPONENT_COMMAND,
-    DEFAULT_COMPONENT_COMMAND_ARGS,
     ActionNodeDefinitionOriginEnum,
     ActionNodeKindEnum,
 )
@@ -116,11 +113,6 @@ class ActionNodeModel(Document):
         default_factory=dict,
         description="关联组件超时配置，key为组件ID，value为秒，0表示不限制",
     )
-    command: str = Field(default=DEFAULT_COMPONENT_COMMAND, description="执行命令")
-    command_args: list[str] = Field(
-        default_factory=lambda: list(DEFAULT_COMPONENT_COMMAND_ARGS),
-        description="执行命令参数",
-    )
     is_deleted: bool = Field(default=False, description="是否已删除")
     
     created_at: datetime = Field(default_factory=lambda: datetime.now())
@@ -129,10 +121,6 @@ class ActionNodeModel(Document):
     @model_validator(mode="after")
     def apply_contract_defaults(self):
         """应用普通节点默认契约并校验一级类型与驱动映射。"""
-        self.command, self.command_args = validate_component_command(
-            self.command,
-            self.command_args,
-        )
         if self.category is None:
             self.category = self.type
         NodeDefinitionContract(

@@ -11,15 +11,10 @@ from app.models.action.action import ActionInstanceNodeModel
 from app.schemas.constants import ActionExecutionDriverEnum, COLLECTOR_COMPONENT_ID, LOCAL_BACKEND
 from app.utils.dict_helper import unpack_dict
 
-# 迁移期仅允许旧入口已经实现的站点和模式整组回退。
-_LEGACY_KEYWORD = {"anwangxia", "ifeng_news", "javbus", "thepaper", "twitter", "wforum"}
-LEGACY_DEFAULT = _LEGACY_KEYWORD | {"bearblog", "huanqiu_news", "nytimes_cn_news", "sdm_bbs"}
-
-
 def select_collectors(
     node: ActionInstanceNodeModel, catalog: dict[str, dict[str, str] | None]
 ) -> dict[str, dict[str, str]]:
-    """输入就绪后按冻结能力选择整组站点，只有兼容模式允许返回空字典。
+    """输入就绪后按冻结能力选择整组站点，缺失或不支持任一站点时拦截整组。
 
     Args:
         node: 已完成上游输入绑定的节点。
@@ -49,14 +44,11 @@ def select_collectors(
     frozen = {}
     for name in selected:
         if name not in catalog:
-            if not settings.CRAWLAB_ENABLED:
-                raise ValueError(f"当前执行快照缺少已发布采集器 {name}，请发布后从蓝图新建行动")
-            continue
+            raise ValueError(f"当前执行快照缺少已发布采集器 {name}，请发布后从蓝图新建行动")
         release = catalog[name]
         if release is None:
             raise ValueError(f"采集器已停用 {name}")
-        if not settings.CRAWLAB_ENABLED:
-            validate_site_release(name, release)
+        validate_site_release(name, release)
         resource = resources.get(name) or {}
         if not isinstance(resource, dict):
             raise ValueError(f"站点资源无效 {name}")
@@ -67,41 +59,25 @@ def select_collectors(
                 str(k).lower() == "authorization" and isinstance(v, str) and v.strip()
                 for k, v in headers.items()
             ):
-                if not settings.CRAWLAB_ENABLED:
-                    raise ValueError("Twitter 关键词采集缺少 Authorization，请核对站点资源和登录状态")
-                continue
-            if not settings.CRAWLAB_ENABLED:
-                # 与 SDK 的会话解析顺序一致，仅核对必要的登录项，不记录任何值。
-                cookies = resource.get("cookies")
-                session = {}
-                header = next((v for k, v in headers.items() if str(k).lower() == "cookie"), None)
-                for raw in (header, cookies):
-                    if isinstance(raw, str):
-                        for part in raw.split(";"):
-                            key, sep, value = part.strip().partition("=")
-                            if sep and key:
-                                session[key] = value
-                if isinstance(cookies, dict):
-                    session.update(cookies)
-                if not all(str(session.get(k) or "").strip() for k in ("auth_token", "ct0")):
-                    raise ValueError("Twitter 关键词采集缺少登录信息，请核对站点资源中的 Cookie")
+                raise ValueError("Twitter 关键词采集缺少 Authorization，请核对站点资源和登录状态")
+            # 与 SDK 的会话解析顺序一致，仅核对必要的登录项，不记录任何值。
+            cookies = resource.get("cookies")
+            session = {}
+            header = next((v for k, v in headers.items() if str(k).lower() == "cookie"), None)
+            for raw in (header, cookies):
+                if isinstance(raw, str):
+                    for part in raw.split(";"):
+                        key, sep, value = part.strip().partition("=")
+                        if sep and key:
+                            session[key] = value
+            if isinstance(cookies, dict):
+                session.update(cookies)
+            if not all(str(session.get(k) or "").strip() for k in ("auth_token", "ct0")):
+                raise ValueError("Twitter 关键词采集缺少登录信息，请核对站点资源中的 Cookie")
         if mode not in release["capabilities"].split(","):
-            if not settings.CRAWLAB_ENABLED:
-                raise ValueError(f"站点 {name} 的已发布版本不支持当前采集模式")
-            continue
-        if settings.CRAWLAB_ENABLED and resource.get("proxy"):
-            continue
+            raise ValueError(f"站点 {name} 的已发布版本不支持当前采集模式")
         frozen[name] = {key: value for key, value in release.items() if key != "capabilities"}
-    if not settings.CRAWLAB_ENABLED:
-        if len(frozen) != len(selected):
-            raise ValueError("采集站点未全部就绪，已拦截整组任务")
-        return frozen
-    if len(frozen) == len(selected) and not options.get("output") and not options.get("proxy_url"):
-        return frozen
-    legacy = {"default": LEGACY_DEFAULT, "keyword": _LEGACY_KEYWORD}.get(mode, set())
-    if set(selected) <= legacy:
-        return {}
-    raise ValueError("当前站点组合或采集模式无法由同一平台完整执行，请拆分采集任务")
+    return frozen
 
 
 class LocalRelease(BaseModel):
@@ -166,8 +142,6 @@ def check_action_platform(plan) -> None:
     Args:
         plan: 已持久化的执行计划，可能来自旧版数据库。
     """
-    if settings.CRAWLAB_ENABLED:
-        return
     if plan is None:
         raise ValueError("缺少原行动执行计划，请从原蓝图新建行动")
     for node in plan.nodes:
@@ -197,7 +171,7 @@ async def active_releases() -> dict[str, dict[str, str] | None]:
         raise ValueError("本机执行服务缺少有效凭证")
     active = {}
     async for row in get_mongodb().local_components.find(
-        {"mode": {"$ne": "crawlab"}}, {"mode": 1, "release": 1, "capabilities": 1}
+        {"mode": {"$in": ["activate", "disable"]}}, {"mode": 1, "release": 1, "capabilities": 1}
     ):
         if row["mode"] == "disable":
             active[row["_id"]] = None

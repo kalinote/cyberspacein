@@ -1,0 +1,146 @@
+[
+  {
+    "package": "conditions_constructor-1.0.9.zip",
+    "component_id": "694bff966d9534925bd9f711",
+    "version": "1.0.9",
+    "sha256": "81ba43722bd50d8e36dc57f0f44856aeeb6ea7049ee67e070ece7da7e1863376",
+    "sample": "conditions_constructor-1.0.9.json",
+    "bindings": false
+  },
+  {
+    "package": "content_embedding-1.0.9.zip",
+    "component_id": "69770a796d9534925bd9fa49",
+    "version": "1.0.9",
+    "sha256": "018b2b8c8d69e780d6f13d32e7cafe3337e8b5d2b65034c00c415b96f09c2f65",
+    "sample": "content_embedding-1.0.9.json",
+    "bindings": true
+  },
+  {
+    "package": "data_storage-1.0.9.zip",
+    "component_id": "694a1a3c6d9534925bd9f70c",
+    "version": "1.0.9",
+    "sha256": "d6cbccfa8b83c14113930ce8634248416fe664e455c36cb4b62fd5f5e7a44f38",
+    "sample": "data_storage-1.0.9.json",
+    "bindings": true
+  },
+  {
+    "package": "data_verify_storage-1.0.9.zip",
+    "component_id": "69665f9d6d9534925bd9f910",
+    "version": "1.0.9",
+    "sha256": "57b5b549014a97715895622e5f08454e4eeece38127a58383345e23b2c3576fb",
+    "sample": "data_verify_storage-1.0.9.json",
+    "bindings": true
+  },
+  {
+    "package": "html_analyze-1.0.9.zip",
+    "component_id": "6968a5786d9534925bd9f933",
+    "version": "1.0.9",
+    "sha256": "843f8ed0c497de402604d12b5d2f19a84f40a4f28cef536ea57521d0f495ee66",
+    "sample": "html_analyze-1.0.9.json",
+    "bindings": true
+  },
+  {
+    "package": "media_processor-1.0.9.zip",
+    "component_id": "6ad1bbe797db74d4c4ba24d3",
+    "version": "1.0.9",
+    "sha256": "049a6ea720ef15c7e6be5ed1b548b1918f0aa1b1934565de6a7e831d7626c9f3",
+    "sample": "media_processor-1.0.9.json",
+    "bindings": true
+  },
+  {
+    "package": "str_list_constructor-1.1.9.zip",
+    "component_id": "694628946d9534925bd9f6ff",
+    "version": "1.1.9",
+    "sha256": "b833011fa8c22104aa1e30abe6e491b91508d703bf0098e7ed998d3ca702db08",
+    "sample": "str_list_constructor-1.1.9.json",
+    "bindings": false
+  },
+  {
+    "package": "anwangxia-1.0.9.zip",
+    "component_id": "collector_anwangxia",
+    "version": "1.0.9",
+    "sha256": "e03cb02e748eb7965261a447c32240f7124ed3274f2e013fbee6e2e41a0e65b1",
+    "sample": "anwangxia-1.0.9.json",
+    "bindings": false
+  },
+  {
+    "package": "bearblog-1.1.9.zip",
+    "component_id": "collector_bearblog",
+    "version": "1.1.9",
+    "sha256": "f7726fa53f148d5d62775a49bf621af4639132f2a7db9a73e5011a8e8e8fb70f",
+    "sample": "bearblog-1.1.9.json",
+    "bindings": false
+  },
+  {
+    "package": "example_news-1.0.9.zip",
+    "component_id": "collector_example_news",
+    "version": "1.0.9",
+    "sha256": "a76e6b3686e15f7da648fa4b24a1fdba5220213c8d16b85b55836e2c602d478c",
+    "sample": "example_news-1.0.9.json",
+    "bindings": false
+  },
+  {
+    "package": "huanqiu_news-1.0.7.zip",
+    "component_id": "collector_huanqiu_news",
+    "version": "1.0.7",
+    "sha256": "af7df026f17a737775c247edde03b43b9b96f96cb4c74bd7e1d190d88b96297c",
+    "sample": "huanqiu_news-1.0.7.json",
+    "bindings": false
+  },
+  {
+    "package": "ifeng_news-1.0.9.zip",
+    "component_id": "collector_ifeng_news",
+    "version": "1.0.9",
+    "sha256": "a4efad1cefa234d9b10bc593e6e24dadc44f83f2696c05f5a99efcc1a983c214",
+    "sample": "ifeng_news-1.0.9.json",
+    "bindings": false
+  },
+  {
+    "package": "javbus-1.0.6.zip",
+    "component_id": "collector_javbus",
+    "version": "1.0.6",
+    "sha256": "1871df4c2f41ea5b7336214a53e5005177c8c0b11e907894c280d105f19bd33e",
+    "sample": "javbus-1.0.6.json",
+    "bindings": false
+  },
+  {
+    "package": "nytimes_cn_news-1.0.9.zip",
+    "component_id": "collector_nytimes_cn_news",
+    "version": "1.0.9",
+    "sha256": "6a7d07521af5c77fc2817d2e363df23aecb7e1570e8f7394d80db43c77bf169d",
+    "sample": "nytimes_cn_news-1.0.9.json",
+    "bindings": false
+  },
+  {
+    "package": "sdm_bbs-1.0.7.zip",
+    "component_id": "collector_sdm_bbs",
+    "version": "1.0.7",
+    "sha256": "f5fa96f63335b6cda0ca29b6cb75f6c4667289425a35122acb8d7e9b5edf3b10",
+    "sample": "sdm_bbs-1.0.7.json",
+    "bindings": false
+  },
+  {
+    "package": "thepaper-1.0.9.zip",
+    "component_id": "collector_thepaper",
+    "version": "1.0.9",
+    "sha256": "81048cd58100d737fc7bb0ef98c6b5836c66ea4f6d04c94ac8a4c87738d55608",
+    "sample": "thepaper-1.0.9.json",
+    "bindings": false
+  },
+  {
+    "package": "twitter-1.0.6.zip",
+    "component_id": "collector_twitter",
+    "version": "1.0.6",
+    "sha256": "784d62f292921e0092baff3c2d2d38378b55758d286fd4a664d4eaca285f55be",
+    "sample": "twitter-1.0.6.json",
+    "bindings": false
+  },
+  {
+    "package": "wforum-1.0.8.zip",
+    "component_id": "collector_wforum",
+    "version": "1.0.8",
+    "sha256": "c504ebd20fa2aa0c5de6fcdb4875daed44fd8f2f12c27bd6d1ce40d6095ddfc1",
+    "sample": "wforum-1.0.8.json",
+    "bindings": false
+  }
+]

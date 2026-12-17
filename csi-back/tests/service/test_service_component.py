@@ -1,107 +1,44 @@
-"""app.service.component 对外部 Crawlab 调用的测试（HTTP 使用 mock）。"""
+"""派发与取消只作用于本机已发布的运行。"""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.service.component import service as component_svc
+from app.service.component import service
 from app.models.action.component_run import ComponentRunModel
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_legacy_task_reference_routes_to_crawlab(monkeypatch):
-    """旧记录仅有派发引用时，查询和取消使用相同的远程任务 ID。"""
+@pytest.mark.parametrize("backend", [None, "historical", "unknown"])
+async def test_non_local_records_cannot_execute(monkeypatch, backend):
+    """历史记录即使有平台任务标识也不允许派发和取消。"""
     run = ComponentRunModel.model_construct(
-        id="run-1", action_id="a", node_instance_id="n", component_id="c",
-        dispatch_ref="component-run:run-1:task-1",
+        id="run-1", action_id="a", component_id="c", platform_task_id="old",
+        **({"execution_backend": backend} if backend else {}),
     )
-    assert run.execution_backend == "crawlab"
-    get = AsyncMock(return_value={"code": 0, "data": {"status": "running", "param": "隐藏"}})
-    post = AsyncMock(return_value={"code": 0})
-    monkeypatch.setattr("app.service.component.backends.async_get", get)
-    monkeypatch.setattr("app.service.component.backends.async_post", post)
-    assert await component_svc.inspect_component_run(run) == "running"
-    assert await component_svc.cancel_component_run(run)
-    assert get.await_args.args[0].endswith("/tasks/task-1")
-    assert post.await_args.args[0].endswith("/tasks/task-1/cancel")
-    assert run.platform_task_id is None
+    find = MagicMock()
+    monkeypatch.setattr(ComponentRunModel, "find_one", find)
+    assert not await service.dispatch_component_run(run)
+    assert not await service.cancel_component_run(run)
+    find.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_frozen_platform_handles_all_operations(monkeypatch):
-    """已注册的其他执行平台独立处理派发、查询和取消。"""
-    backend = AsyncMock()
-    backend.submit.return_value = {"task_id": "task-2"}
-    backend.inspect.return_value = "running"
-    backend.cancel.return_value = True
-    monkeypatch.setitem(component_svc.BACKENDS, "test", backend)
-    run = SimpleNamespace(execution_backend="test", platform_task_id="task-2")
-    receipt = await component_svc.run_component("c", "cmd", ["arg"], 3, execution_backend="test")
-    assert receipt == {"task_id": "task-2"}
-    assert await component_svc.inspect_component_run(run) == "running"
-    assert await component_svc.cancel_component_run(run)
-    backend.submit.assert_awaited_once_with("c", "cmd", ["arg"], 3)
-    backend.inspect.assert_awaited_once_with("task-2")
-    backend.cancel.assert_awaited_once_with("task-2")
-
-
-@pytest.mark.asyncio
-async def test_unknown_backend_and_unconfirmed_task_never_call_crawlab(monkeypatch):
-    """未知平台和本地占位引用都不能误操作 Crawlab。"""
-    backend = AsyncMock()
-    monkeypatch.setitem(component_svc.BACKENDS, "crawlab", backend)
-    assert await component_svc.run_component("c", "cmd", [], execution_backend="unknown") is None
-    for run in (
-        SimpleNamespace(id="run", execution_backend="unknown", platform_task_id="task"),
-        SimpleNamespace(id="run", platform_task_id=None, dispatch_ref="component-run:run"),
-    ):
-        assert await component_svc.inspect_component_run(run) is None
-        assert not await component_svc.cancel_component_run(run)
-    assert backend.mock_calls == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_crawlab_dispatch_uses_node_command_and_priority(monkeypatch):
-    """验证派发请求明确覆盖平台默认命令，并透传参数顺序和优先级。"""
-    post = AsyncMock(return_value={"data": {"_id": "task-1"}})
-    monkeypatch.setattr("app.service.component.backends.async_post", post)
-    result = await component_svc.run_component(
-        "component-1", "csi-component", ["run", "main:run", "--component-run-id", "run-1"],
-        priority=7,
-    )
-    assert result == {"_id": "task-1"}
-    post.assert_awaited_once()
-    assert post.await_args.args[0].endswith("/spiders/component-1/run")
-    assert post.await_args.kwargs["data"] == {
-        "cmd": "csi-component",
-        "param": "run main:run --component-run-id run-1",
-        "mode": "random",
-        "priority": 7,
-    }
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_get_components_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 正常返回 unwrap_response 解包后的 data 字段
-    monkeypatch.setattr(
-        "app.service.component.backends.async_get",
-        AsyncMock(return_value={"data": {"list": []}}),
-    )
-    out = await component_svc.get_components(page=1, page_size=10)
-    assert out == {"list": []}
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_get_components_exception_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 请求异常时返回 None
-    monkeypatch.setattr(
-        "app.service.component.backends.async_get",
-        AsyncMock(side_effect=RuntimeError("network")),
-    )
-    out = await component_svc.get_components()
-    assert out is None
+@pytest.mark.parametrize("claimed", [True, False])
+async def test_dispatch_claim_and_lease(monkeypatch, claimed):
+    """失去派发权时只确认已有运行，不重新创建运行或重复派发。"""
+    run = SimpleNamespace(id="r", component_id="c", action_id="a", execution_backend="local")
+    monkeypatch.setattr(service.settings, "LOCAL_COMPONENT_CATALOG", "catalog.json")
+    monkeypatch.setattr(service.settings, "LOCAL_EXECUTOR_TOKEN", "x" * 40)
+    monkeypatch.setattr(service.ActionInstanceModel, "find_one", AsyncMock(return_value=SimpleNamespace(status="running")))
+    write = AsyncMock(return_value=SimpleNamespace(modified_count=int(claimed)))
+    current = AsyncMock(return_value=run)
+    find = MagicMock(side_effect=[SimpleNamespace(update=write)] + ([] if claimed else [current()]))
+    monkeypatch.setattr(ComponentRunModel, "find_one", find)
+    assert await service.dispatch_component_run(run, priority=7)
+    assert find.call_count == (1 if claimed else 2)
+    assert find.call_args_list[0].args[0]["execution_backend"] == "local"
+    update = write.await_args.args[0]["$set"]
+    assert update["local_priority"] == 7 and update["lease_expires_at"] > update["updated_at"]
+    assert update["platform_task_id"] == run.id

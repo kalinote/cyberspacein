@@ -97,7 +97,8 @@ test('账号与接口载荷保留现有字段规则，编辑草稿不污染详�
 
 test('旧节点的空配置和默认值沿用桌面标准化规则', () => {
   const draft = resourceData.makeResourceDraft('nodes', { command_args: null, related_components: null, component_timeouts: null, handles: [{ custom_style: null }], inputs: [{ default: 0, options: null, custom_style: null, custom_props: null }] })
-  assert.deepEqual(draft.command_args, ['main:run'])
+  assert.equal('command_args' in draft, false)
+  assert.equal('command' in draft, false)
   assert.deepEqual(draft.related_components, [])
   assert.deepEqual(draft.component_timeouts, {})
   assert.deepEqual(draft.handles[0].custom_style, {})

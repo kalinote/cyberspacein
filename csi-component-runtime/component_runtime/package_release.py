@@ -27,7 +27,11 @@ def write_bundle(target: Path, files: dict[str, bytes]) -> None:
     content = {**files, "SHA256SUMS": checks.encode()}
     with zipfile.ZipFile(target, "x") as archive:
         for name, data in sorted(content.items()):
-            archive.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
+            # 交付包仅含公开构建输入，容器内的非 root 账号也需要读取。
+            member = zipfile.ZipInfo(name)
+            member.create_system = 3
+            member.external_attr = 0o100644 << 16
+            archive.writestr(member, data, compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(target) as archive:
         if any(archive.read(name) != data for name, data in content.items()):
             raise ValueError("部署包校验失败")
@@ -47,7 +51,7 @@ if __name__ == "__main__":
     if len(tags) != 1 or not re.fullmatch(re.escape(__version__) + r"(?:-[0-9]+)?", tags[0]):
         parser.error("组件镜像标签应为 SDK 版本号，可附加数字构建号")
     tag = tags[0]
-    full = args.output / f"csi-action-P1-P7-{tag}.zip"
+    full = args.output / f"csi-action-P1-P8-{tag}.zip"
     runtime = args.output / f"csi-component-runtime-{tag}.zip"
     if full.exists() or runtime.exists():
         parser.error("同名交付包已存在，请指定新的输出目录")
@@ -107,7 +111,7 @@ if __name__ == "__main__":
     records = []
     bindings = {}
     lock = environment()
-    for kind in ("base_components", "collectors"):
+    for kind in ("base_components", "csi-collectors"):
         for path in sorted((ROOT / kind).glob("*/manifest.json")):
             source = path.parent
             raw = pack(source)
@@ -115,8 +119,8 @@ if __name__ == "__main__":
             cid = manifest["component_id"]
             sha = digest(raw)
             stem = source.name + "-" + manifest["version"]
-            if kind == "collectors":
-                sample = ROOT / "collectors/samples" / f"{source.name}.json"
+            if kind == "csi-collectors":
+                sample = ROOT / "csi-collectors/samples" / f"{source.name}.json"
             else:
                 sample = source / "offline_sample.json"
                 if not sample.is_file():
@@ -146,6 +150,6 @@ if __name__ == "__main__":
     files["packages.json"] = json.dumps(records, indent=2, ensure_ascii=False).encode()
     files["bindings.example.json"] = encode(bindings)
     guide = (ROOT / "docs/action-runtime-refactor.md").read_text(encoding="utf8")
-    files["部署手册.txt"] = guide[guide.index("## 16. ") :].encode()
+    files["DEPLOY.txt"] = guide[guide.index("## 16. ") :].encode()
     write_bundle(runtime, {k: v for k, v in files.items() if k.startswith("csi-component-runtime/")})
     write_bundle(full, files)

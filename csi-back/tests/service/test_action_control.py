@@ -15,6 +15,7 @@ from app.schemas.constants import (
 )
 from app.service.component import service as component_service
 from app.service.action import ActionInstanceService
+from app.service.node_executors.component import ComponentNodeExecutor
 from app.service.debug_output_runtime import DebugOutputRuntimeService
 
 
@@ -196,7 +197,7 @@ async def test_stop_is_terminal_cancels_components_and_cleans_queues(monkeypatch
         paused_at=None,
         paused_duration=4,
     )
-    active_run = SimpleNamespace(id="run-1", execution_backend="test", platform_task_id="task-1")
+    active_run = SimpleNamespace(id="run-1", execution_backend="local", platform_task_id="run-1")
     action_updates = []
     component_updates = []
     node_updates = []
@@ -227,7 +228,7 @@ async def test_stop_is_terminal_cancels_components_and_cleans_queues(monkeypatch
     )
     cancel = AsyncMock(return_value=True)
     cleanup = AsyncMock(return_value=True)
-    monkeypatch.setitem(component_service.BACKENDS, "test", SimpleNamespace(cancel=cancel))
+    monkeypatch.setattr("app.service.action.service.cancel_component_run", cancel)
     monkeypatch.setattr(ActionInstanceService, "cleanup_action_queues", cleanup)
 
     success, message = await ActionInstanceService.stop("action-1")
@@ -236,7 +237,7 @@ async def test_stop_is_terminal_cancels_components_and_cleans_queues(monkeypatch
     assert action_updates[0]["$set"]["status"] == ActionFlowStatusEnum.STOPPED
     assert component_updates[0]["$set"]["status"] == ComponentRunStatusEnum.CANCELLED
     assert node_updates[0]["$set"]["status"] == ActionInstanceNodeStatusEnum.CANCELLED
-    cancel.assert_awaited_once_with("task-1")
+    cancel.assert_awaited_once_with(active_run)
     cleanup.assert_not_awaited()
     assert "组件退出宽限后清理" in message
 
@@ -294,6 +295,8 @@ async def test_paused_action_cannot_lose_queues_to_finish_race(monkeypatch):
 @pytest.mark.asyncio
 async def test_paused_action_does_not_cancel_created_component(monkeypatch):
     component_run = SimpleNamespace(
+        id="run-1",
+        execution_backend="local",
         action_id="action-1",
         status=ComponentRunStatusEnum.CREATED,
         save=AsyncMock(),
@@ -305,16 +308,19 @@ async def test_paused_action_does_not_cancel_created_component(monkeypatch):
             return_value=SimpleNamespace(status=ActionFlowStatusEnum.PAUSED)
         ),
     )
-    run_component = AsyncMock()
-    monkeypatch.setattr(component_service, "run_component", run_component)
+    write = AsyncMock()
+    monkeypatch.setattr(ComponentRunModel, "find_one", write)
 
     accepted = await component_service.dispatch_component_run(
         component_run,
-        "csi-component",
-        ["run", "main:run"],
     )
 
-    assert accepted is False
+    assert accepted is None
+    await ComponentNodeExecutor(AsyncMock())._dispatch(
+        SimpleNamespace(id="action-1", schedule_priority=5),
+        SimpleNamespace(id="node-1"),
+        [component_run],
+    )
     assert component_run.status == ComponentRunStatusEnum.CREATED
     component_run.save.assert_not_awaited()
-    run_component.assert_not_awaited()
+    write.assert_not_awaited()

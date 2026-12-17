@@ -266,7 +266,7 @@ class EntityStorageTests(unittest.TestCase):
         from csi_base_component_sdk.collector import CollectorContext
         from csi_base_component_sdk.collector.main import run as collect
 
-        root = Path(__file__).resolve().parents[3] / "collectors"
+        root = Path(__file__).resolve().parents[3] / "csi-collectors"
         sites = ["bearblog", "nytimes_cn_news"]
         paths = {site: str(root / site) for site in sites}
         # 多站点并行启动，按清单标识绑定样本，不依赖线程执行顺序。

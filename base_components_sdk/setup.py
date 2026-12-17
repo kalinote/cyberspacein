@@ -28,7 +28,6 @@ setup(
     ],
     python_requires=">=3.10",
     install_requires=requirements,
-    extras_require={"crawlab": ["crawlab-sdk"]},
     entry_points={
         "console_scripts": [
             "csi-component=csi_base_component_sdk.runner:main",

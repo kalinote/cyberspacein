@@ -172,7 +172,6 @@ async def test_component_init_claim_guards_cancel_and_runtime_state(
         sdk_endpoint,
         "settings",
         SimpleNamespace(
-            CRAWLAB_ENABLED=False,
             COMPONENT_LEASE_SECONDS=30,
             COMPONENT_HEARTBEAT_INTERVAL_SECONDS=10,
             REFERENCE_CONSUMER_ACK_TIMEOUT_SECONDS=21600,
@@ -193,7 +192,6 @@ async def test_component_init_claim_guards_cancel_and_runtime_state(
     assert updates[0]["$set"]["status"] == ComponentRunStatusEnum.RUNNING
     activate.assert_awaited_once_with(component_run.id)
     if expected_code == 0:
-        assert response.data.execution_backend == "local"
         assert response.data.reference_consumer_ack_timeout_seconds == 21600
         assert response.data.reference_consumer_ack_safety_margin_seconds == 300
 
@@ -510,9 +508,8 @@ async def test_build_io_exposes_all_reference_input_streams(monkeypatch):
 @pytest.mark.asyncio
 async def test_legacy_credentials_cannot_initialize_or_renew(monkeypatch):
     """停用旧平台后，即使引导码或令牌尚未过期，也不能启动旧任务或续约。"""
-    monkeypatch.setattr(sdk_endpoint.settings, "CRAWLAB_ENABLED", False)
     run = SimpleNamespace(
-        execution_backend="crawlab", status=ComponentRunStatusEnum.DISPATCHED,
+        execution_backend=None, status=ComponentRunStatusEnum.DISPATCHED,
         cancel_requested=False, lease_expires_at=None,
     )
     monkeypatch.setattr(ComponentRunModel, "find_one", AsyncMock(return_value=run))

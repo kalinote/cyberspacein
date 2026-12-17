@@ -1,8 +1,6 @@
 # CSI 基础组件 SDK
 
-自研平台使用基础包 `csi-base-component-sdk==2.19.0`，组件与采集器共用一个 wheel，已随 `csi-component-runtime` 镜像构建文件交付。无需安装 Crawlab 或 Scrapy。站点代码以独立制品上传和发布，在线请求使用固定代理，审核使用离线样本。安装、绑定、文件导出和验收见[部署手册](../docs/action-runtime-refactor.md#16-p1p7-首次手动部署与验收)。
-
-仅旧部署需要 `csi-base-component-sdk[crawlab]`。远端按初始化响应的 `execution_backend` 选择上报方式，旧后端缺少此字段时兼容 Crawlab。本地 `--local-config` 运行不访问 Crawlab。
+自研平台使用基础包 `csi-base-component-sdk==2.19.0`，组件与采集器共用一个 wheel，已随 `csi-component-runtime` 镜像构建文件交付。站点代码以独立制品上传和发布，在线请求使用固定代理，审核使用离线样本。安装、绑定、文件导出和验收见[部署手册](../docs/action-runtime-refactor.md#16-p1p7-首次手动部署与验收)。
 
 SDK 2.x 提供执行器无关的组件运行入口。Runner 负责初始化、心跳、取消、标准输出捕获、结构化日志、RabbitMQ 生命周期和幂等结果提交，业务组件只实现一个函数：
 
@@ -68,6 +66,6 @@ csi-component run main:run --local-config config.json
 }
 ```
 
-远程运行参数由 CSI 后端派发，不应手工构造。本机运行只向 CSI 提交结果，旧平台兼容分支仍保留 Crawlab `save_item()`。
+远程运行参数由 CSI 后端派发，不应手工构造。组件结果仅提交至 CSI。
 
-日志默认通过有界内存队列批量提交。Linux/Crawlab 使用文件描述符捕获，可覆盖 `print`、标准 `logging`、`os.write`、原生扩展以及继承标准输出的子进程；Windows 本地调试使用 `sys.stdout/sys.stderr` Tee 降级实现。业务结果不受日志提交或 Crawlab 临时结果提交失败影响。
+日志默认通过有界内存队列批量提交。Linux 使用文件描述符捕获，可覆盖 `print`、标准 `logging`、`os.write`、原生扩展以及继承标准输出的子进程；Windows 本地调试使用 `sys.stdout/sys.stderr` Tee 降级实现。业务结果不受日志提交失败影响。

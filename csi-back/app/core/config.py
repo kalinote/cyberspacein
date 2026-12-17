@@ -32,7 +32,6 @@ class Settings(BaseSettings):
     COMPONENT_HEARTBEAT_INTERVAL_SECONDS: int = 10
     COMPONENT_LEASE_SECONDS: int = 30
     COMPONENT_RUN_TIMEOUT_SECONDS: int = 0
-    LOCAL_COMPONENT_RESOURCES: bool = False
     LOCAL_COMPONENT_CATALOG: str = ""
     LOCAL_COMPONENT_INBOX: str = ""
     LOCAL_EXECUTOR_TOKEN: str = ""
@@ -75,10 +74,6 @@ class Settings(BaseSettings):
     TARGET_MATCH_MINUTES: int = 15
     TARGET_AI_MODEL_ID: str = ""
     COLLECTOR_AI_MODEL_ID: str = ""
-    # 历史环境可能留有旧平台凭据，只有部署方显式启用时才允许访问。
-    CRAWLAB_ENABLED: bool = False
-    CRAWLAB_BASE_URL: str = ""
-    CRAWLAB_TOKEN: str = ""
 
     COS_ENDPOINT: str
     COS_ACCESS_KEY_ID: str
@@ -168,8 +163,6 @@ class Settings(BaseSettings):
             raise RuntimeError("COMPONENT_TOKEN_EXPIRE_MINUTES 必须大于 0")
         if self.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS <= 0:
             raise RuntimeError("COMPONENT_BOOTSTRAP_EXPIRE_SECONDS 必须大于 0")
-        if self.CRAWLAB_ENABLED and (not self.CRAWLAB_BASE_URL.strip() or not self.CRAWLAB_TOKEN.strip()):
-            raise RuntimeError("启用旧平台时必须配置 Crawlab 地址和凭证")
         if self.LOCAL_COMPONENT_CATALOG and (
             not self.LOCAL_EXECUTOR_IP.strip()
             or len(self.LOCAL_EXECUTOR_TOKEN) < 32

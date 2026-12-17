@@ -179,8 +179,6 @@ async def node_model_to_response(node: ActionNodeModel) -> ActionNodeResponse:
         default_configs=unpack_dict(node.default_configs),
         related_components=node.related_components,
         component_timeouts=node.component_timeouts,
-        command=node.command,
-        command_args=node.command_args
     )
 
 
@@ -668,7 +666,6 @@ class ActionInstanceService:
                     invocation_mode,
                     revision_id=blueprint_revision_id,
                     local_releases=await active_releases(),
-                    local_only=not settings.CRAWLAB_ENABLED,
                     debug=debug,
                     scheduling_mode=effective_scheduling_mode,
                 )

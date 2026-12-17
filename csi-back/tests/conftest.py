@@ -8,6 +8,7 @@ def apply_minimal_settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
     env = {
         "API_V1_STR": "/api/v1",
         "APP_NAME": "test-app",
+        "DOCKER_HOST": "unix:///tmp/test.sock",
         "DEBUG": "false",
         "MARIADB_URL": "mysql+pymysql://user:pass@127.0.0.1:3306/test",
         "MONGODB_URL": "mongodb://127.0.0.1:27017",
@@ -23,8 +24,6 @@ def apply_minimal_settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "RABBITMQ_PORT": "5672",
         "RABBITMQ_USERNAME": "t",
         "RABBITMQ_PASSWORD": "t",
-        "CRAWLAB_BASE_URL": "http://127.0.0.1",
-        "CRAWLAB_TOKEN": "t",
         "COS_ENDPOINT": "https://example.com",
         "COS_ACCESS_KEY_ID": "t",
         "COS_SECRET_ACCESS_KEY": "t",
@@ -56,8 +55,6 @@ def _ensure_ci_placeholder_env() -> None:
         "RABBITMQ_PORT": "5672",
         "RABBITMQ_USERNAME": "ci",
         "RABBITMQ_PASSWORD": "ci",
-        "CRAWLAB_BASE_URL": "http://127.0.0.1",
-        "CRAWLAB_TOKEN": "ci",
         "COS_ENDPOINT": "https://example.com",
         "COS_ACCESS_KEY_ID": "ci",
         "COS_SECRET_ACCESS_KEY": "ci",
@@ -70,11 +67,3 @@ def _ensure_ci_placeholder_env() -> None:
 
 
 _ensure_ci_placeholder_env()
-
-
-@pytest.fixture
-def legacy_crawlab(monkeypatch):
-    """仅在验证旧部署的回退、派发和取消协议时开启兼容开关。"""
-    from app.core.config import settings
-
-    monkeypatch.setattr(settings, "CRAWLAB_ENABLED", True)

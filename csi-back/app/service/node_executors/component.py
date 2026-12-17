@@ -17,13 +17,9 @@ from app.schemas.action.execution import (
 )
 from app.schemas.constants import (
     COLLECTOR_COMPONENT_ID,
-    CRAWLAB_BACKEND,
     LOCAL_BACKEND,
-    DEFAULT_COMPONENT_COMMAND,
-    DEFAULT_COMPONENT_COMMAND_ARGS,
     ComponentRunStatusEnum,
 )
-from app.service.component.auth import issue_component_bootstrap
 from app.service.component.catalog import require_local_components, select_collectors
 from app.service.component.service import (
     cancel_component_run,
@@ -63,14 +59,10 @@ class ComponentNodeExecutor:
             component_config = {
                 "component_ids": list(node_definition.related_components),
                 "component_timeouts": dict(node_definition.component_timeouts),
-                "command": node_definition.command,
-                "command_args": list(node_definition.command_args),
                 **(spec.config.get("component") or {}),
             }
-        if not settings.CRAWLAB_ENABLED:
-            require_local_components(component_config)
+        require_local_components(component_config)
         component_ids = component_config.get("component_ids") or []
-        execution_backends = component_config.get("execution_backends", {})
         component_timeouts = component_config.get("component_timeouts") or {}
 
         existing_runs = await ComponentRunModel.find(
@@ -79,8 +71,8 @@ class ComponentNodeExecutor:
         existing_by_component = {
             run.component_id: run for run in existing_runs
         }
-        if not settings.CRAWLAB_ENABLED and any(
-            getattr(run, "execution_backend", CRAWLAB_BACKEND) != LOCAL_BACKEND
+        if any(
+            getattr(run, "execution_backend", None) != LOCAL_BACKEND
             for run in existing_runs if run.status == ComponentRunStatusEnum.CREATED
         ):
             raise ValueError("原组件运行依赖旧平台，已拦截重新派发，请从蓝图新建行动")
@@ -97,10 +89,7 @@ class ComponentNodeExecutor:
                     action_id=action.id,
                     node_instance_id=node_instance.id,
                     component_id=component_id,
-                    execution_backend=(
-                        LOCAL_BACKEND if component_id == COLLECTOR_COMPONENT_ID and sites
-                        else execution_backends.get(component_id, CRAWLAB_BACKEND)
-                    ),
+                    execution_backend=LOCAL_BACKEND,
                     collector_releases=sites if component_id == COLLECTOR_COMPONENT_ID else {},
                     collector_reference_output=bool(
                         component_id == COLLECTOR_COMPONENT_ID and sites and node_instance.reference_queue_bindings
@@ -124,11 +113,6 @@ class ComponentNodeExecutor:
             await self._dispatch(
                 action,
                 node_instance,
-                str(component_config.get("command") or DEFAULT_COMPONENT_COMMAND),
-                list(
-                    component_config.get("command_args")
-                    or DEFAULT_COMPONENT_COMMAND_ARGS
-                ),
                 component_runs,
             )
         elif not existing_runs:
@@ -139,30 +123,14 @@ class ComponentNodeExecutor:
         self,
         action: ActionInstanceModel,
         node_instance: ActionInstanceNodeModel,
-        command: str,
-        command_args_snapshot: list[str],
         component_runs: list[ComponentRunModel],
     ) -> None:
         """派发待运行组件，并在部分失败时收敛同节点剩余任务。"""
-        command_args = [
-            "run",
-            *command_args_snapshot,
-            "--api-base-url",
-            settings.api_base_url,
-        ]
         for component_run in component_runs:
-            args = [*command_args, "--component-run-id", component_run.id]
-            if getattr(component_run, "execution_backend", CRAWLAB_BACKEND) != LOCAL_BACKEND:
-                component_bootstrap = await issue_component_bootstrap(
-                    action.id, node_instance.id, component_run.id
-                )
-                args.append(f"--component-bootstrap={component_bootstrap}")
-            accepted = await dispatch_component_run(
-                component_run,
-                command,
-                args,
-                priority=action.schedule_priority,
-            )
+            accepted = await dispatch_component_run(component_run, priority=action.schedule_priority)
+            if accepted is None:
+                # 暂停发生在创建记录和派发之间，恢复操作会重新派发剩余组件。
+                return
             if accepted:
                 continue
             now = datetime.now()

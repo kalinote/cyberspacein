@@ -466,14 +466,8 @@ async def test_native_toggle_records_operator_and_clears_cache(monkeypatch) -> N
 
 @pytest.mark.asyncio
 async def test_local_resource_directory(monkeypatch):
-    """资源页按开关切换，统一展示采集入口，不向旧平台补发查询。"""
-    legacy = AsyncMock(return_value=[{"_id":"old","name":"旧入口"}])
-    monkeypatch.setattr(resource_endpoint,"get_components",legacy)
-    monkeypatch.setattr(resource_endpoint.settings, "CRAWLAB_ENABLED", True)
-    monkeypatch.setattr(resource_endpoint.settings,"LOCAL_COMPONENT_RESOURCES",False)
+    """统一展示已发布的采集入口和普通组件。"""
     params = resource_endpoint.PageParamsSchema(page_size=1)
-    assert (await resource_endpoint.get_base_components(params)).items[0].id=="old"
-    monkeypatch.setattr(resource_endpoint.settings, "CRAWLAB_ENABLED", False)
 
     async def rows(items):
         """模拟数据库游标。"""
@@ -496,4 +490,3 @@ async def test_local_resource_directory(monkeypatch):
     params.page=2
     second=(await resource_endpoint.get_base_components(params)).items[0]
     assert (second.name,second.total_runs,second.status,second.average_runtime)==("演示",3,"finished",1.32)
-    legacy.assert_awaited_once()

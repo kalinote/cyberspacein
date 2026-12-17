@@ -7,11 +7,8 @@ from app.schemas.action.execution import (
     NodeDefinitionContract,
     NodeExecutionSpec,
     default_component_execution,
-    validate_component_command,
 )
 from app.schemas.constants import (
-    DEFAULT_COMPONENT_COMMAND,
-    DEFAULT_COMPONENT_COMMAND_ARGS,
     ActionNodeDefinitionOriginEnum,
     ActionNodeInputTypeEnum,
     ActionNodeKindEnum,
@@ -112,19 +109,10 @@ class ActionNode(BaseModel):
         default_factory=dict,
         description="组件超时秒数，key为组件ID，0表示不限制",
     )
-    command: str = Field(default=DEFAULT_COMPONENT_COMMAND, description="执行命令")
-    command_args: list[str] = Field(
-        default_factory=lambda: list(DEFAULT_COMPONENT_COMMAND_ARGS),
-        description="自定义执行命令参数",
-    )
 
     @model_validator(mode="after")
     def apply_contract_defaults(self):
         """应用普通节点默认值并校验执行契约。"""
-        self.command, self.command_args = validate_component_command(
-            self.command,
-            self.command_args,
-        )
         if self.category is None:
             self.category = self.type.value
         NodeDefinitionContract(

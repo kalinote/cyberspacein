@@ -20,112 +20,6 @@ from app.service.node_executors import component as executor
 from app.schemas.constants import COLLECTOR_COMPONENT_ID
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("names,backend", [(["bearblog"], "local"), (["bearblog", "thepaper"], "crawlab")])
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_single_run_for_selected_sites(monkeypatch, names, backend):
-    """实际执行器只建一条运行，混选时不泄漏局部快照或同时派发两个平台。"""
-    node = SimpleNamespace(
-        id="n",
-        definition_id="def",
-        configs=[],
-        reference_queue_bindings={"edge": object()},
-        inputs={"platforms": SimpleNamespace(key="platforms", type="value", value=names)},
-    )
-    monkeypatch.setattr(
-        executor.ActionInstanceModel, "find_one", AsyncMock(return_value=SimpleNamespace(id="a"))
-    )
-    monkeypatch.setattr(executor.ActionInstanceNodeModel, "find_one", AsyncMock(return_value=node))
-    model = MagicMock()
-    model.find.return_value.to_list = AsyncMock(return_value=[])
-    model.return_value.insert = AsyncMock()
-    model.return_value.status = "created"
-    monkeypatch.setattr(executor, "ComponentRunModel", model)
-    dispatch = AsyncMock()
-    monkeypatch.setattr(executor.ComponentNodeExecutor, "_dispatch", dispatch)
-    spec = SimpleNamespace(
-        config={
-            "component": {
-                "component_ids": [COLLECTOR_COMPONENT_ID],
-                "execution_backends": {COLLECTOR_COMPONENT_ID: "crawlab"},
-                "collector_catalog": {"bearblog": {"capabilities": "default", "version": "1.0.0"}},
-            }
-        }
-    )
-    await executor.ComponentNodeExecutor(AsyncMock(return_value=None)).start(
-        SimpleNamespace(action_id="a", node_instance_id="n"), spec
-    )
-    model.assert_called_once()
-    kwargs = model.call_args.kwargs
-    assert kwargs["execution_backend"] == backend
-    assert kwargs["collector_reference_output"] == (backend == "local")
-    assert kwargs["collector_releases"] == ({"bearblog": {"version": "1.0.0"}} if backend == "local" else {})
-    dispatch.assert_awaited_once()
-    assert len(dispatch.await_args.args[-1]) == 1
-
-
-@pytest.mark.parametrize(
-    "platforms, mode, proxy, expected",
-    [
-        (["bearblog", "bearblog"], "default", False, ["bearblog"]),
-        (["bearblog", "newsite"], "default", False, ["bearblog", "newsite"]),
-        (["newsite"], "keyword", False, ["newsite"]),
-        (["ifeng_news", "anwangxia"], "keyword", False, ["ifeng_news", "anwangxia"]),
-        (["ifeng_news", "anwangxia", "thepaper"], "keyword", False, []),
-        (["bearblog", "thepaper"], "default", False, []),
-        (["bearblog"], "default", True, []),
-        (["newsite", "thepaper"], "default", False, None),
-        (["bearblog", "thepaper"], "keyword", False, None),
-        (["disabled"], "default", False, None),
-        ([], "default", False, None),
-    ],
-)
-@pytest.mark.usefixtures("legacy_crawlab")
-def test_frozen_group_routing(platforms, mode, proxy, expected):
-    """一组只选一个平台，无法完整覆盖的组合在派发前拒绝。"""
-    sites = {
-        "bearblog": {"version": "1.0.0", "capabilities": "default"},
-        "newsite": {"version": "1.1.0", "capabilities": "default,keyword"},
-        "ifeng_news": {"version": "1.0.0", "capabilities": "default,keyword"},
-        "anwangxia": {"version": "1.0.0", "capabilities": "default,keyword"},
-        "disabled": None,
-    }
-    node = SimpleNamespace(
-        configs=[SimpleNamespace(key="crawler_type", value=mode)],
-        inputs={
-            "p": SimpleNamespace(key="platforms", type="value", value=platforms),
-            "r": SimpleNamespace(key="resources_config", type="value", value={"bearblog": {"proxy": proxy}}),
-        },
-    )
-    if expected is None:
-        with pytest.raises(ValueError):
-            catalog.select_collectors(node, sites)
-    else:
-        selection = catalog.select_collectors(node, sites)
-        assert list(selection) == expected
-        assert all(row == {"version": sites[key]["version"]} for key, row in selection.items())
-
-
-@pytest.mark.parametrize("mode", ["default", "keyword"])
-@pytest.mark.usefixtures("legacy_crawlab")
-def test_extended_collectors_group(mode):
-    """新协议站点与原协议混选，全部就绪才走本机，缺一个则整组回退。"""
-    names = ["ifeng_news", "anwangxia", "thepaper", "wforum", "javbus", "twitter"]
-    sites = {key: {"version": "1.0.0", "capabilities": "default,keyword"} for key in names}
-    node = SimpleNamespace(
-        configs=[SimpleNamespace(key="crawler_type", value=mode)],
-        inputs={"p": SimpleNamespace(key="platforms", type="value", value=names)},
-    )
-    if mode == "keyword":
-        assert catalog.select_collectors(node, sites) == {}
-        node.inputs["r"] = SimpleNamespace(
-            key="resources_config", type="value", value={"twitter": {"headers": {"Authorization": "样本"}}}
-        )
-    assert list(catalog.select_collectors(node, sites)) == names
-    sites.pop("wforum")
-    assert catalog.select_collectors(node, sites) == {}
-
-
 @pytest.fixture
 def enabled(monkeypatch):
     """启用隔离的测试凭证。"""
@@ -140,9 +34,6 @@ async def test_disabled_local_backend(monkeypatch):
     monkeypatch.setattr(settings, "LOCAL_COMPONENT_CATALOG", "")
     assert await catalog.active_releases() == {}
     assert (await local.local_status()).data == {"enabled": False}
-    assert (
-        await service.run_component("c", "", ["--component-run-id", "r"], execution_backend="local") is None
-    )
 
 
 @pytest.mark.asyncio
@@ -220,7 +111,7 @@ async def test_dispatch_single_write(enabled, monkeypatch):
     write = AsyncMock(return_value=SimpleNamespace(modified_count=1, matched_count=1))
     find = MagicMock(return_value=SimpleNamespace(update=write))
     monkeypatch.setattr(service.ComponentRunModel, "find_one", find)
-    assert await service.dispatch_component_run(run, "python", ["private"], 8)
+    assert await service.dispatch_component_run(run, priority=8)
     assert find.call_args.args[0]["status"] == "created"
     changes = write.await_args.args[0]["$set"]
     assert changes["platform_task_id"] == "r" and changes["local_priority"] == 8
@@ -307,7 +198,6 @@ async def test_poll_respects_results_and_capacity(enabled, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("legacy_crawlab")
 async def test_release_admin(enabled, monkeypatch, tmp_path):
     """未试跑、离线、摘要不符和并发覆盖均被拒绝，允许回滚到原版本。"""
     path = tmp_path / "catalog.json"
@@ -349,12 +239,12 @@ async def test_release_admin(enabled, monkeypatch, tmp_path):
     assert (await local.publish_component(body, req)).code != 0
     collection.update_one.assert_not_awaited()
     row = {"_id": "c", "versions": {}}
-    for revision, target in enumerate((original, second, original, None, None)):
+    for revision, target in enumerate((original, second, original, None)):
         body.expected_revision = revision
         if target:
             body.version, body.sha256 = target["version"], target["sha256"]
         else:
-            body.operation = "disable" if revision == 3 else "crawlab"
+            body.operation = "disable"
         assert (await local.publish_component(body, req)).code == 0
         query, update = collection.update_one.await_args.args
         assert query == {"_id": "c", "revision": revision}
@@ -365,8 +255,8 @@ async def test_release_admin(enabled, monkeypatch, tmp_path):
             row["versions"][key] = update["$set"]["versions." + key]
         row.update(mode=body.operation, release=target, revision=revision + 1)
         collection.find_one.return_value = row
-        collection.find.return_value.__aiter__.return_value = [] if revision == 4 else [row]
-        assert await catalog.active_releases() == ({} if revision == 4 else {"c": target})
+        collection.find.return_value.__aiter__.return_value = [row]
+        assert await catalog.active_releases() == ({"c": target})
         assert (await local.publish_component(body, req)).code != 0
 
 
@@ -375,8 +265,6 @@ def test_exit_inventory(legacy, monkeypatch):
     """分别核对两项退出条件，旧记录和缺失快照不可按已迁移处理。"""
     from scripts.action_exit_audit import inventory
 
-    monkeypatch.setattr(settings, "LOCAL_COMPONENT_RESOURCES", not legacy)
-    monkeypatch.setattr(settings, "CRAWLAB_ENABLED", legacy)
     db = MagicMock()
     db.action_nodes.distinct.return_value = ["demo", COLLECTOR_COMPONENT_ID]
     versions = {}
@@ -418,9 +306,9 @@ def test_exit_inventory(legacy, monkeypatch):
         {},
     ]
     report = inventory(db, versions, {"unbound"})
-    c = report["Crawlab"]
-    s = report["Scrapy"]
-    assert c["普通组件未覆盖"] == ["unbound"] and c["资源目录仍使用旧平台"] == legacy
+    c = report["组件"]
+    s = report["采集"]
+    assert c["普通组件未覆盖"] == ["unbound"]
     assert c["计数"]["旧平台运行"] == 1 + legacy and c["计数"]["本机运行制品待核对"] == 1
     assert "bearblog" not in s["站点缺少模式"] and s["站点缺少模式"]["thepaper"] == ["keyword"]
     for counts in (c["计数"], s["计数"]):
@@ -430,57 +318,11 @@ def test_exit_inventory(legacy, monkeypatch):
     assert "sha256" not in json.dumps(report)
 
 
-@pytest.mark.parametrize("option", ["proxy_url", "output", "proxy", "authorization"])
-@pytest.mark.usefixtures("legacy_crawlab")
-def test_legacy_group_rollback(option):
-    """混选整组回退，新增站点不能被旧平台静默忽略。"""
-    names = ["twitter", "thepaper"]
-    resources = {"twitter": {"headers": {"Authorization": "样本"}}}
-    options = {"platforms": names, "resources_config": resources, "crawler_type": "keyword"}
-    if option == "authorization":
-        resources.clear()
-    elif option == "proxy":
-        resources["thepaper"] = {"proxy": "样本"}
-    else:
-        options[option] = "样本"
-    node = SimpleNamespace(
-        configs=[], inputs={k: SimpleNamespace(key=k, type="value", value=v) for k, v in options.items()}
-    )
-    releases = {site: dict(capabilities="keyword", version="1.0.0") for site in [*names, "newsite"]}
-    assert catalog.select_collectors(node, releases) == {}
-    names.append("newsite")
-    with pytest.raises(ValueError, match="拆分"):
-        catalog.select_collectors(node, releases)
-
-
-@pytest.mark.asyncio
-async def test_native_platform_ignores_legacy_credentials(enabled, monkeypatch):
-    """旧凭证残留时也不允许切回、查询、派发和取消旧平台任务。"""
-    from app.service.component import backends
-
-    monkeypatch.setattr(settings, "CRAWLAB_ENABLED", False)
-    monkeypatch.setattr(settings, "CRAWLAB_BASE_URL", "http://old.invalid")
-    monkeypatch.setattr(settings, "CRAWLAB_TOKEN", "obsolete")
-    get, post = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(backends, "async_get", get)
-    monkeypatch.setattr(backends, "async_post", post)
-    assert await backends.get_components() is None
-    old = SimpleNamespace(platform_task_id="old", execution_backend="crawlab")
-    assert await service.run_component("old", "run", []) is None
-    assert await service.inspect_component_run(old) is None
-    assert not await service.cancel_component_run(old)
-    get.assert_not_awaited()
-    post.assert_not_awaited()
-    body = local.Publication(component_id="old", operation="crawlab", expected_revision=0)
-    assert (await local.publish_component(body, Request({"type": "http"}))).code != 0
-
-
 @pytest.mark.parametrize(
     "problem", ["", "header", "unknown", "disabled", "mismatch", "unsupported", "credentials", "cookie"]
 )
 def test_native_group_never_falls_back(monkeypatch, problem):
     """代理和文件导出不再改变派发平台，混选有缺口时拒绝整组。"""
-    monkeypatch.setattr(settings, "CRAWLAB_ENABLED", False)
     sites = ["twitter", "thepaper"]
     proxy = "http://192.168.31.200:7890"
     options = {
@@ -537,9 +379,8 @@ async def test_old_action_refused_before_side_effects(monkeypatch, kind):
     """拦截旧行动的重试、恢复和自动启动，只在待启动记录上标记原因。"""
     from app.service.action.service import ActionInstanceModel, ActionInstanceService
 
-    monkeypatch.setattr(settings, "CRAWLAB_ENABLED", False)
     cid = COLLECTOR_COMPONENT_ID if kind == "no_sites" else "demo"
-    config = {"component_ids": [cid], "execution_backends": {cid: "crawlab" if kind == "legacy" else "local"}}
+    config = {"component_ids": [cid], "execution_backends": {cid: "historical" if kind == "legacy" else "local"}}
     node = SimpleNamespace(execution=SimpleNamespace(driver="component", config={"component": config}))
     action = SimpleNamespace(
         id="source", status="failed", invocation_mode="standalone", visibility="normal",
@@ -564,9 +405,8 @@ async def test_old_action_refused_before_side_effects(monkeypatch, kind):
 @pytest.mark.parametrize("case", ["ready", "unpublished", "offline", "changed", "running", "schedule", "stale"])
 def test_native_cutover_inventory(monkeypatch, case):
     """就绪检查区分已结束历史与存量阻断项，不泄漏凭证或查询业务输入。"""
-    from scripts.action_exit_audit import inventory
+    from scripts.action_exit_audit import inventory, PRODUCTION_SITES
 
-    monkeypatch.setattr(settings, "CRAWLAB_ENABLED", False)
     db = MagicMock()
     db.action_nodes.distinct.return_value = ["demo", "unused", COLLECTOR_COMPONENT_ID]
     db.action_nodes.find.return_value = [{"_id": "node", "related_components": ["demo"]}]
@@ -575,7 +415,7 @@ def test_native_cutover_inventory(monkeypatch, case):
     }]
     db.action_schedules.find.return_value = [{"_id": "schedule", "blueprint_id": "blueprint"}]
     versions, expected, active = {}, {}, []
-    for cid in ["demo", *("collector_" + key for key in catalog.LEGACY_DEFAULT)]:
+    for cid in ["demo", *("collector_" + key for key in PRODUCTION_SITES)]:
         release = dict(component_id=cid, version="1.0.0", sha256="1" * 64, environment="2" * 64)
         manifest = dict(type="collector", id=cid.removeprefix("collector_"), capabilities=["default", "keyword"])
         versions[cid] = {"1.0.0": dict(release=release, manifest=manifest, approved=True, tested=True)}
@@ -602,7 +442,7 @@ def test_native_cutover_inventory(monkeypatch, case):
     assert report["未结束的异常行动"]["总数"] == int(case == "running")
     assert report["需处理的计划"]["总数"] == int(case == "schedule")
     assert report["未结束的异常运行"]["总数"] == int(case == "stale")
-    assert report["Crawlab"]["普通组件未覆盖"] == ["unused"]
+    assert report["组件"]["普通组件未覆盖"] == ["unused"]
     assert "1" * 64 not in json.dumps(report)
     for op, _, _ in db.mock_calls:
         assert op.endswith(".find") or op.endswith(".distinct")
@@ -612,7 +452,6 @@ def test_native_cutover_inventory(monkeypatch, case):
 @pytest.mark.parametrize("case", ["ok", "disabled", "legacy_run"])
 async def test_local_only_group_dispatch(monkeypatch, case):
     """从节点启动到派发只产生一个本机运行，缺站或旧运行不建新记录、不签发引导码。"""
-    monkeypatch.setattr(settings, "CRAWLAB_ENABLED", False)
     sites = ["bearblog", "thepaper"]
     node = SimpleNamespace(
         id="node", definition_id="definition", configs=[], reference_queue_bindings={"edge": object()},
@@ -634,8 +473,7 @@ async def test_local_only_group_dispatch(monkeypatch, case):
     models.return_value.execution_backend = "local"
     models.return_value.id = "run"
     monkeypatch.setattr(executor, "ComponentRunModel", models)
-    bootstrap, dispatch = AsyncMock(), AsyncMock(return_value=True)
-    monkeypatch.setattr(executor, "issue_component_bootstrap", bootstrap)
+    dispatch = AsyncMock(return_value=True)
     monkeypatch.setattr(executor, "dispatch_component_run", dispatch)
     frozen = {
         site: dict(component_id="collector_" + site, version="1.0.0", sha256="1" * 64,
@@ -664,4 +502,3 @@ async def test_local_only_group_dispatch(monkeypatch, case):
             await runner.start(context, spec)
         models.assert_not_called()
         dispatch.assert_not_awaited()
-    bootstrap.assert_not_awaited()

@@ -56,7 +56,7 @@ def test_standard_logging_is_collected_once() -> None:
     assert events[0]["fields"] == {"password": "***", "value": 1}
 
 
-@pytest.mark.skipif(os.name != "posix", reason="文件描述符捕获仅在 Linux/Crawlab 启用")
+@pytest.mark.skipif(os.name != "posix", reason="文件描述符捕获仅在 Linux 启用")
 def test_fd_capture_collects_os_write() -> None:
     client = RecordingClient()
     transport = LogTransport(client, interval=0.05)

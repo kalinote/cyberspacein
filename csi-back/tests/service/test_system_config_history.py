@@ -99,10 +99,10 @@ async def test_coordination_preview_proposes_highest_version_and_masks_secrets(
         meta.key: None for meta in CONFIG_FIELDS if meta.apply_mode != "readonly"
     }
     file_snapshot["RRF_K"] = 60
-    file_snapshot["CRAWLAB_TOKEN"] = "file-secret"
+    file_snapshot["DOCKER_HOST"] = "file-secret"
     database_snapshot = dict(file_snapshot)
     database_snapshot["RRF_K"] = 90
-    database_snapshot["CRAWLAB_TOKEN"] = "database-secret"
+    database_snapshot["DOCKER_HOST"] = "database-secret"
     file_checksum = SystemConfigManager._checksum(file_snapshot)
     database_checksum = SystemConfigManager._checksum(database_snapshot)
 
@@ -154,7 +154,7 @@ async def test_coordination_preview_proposes_highest_version_and_masks_secrets(
     assert preview["proposed_version"] == expected_version
     assert {item["key"] for item in preview["differences"]} == {
         "RRF_K",
-        "CRAWLAB_TOKEN",
+        "DOCKER_HOST",
     }
     assert "file-secret" not in str(preview)
     assert "database-secret" not in str(preview)

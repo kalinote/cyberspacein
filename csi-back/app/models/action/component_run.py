@@ -5,7 +5,7 @@ from beanie import Document
 from pydantic import Field
 from pymongo import ASCENDING, IndexModel
 
-from app.schemas.constants import CRAWLAB_BACKEND, ComponentRunStatusEnum
+from app.schemas.constants import ComponentRunStatusEnum
 
 
 class ComponentRunModel(Document):
@@ -13,7 +13,7 @@ class ComponentRunModel(Document):
     action_id: str
     node_instance_id: str
     component_id: str
-    execution_backend: str = CRAWLAB_BACKEND
+    execution_backend: str | None = None
     local_release: dict[str, str] | None = None
     collector_releases: dict[str, dict[str, str]] = Field(default_factory=dict)
     collector_reference_output: bool = False

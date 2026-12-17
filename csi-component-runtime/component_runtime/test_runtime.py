@@ -194,7 +194,7 @@ class TestRuntime(unittest.TestCase):
 
     def test_collector_sample(self):
         """以独立站点制品和统一 SDK 入口离线验证样本，禁止样本绑定业务队列。"""
-        sources = SOURCE.parents[1] / "collectors"
+        sources = SOURCE.parents[1] / "csi-collectors"
         raw = pack(sources / "bearblog")
         with patch.dict(self.lock["packages"], {"csi-base-component-sdk": "0.0.0"}):
             with self.assertRaisesRegex(ValueError, "采集器需要 SDK"):
@@ -220,7 +220,7 @@ class TestRuntime(unittest.TestCase):
 
     def test_default_samples(self):
         """从独立制品验证分页、图片替换及前三条论坛记录的父子关系。"""
-        sources = SOURCE.parents[1] / "collectors"
+        sources = SOURCE.parents[1] / "csi-collectors"
         for site, ids in (
             ("nytimes_cn_news", ["sample-id", "20260210_second"]),
             ("huanqiu_news", ["abc", "xyz"]),
@@ -250,7 +250,7 @@ class TestRuntime(unittest.TestCase):
 
     def test_keyword_collectors(self):
         """通过实际 SDK 子进程核对栏目与搜索模式的预览、来源和翻页顺序。"""
-        sources = SOURCE.parents[1] / "collectors"
+        sources = SOURCE.parents[1] / "csi-collectors"
         for site, ids, section in (
             ("ifeng_news", ["first", "second"], "资讯"),
             ("anwangxia", ["101", "102"], "独家报道"),
@@ -313,7 +313,7 @@ class TestRuntime(unittest.TestCase):
 
     def test_review_rules(self):
         """上传只校验，审核确认后再离线试跑，成功后保留去重的预览结果。"""
-        sources = SOURCE.parents[1] / "collectors"
+        sources = SOURCE.parents[1] / "csi-collectors"
         raw = pack(sources / "example_news")
         folder = self.root / "staging" / ("a" * 32)
         folder.mkdir(parents=True)
@@ -344,7 +344,7 @@ class TestRuntime(unittest.TestCase):
 
     def test_invalid_trial_stats(self):
         """即使子进程正常退出，离线统计不一致也不得登记通过。"""
-        sources = SOURCE.parents[1] / "collectors"
+        sources = SOURCE.parents[1] / "csi-collectors"
         source = self.root / "invalid_stats"
         source.mkdir()
         (source / "manifest.json").write_bytes((sources / "bearblog/manifest.json").read_bytes())
@@ -371,7 +371,7 @@ class TestRuntime(unittest.TestCase):
         """环境与原审核不一致时阻止复测，不启动试跑进程。"""
         folder = self.root / ("d" * 32)
         folder.mkdir()
-        raw = pack(SOURCE.parents[1] / "collectors" / "bearblog")
+        raw = pack(SOURCE.parents[1] / "csi-collectors" / "bearblog")
         (folder / "package.zip").write_bytes(raw)
         (folder / "upload.json").write_bytes(
             encode({"sha256": digest(raw), "retry_of": "a" * 32, "retry_environment": "0" * 64})
@@ -389,7 +389,7 @@ class TestRuntime(unittest.TestCase):
         """审核后改包不得进入试跑或写入候选目录。"""
         folder = self.root / ("f" * 32)
         folder.mkdir()
-        raw = pack(SOURCE.parents[1] / "collectors" / "bearblog")
+        raw = pack(SOURCE.parents[1] / "csi-collectors" / "bearblog")
         (folder / "package.zip").write_bytes(raw)
         (folder / "upload.json").write_bytes(encode({"sha256": digest(raw)}))
         process_upload(self.root, folder, self.lock)
@@ -593,7 +593,7 @@ class TestRuntime(unittest.TestCase):
         self.assertNotEqual(received[-1][1]["reports"][0]["exit_code"], 0)
 
         # 模拟后端仅下发站点快照，验证真实子进程按采集器入口启动。
-        manifest = json.loads((SOURCE.parents[1] / "collectors/bearblog/manifest.json").read_bytes())
+        manifest = json.loads((SOURCE.parents[1] / "csi-collectors/bearblog/manifest.json").read_bytes())
         demo = self.root / "demo"
         demo.mkdir()
         (demo / "manifest.json").write_bytes(encode({**manifest, "id": "demo"}))

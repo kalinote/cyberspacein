@@ -119,11 +119,6 @@
                         <span class="text-gray-600">节点ID:</span>
                         <span class="font-mono text-xs text-gray-900">{{ node.id }}</span>
                       </div>
-                      <div class="flex items-center gap-2">
-                        <Icon icon="mdi:terminal" class="text-gray-900" />
-                        <span class="text-gray-600">运行命令:</span>
-                        <span class="font-mono text-xs text-gray-900">{{ node.command }} {{ (node.command_args || []).join(' ') }}</span>
-                      </div>
                     </div>
                   </div>
                 </div>
@@ -555,16 +550,6 @@
             </div>
             <div class="mt-2 text-xs text-gray-400">单位为秒，设置为 0 时该组件不限制运行时间</div>
           </div>
-          <el-form-item label="运行命令" prop="command">
-            <el-input v-model="formData.command" placeholder="csi-component" />
-          </el-form-item>
-          <el-form-item label="运行参数" prop="command_args">
-            <TagInput
-              v-model="formData.command_args"
-              placeholder="首项填写组件入口，例如 main:run"
-              :show-count="true"
-            />
-          </el-form-item>
           <el-form-item label="默认配置" prop="default_configs">
             <KeyValueEditor v-model="formData.default_configs" />
           </el-form-item>
@@ -752,11 +737,7 @@
             </el-descriptions-item>
             <el-descriptions-item label="版本">{{ nodeDetailData.version }}</el-descriptions-item>
             <el-descriptions-item label="描述" :span="2">{{ nodeDetailData.description || '-' }}</el-descriptions-item>
-            <el-descriptions-item v-if="nodeDetailData.node_kind === 'ordinary'" label="运行命令">{{ nodeDetailData.command || '-' }}</el-descriptions-item>
-            <el-descriptions-item v-if="nodeDetailData.node_kind === 'ordinary'" label="运行参数">
-              {{ Array.isArray(nodeDetailData.command_args) ? nodeDetailData.command_args.join(' ') : '-' }}
-            </el-descriptions-item>
-            <el-descriptions-item v-else label="执行 Handler">
+            <el-descriptions-item v-if="nodeDetailData.node_kind !== 'ordinary'" label="执行 Handler">
               {{ nodeDetailData.execution?.handler || '-' }}
             </el-descriptions-item>
             <el-descriptions-item v-if="nodeDetailData.node_kind === 'ordinary'" label="关联组件" :span="2">
@@ -1324,8 +1305,6 @@ const formData = ref({
   description: '',
   type: '',
   version: '1.0.0',
-  command: 'csi-component',
-  command_args: ['main:run'],
   related_components: [],
   component_timeouts: {},
   default_configs: {},
@@ -1360,9 +1339,6 @@ const formRules = {
   ],
   version: [
     { required: true, message: '请输入版本号', trigger: 'blur' }
-  ],
-  command: [
-    { required: true, message: '请输入运行命令', trigger: 'blur' }
   ],
   related_components: [
     { 
@@ -1551,8 +1527,6 @@ const resetForm = () => {
     description: '',
     type: '',
     version: '1.0.0',
-    command: 'csi-component',
-    command_args: ['main:run'],
     related_components: [],
     component_timeouts: {},
     default_configs: {},
@@ -1580,8 +1554,6 @@ const loadNodeForEdit = async () => {
       description: d.description || '',
       type: d.type || '',
       version: d.version || '1.0.0',
-      command: d.command || 'csi-component',
-      command_args: Array.isArray(d.command_args) ? [...d.command_args] : ['main:run'],
       related_components: Array.isArray(d.related_components) ? [...d.related_components] : [],
       component_timeouts: d.component_timeouts && typeof d.component_timeouts === 'object'
         ? { ...d.component_timeouts }
@@ -1730,8 +1702,6 @@ const handleSubmit = async () => {
       description: formData.value.description || '',
       type: formData.value.type,
       version: formData.value.version,
-      command: formData.value.command || '',
-      command_args: formData.value.command_args || [],
       related_components: formData.value.related_components || [],
       component_timeouts: Object.fromEntries(
         (formData.value.related_components || []).map(componentId => [

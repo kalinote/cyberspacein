@@ -22,7 +22,7 @@ from app.schemas.constants import LOCAL_BACKEND, ActionFlowStatusEnum, Component
 from app.schemas.response import ApiResponseSchema
 from app.service.action import ActionInstanceService
 from app.service.component.auth import issue_component_bootstrap
-from app.service.component.catalog import LEGACY_DEFAULT, active_releases, read_catalog
+from app.service.component.catalog import active_releases, read_catalog
 
 router = APIRouter(prefix="/local", tags=["本机组件执行"])
 _HEARTBEAT = f"{settings.AUTH_REDIS_NAMESPACE}:local-executor:heartbeat"
@@ -43,7 +43,7 @@ class WorkerPoll(BaseModel):
 
 class Publication(BaseModel):
     component_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,100}$")
-    operation: Literal["activate", "disable", "crawlab"]
+    operation: Literal["activate", "disable"]
     expected_revision: int = Field(ge=0)
     version: str | None = Field(default=None, pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")
     sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
@@ -67,8 +67,6 @@ async def local_catalog():
         data={
             "versions": versions,
             "published": published,
-            "crawlab_enabled": settings.CRAWLAB_ENABLED,
-            "legacy_collectors": sorted(LEGACY_DEFAULT) if settings.CRAWLAB_ENABLED else [],
         }
     )
 
@@ -83,18 +81,10 @@ async def publish_component(body: Publication, request: Request):
     """
     if not settings.LOCAL_COMPONENT_CATALOG:
         return ApiResponseSchema.error(240425, "未启用本机组件")
-    if body.operation == "crawlab" and not settings.CRAWLAB_ENABLED:
-        return ApiResponseSchema.error(240425, "旧平台已关闭，请发布经过审核的本机版本")
     collection = get_mongodb().local_components
     current = await collection.find_one({"_id": body.component_id})
     if (current or {}).get("revision", 0) != body.expected_revision:
         return ApiResponseSchema.error(240425, "发布记录已变化，请刷新")
-    if (
-        body.operation == "crawlab"
-        and body.component_id.startswith("collector_")
-        and body.component_id.removeprefix("collector_") not in LEGACY_DEFAULT
-    ):
-        return ApiResponseSchema.error(240425, "旧采集入口未登记该站点，无法切回")
     changes = {"mode": body.operation, "release": None, "capabilities": []}
     if body.operation == "activate":
         try:

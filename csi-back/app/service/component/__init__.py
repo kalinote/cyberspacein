@@ -3,9 +3,6 @@ from typing import Any
 __all__ = [
     "cancel_component_run",
     "dispatch_component_run",
-    "get_components",
-    "inspect_component_run",
-    "run_component",
 ]
 
 
@@ -16,17 +13,11 @@ def __getattr__(name: str) -> Any:
     from app.service.component.service import (
         cancel_component_run,
         dispatch_component_run,
-        get_components,
-        inspect_component_run,
-        run_component,
     )
 
     exports = {
         "cancel_component_run": cancel_component_run,
         "dispatch_component_run": dispatch_component_run,
-        "get_components": get_components,
-        "inspect_component_run": inspect_component_run,
-        "run_component": run_component,
     }
     globals().update(exports)
     return exports[name]

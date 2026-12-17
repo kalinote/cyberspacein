@@ -24,6 +24,12 @@ def verified(release, cid, versions, environment=None):
     return bool(item and item.get("release") == release and item.get("approved") and item.get("tested"))
 
 
+PRODUCTION_SITES = {
+    "anwangxia", "ifeng_news", "javbus", "thepaper", "twitter", "wforum",
+    "bearblog", "huanqiu_news", "nytimes_cn_news", "sdm_bbs",
+}
+
+
 def inventory(db, versions, baseline, *, expected=None, worker=None):
     """分开统计旧平台在途任务、历史依赖、目录覆盖和待人工核查项。
 
@@ -36,9 +42,10 @@ def inventory(db, versions, baseline, *, expected=None, worker=None):
     Returns:
         返回阻断原因及历史统计，不读取业务输入或推断外部平台已排空。
     """
-    from app.core.config import settings
     from app.schemas.constants import COLLECTOR_COMPONENT_ID
-    from app.service.component.catalog import LEGACY_DEFAULT, _LEGACY_KEYWORD, require_local_components
+    from app.service.component.catalog import require_local_components
+
+    keyword_sites = {"anwangxia", "ifeng_news", "javbus", "thepaper", "twitter", "wforum"}
 
     ordinary = set(baseline)
     ordinary.update(db.action_nodes.distinct("related_components", {"is_deleted": {"$ne": True}}))
@@ -57,9 +64,9 @@ def inventory(db, versions, baseline, *, expected=None, worker=None):
         else:
             invalid.append(cid)
     gaps = {}
-    for site in sorted(LEGACY_DEFAULT):
+    for site in sorted(PRODUCTION_SITES):
         cid = "collector_" + site
-        required = {"default", "keyword"} if site in _LEGACY_KEYWORD else {"default"}
+        required = {"default", "keyword"} if site in keyword_sites else {"default"}
         row = active.get(cid)
         modes = set()
         if row:
@@ -70,7 +77,7 @@ def inventory(db, versions, baseline, *, expected=None, worker=None):
             gaps[site] = sorted(required - modes)
 
     runtime_lock = (worker or {}).get("environment")
-    counts = {"Crawlab": Counter(), "Scrapy": Counter()}
+    counts = {"组件": Counter(), "采集": Counter()}
     historical = Counter()
     fields = {
         "component_id": 1,
@@ -95,7 +102,7 @@ def inventory(db, versions, baseline, *, expected=None, worker=None):
         unfinished = run.get("status") not in {"succeeded", "failed", "cancelled", "timed_out"}
         if unfinished and (not local or not valid):
             unresolved_runs.append(str(run.get("_id", "未知")))
-        for target in ("Crawlab", "Scrapy") if group else ("Crawlab",):
+        for target in ("组件", "采集") if group else ("组件",):
             report = counts[target]
             if not local:
                 report["旧平台运行"] += 1
@@ -165,7 +172,7 @@ def inventory(db, versions, baseline, *, expected=None, worker=None):
                     )
                 if missing and not issue:
                     issue = "原执行平台或制品已不可用"
-                for target in ("Crawlab", "Scrapy") if group else ("Crawlab",):
+                for target in ("组件", "采集") if group else ("组件",):
                     if missing:
                         counts[target]["依赖旧平台或缺少制品的节点快照"] += 1
                     if unfinished and (missing or group):
@@ -174,8 +181,6 @@ def inventory(db, versions, baseline, *, expected=None, worker=None):
         if issue and unfinished:
             unresolved_actions.append({"行动": str(action.get("_id", "未知")), "原因": issue})
 
-    if settings.CRAWLAB_ENABLED:
-        blockers.append("未关闭旧平台开关")
     if invalid:
         blockers.append("部分生效版本缺少匹配的审核和试跑记录")
     if len(environments) != 1:
@@ -227,7 +232,7 @@ def inventory(db, versions, baseline, *, expected=None, worker=None):
             blockers.append("启用中的计划引用缺失的蓝图、节点或未发布组件")
 
     return {
-        "结论": "只读检查，仅统计 CSI 数据。上线前仍需确认旧平台已排空并完成业务验收",
+        "结论": "只读检查，仅统计 CSI 数据。上线前仍需完成业务验收",
         "阻断项": blockers,
         "生效记录异常": sorted(invalid),
         "与清单不符": sorted(mismatches),
@@ -235,20 +240,19 @@ def inventory(db, versions, baseline, *, expected=None, worker=None):
         "未结束的异常行动": {"总数": len(unresolved_actions), "示例": unresolved_actions[:20]},
         "需处理的计划": {"总数": len(schedules), "示例": schedules[:20]},
         "生效环境数": len(environments),
-        "Crawlab": {
-            "资源目录仍使用旧平台": settings.CRAWLAB_ENABLED and not settings.LOCAL_COMPONENT_RESOURCES,
+        "组件": {
             "普通组件未覆盖": sorted(ordinary - active.keys()),
             "历史运行按组件": dict(historical),
-            "计数": dict(counts["Crawlab"]),
+            "计数": dict(counts["组件"]),
             "另行核对": [
                 "平台实际在途任务",
                 "不可重放的旧记录已保留",
                 "执行环境、绑定和回滚演练",
             ],
         },
-        "Scrapy": {
+        "采集": {
             "站点缺少模式": gaps,
-            "计数": dict(counts["Scrapy"]),
+            "计数": dict(counts["采集"]),
             "另行核对": ["真实站点和登录态", "混选、固定代理和文件导出", "隔离队列投递与入库"],
         },
     }
@@ -276,13 +280,12 @@ if __name__ == "__main__":
         expected = worker = None
         if args.packages:
             from app.api.v1.endpoints.action.local import _HEARTBEAT
-            from app.service.component.catalog import LEGACY_DEFAULT
 
             raw = sys.stdin.buffer.read() if args.packages == "-" else Path(args.packages).read_bytes()
             rows = json.loads(raw.decode("utf-8-sig"))
             records = {row["component_id"]: row for row in rows}
             baseline = {cid for cid in records if not cid.startswith("collector_")}
-            required = baseline | {"collector_" + site for site in LEGACY_DEFAULT}
+            required = baseline | {"collector_" + site for site in PRODUCTION_SITES}
             if len(records) != len(rows) or len(baseline) != 7 or required - records.keys():
                 parser.error("清单必须包含 7 个基础组件和 10 个生产站点，不能有重复标识")
             expected = {cid: records[cid] for cid in required}

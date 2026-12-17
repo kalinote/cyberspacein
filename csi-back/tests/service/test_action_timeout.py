@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
@@ -306,7 +306,7 @@ async def test_dispatched_component_expires_when_sdk_never_initializes(monkeypat
     now = datetime.now()
     dispatched = SimpleNamespace(
         id="run-dispatched",
-        execution_backend="test",
+        execution_backend="local",
         platform_task_id="task-dispatched",
         attempt=1,
         status=ComponentRunStatusEnum.DISPATCHED,
@@ -322,7 +322,7 @@ async def test_dispatched_component_expires_when_sdk_never_initializes(monkeypat
     finish_run = AsyncMock(return_value=True)
     stop_run = AsyncMock(return_value=True)
     monkeypatch.setattr(ActionInstanceService, "finish_component_run", finish_run)
-    monkeypatch.setitem(component_service.BACKENDS, "test", SimpleNamespace(cancel=stop_run))
+    monkeypatch.setattr(action_service, "cancel_component_run", stop_run)
 
     assert await ActionInstanceService.expire_stale_component_runs() == 1
     result = finish_run.await_args.args[1]
@@ -331,7 +331,7 @@ async def test_dispatched_component_expires_when_sdk_never_initializes(monkeypat
     lease_guard = finish_run.await_args.kwargs["_active_run_filter"]
     assert set(lease_guard) == {"lease_expires_at"}
     assert now <= lease_guard["lease_expires_at"]["$lte"] <= datetime.now()
-    stop_run.assert_awaited_once_with("task-dispatched")
+    stop_run.assert_awaited_once_with(dispatched)
 
 
 @pytest.mark.asyncio
@@ -409,7 +409,7 @@ async def test_overall_timeout_stops_active_runs_and_cancels_future_nodes(monkey
         deadline_at=now - timedelta(seconds=1),
         start_at=now - timedelta(seconds=6),
     )
-    active_run = SimpleNamespace(id="run-1", execution_backend="test", platform_task_id="task-1")
+    active_run = SimpleNamespace(id="run-1", execution_backend="local", platform_task_id="task-1")
     action_updates = []
     component_updates = []
     node_updates = []
@@ -442,7 +442,7 @@ async def test_overall_timeout_stops_active_runs_and_cancels_future_nodes(monkey
         staticmethod(lambda _query: _FindMany(updates=node_updates)),
     )
     stop_run = AsyncMock(return_value=True)
-    monkeypatch.setitem(component_service.BACKENDS, "test", SimpleNamespace(cancel=stop_run))
+    monkeypatch.setattr(action_service, "cancel_component_run", stop_run)
     monkeypatch.setattr(ActionInstanceService, "cleanup_action_queues", AsyncMock())
 
     assert await ActionInstanceService.expire_stale_actions() == 1
@@ -452,7 +452,7 @@ async def test_overall_timeout_stops_active_runs_and_cancels_future_nodes(monkey
         ActionInstanceNodeStatusEnum.TIMEOUT,
         ActionInstanceNodeStatusEnum.CANCELLED,
     ]
-    stop_run.assert_awaited_once_with("task-1")
+    stop_run.assert_awaited_once_with(active_run)
 
 
 @pytest.mark.asyncio
@@ -685,161 +685,9 @@ async def test_timeout_predecessor_cancels_dependent_node(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_cancel_component_run_calls_platform_cancel_endpoint(monkeypatch):
-    component_run = SimpleNamespace(
-        id="run-1",
-        platform_task_id="platform-task-1",
-        dispatch_ref=None,
-    )
-    post = AsyncMock(return_value={"code": 0, "data": {}})
-    monkeypatch.setattr("app.service.component.backends.async_post", post)
-
-    assert await component_service.cancel_component_run(component_run) is True
-    assert post.await_args.args[0].endswith("/tasks/platform-task-1/cancel")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("status", "accepted"),
-    [
-        (ComponentRunStatusEnum.DISPATCHED, True),
-        (ComponentRunStatusEnum.RUNNING, True),
-        (ComponentRunStatusEnum.CANCELLED, False),
-    ],
-)
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_dispatch_lost_claim_does_not_submit_again(monkeypatch, status, accepted):
-    """未获得派发权时读取已有状态，不再提交第二个远程任务。"""
-    run = SimpleNamespace(id="run-1", action_id="action-1", component_id="component-1")
-    action = SimpleNamespace(status=ActionFlowStatusEnum.RUNNING)
-    monkeypatch.setattr(ActionInstanceModel, "find_one", AsyncMock(return_value=action))
-    lookup = Mock(side_effect=[_FindOne(modified_count=0), _FindOne(SimpleNamespace(status=status))])
-    monkeypatch.setattr(ComponentRunModel, "find_one", lookup)
-    submit = AsyncMock()
-    monkeypatch.setattr(component_service, "run_component", submit)
-
-    result = await component_service.dispatch_component_run(run, "csi-component", ["run", "main:run"])
-
-    assert result is accepted
-    submit.assert_not_awaited()
-    assert lookup.call_args_list[0].args[0] == {
-        "_id": run.id,
-        "status": ComponentRunStatusEnum.CREATED,
-        "cancel_requested": False,
-        "$or": [{"execution_backend": "crawlab"}, {"execution_backend": {"$exists": False}}],
-    }
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("backend", ["crawlab", "test"])
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_dispatch_assigns_sdk_startup_lease(monkeypatch, backend):
-    """领取时保存执行平台，提交给同一平台并设置启动租约。"""
-    now_before = datetime.now()
-    claim_updates = []
-    active_run = SimpleNamespace(
-        id="run-1",
-        action_id="action-1",
-        component_id="component-1",
-        status=ComponentRunStatusEnum.DISPATCHED,
-        cancel_requested=False,
-    )
-    component_run = SimpleNamespace(
-        id=active_run.id,
-        action_id=active_run.action_id,
-        component_id=active_run.component_id,
-        execution_backend=backend,
-    )
-
-    def find_component(query):
-        if query.get("status") == ComponentRunStatusEnum.CREATED:
-            return _FindOne(modified_count=1, updates=claim_updates)
-        return _FindOne(active_run)
-
-    monkeypatch.setattr(
-        ActionInstanceModel,
-        "find_one",
-        AsyncMock(
-            return_value=SimpleNamespace(status=ActionFlowStatusEnum.RUNNING)
-        ),
-    )
-    monkeypatch.setattr(
-        ComponentRunModel,
-        "find_one",
-        staticmethod(find_component),
-    )
-    monkeypatch.setattr(
-        component_service,
-        "run_component",
-        AsyncMock(return_value={"_id": "platform-task-1"}),
-    )
-
-    accepted = await component_service.dispatch_component_run(
-        component_run,
-        "csi-component",
-        ["run", "main:run"],
-    )
-
-    assert accepted is True
-    assert component_service.run_component.await_args.kwargs["execution_backend"] == backend
-    assert claim_updates[0]["$set"]["execution_backend"] == backend
-    lease_expires_at = claim_updates[0]["$set"]["lease_expires_at"]
-    expected_seconds = component_service.settings.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS
-    assert timedelta(seconds=expected_seconds - 1) <= lease_expires_at - now_before
-    assert lease_expires_at - now_before <= timedelta(seconds=expected_seconds + 1)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("receipt", "expected"),
-    [
-        ({"_id": "t1"}, "t1"),
-        ({"id": "t2"}, "t2"),
-        ({"task_id": "t3"}, "t3"),
-        (["t4"], "t4"),
-        ({"task_ids": ["t5"]}, "t5"),
-        ([{"_id": "t6"}], "t6"),
-        ("1234567890abcdef12345678", "1234567890abcdef12345678"),
-        (["t7", "t8"], None),
-        ({"_id": "batch", "task_ids": ["t7", "t8"]}, None),
-        ([], None),
-        ("success", None),
-    ],
-)
-@pytest.mark.usefixtures("legacy_crawlab")
-async def test_dispatch_binds_only_unambiguous_task_receipt(monkeypatch, receipt, expected):
-    """检查平台回执经适配器写回的任务 ID，不能从多任务或占位响应猜测。"""
-    run = SimpleNamespace(
-        id="run", action_id="action", component_id="component",
-        status=ComponentRunStatusEnum.DISPATCHED, cancel_requested=False,
-    )
-    updates = []
-    monkeypatch.setattr(
-        ActionInstanceModel, "find_one",
-        AsyncMock(return_value=SimpleNamespace(status=ActionFlowStatusEnum.RUNNING)),
-    )
-    monkeypatch.setattr(
-        ComponentRunModel, "find_one",
-        Mock(return_value=_FindOne(run, modified_count=1, updates=updates)),
-    )
-    monkeypatch.setattr(
-        "app.service.component.backends.async_post",
-        AsyncMock(return_value={"code": 0, "data": receipt}),
-    )
-    assert await component_service.dispatch_component_run(run, "csi-component", ["run", "main:run"])
-    assert updates[0]["$set"]["dispatch_ref"] == "component-run:run"
-    fields = updates[1]["$set"]
-    assert fields.get("platform_task_id") == expected
-    if expected:
-        assert fields["dispatch_ref"] == f"component-run:run:{expected}"
-    else:
-        assert "dispatch_ref" not in fields
-
-
-@pytest.mark.asyncio
 async def test_component_is_not_dispatched_after_action_timeout(monkeypatch):
     component_run = SimpleNamespace(
+        execution_backend="local",
         id="run-1",
         action_id="action-1",
         status=ComponentRunStatusEnum.CREATED,
@@ -856,16 +704,14 @@ async def test_component_is_not_dispatched_after_action_timeout(monkeypatch):
             return_value=SimpleNamespace(status=ActionFlowStatusEnum.TIMEOUT)
         ),
     )
-    run_component = AsyncMock()
-    monkeypatch.setattr(component_service, "run_component", run_component)
+    write = AsyncMock()
+    monkeypatch.setattr(ComponentRunModel, "find_one", write)
 
     accepted = await component_service.dispatch_component_run(
         component_run,
-        "csi-component",
-        ["run", "main:run"],
     )
 
     assert accepted is False
     assert component_run.status == ComponentRunStatusEnum.CANCELLED
     component_run.save.assert_awaited_once()
-    run_component.assert_not_awaited()
+    write.assert_not_awaited()

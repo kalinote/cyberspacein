@@ -15,16 +15,12 @@ test('按发布指针识别历史版本、候选版本与依赖变化', () => {
   assert.equal(c.status, '未试跑')
 })
 
-test('只有旧入口已登记的站点才提供切回操作', () => {
-  const versions = { collector_demo:{ '1.0.0':{ manifest:{ type:'collector', id:'demo' }, release:{} } } }
-  assert.equal(releases({ versions })[0].canFallback, false)
-  assert.equal(releases({ versions, legacy_collectors:['other'] })[0].canFallback, false)
-  assert.equal(releases({ versions, legacy_collectors:['demo'] })[0].canFallback, true)
-  const onlyLocal = releases({
-    versions: { ...versions, ordinary: { '1.0.0': { manifest: { type: 'component' }, release: {} } } },
-    crawlab_enabled: false, legacy_collectors: ['demo']
-  })
-  assert.deepEqual(onlyLocal.map(row => row.canFallback), [false, false])
+test('站点未发布时仅显示候选状态', () => {
+  const versions = { collector_demo:{ '1.0.0':{ manifest:{ type:'collector', id:'demo' }, release:{}, tested:{} } } }
+  const [row] = releases({ versions })
+  assert.equal(row.active, false)
+  assert.equal(row.status, '待发布')
+  assert.equal(row.rollback, false)
 })
 
 test('区分上游、容量、启动失败与租约失效', () => {

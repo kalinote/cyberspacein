@@ -1,10 +1,16 @@
 # CSI 行动调度、组件执行与采集器重构计划
 
-基线日期为 2026-12-17，计划版本为 1.35。P1～P7 合并上线，按[第 16 节手动部署和验收](#16-p1p7-首次手动部署与验收)执行。新版只用 CSI 自研平台，原库保留。当前已完成代码、离线回归及模拟发布，未部署到生产，旧环境仍需在实际验收通过后由管理员下线。前期文档按开发时间保留，若与本节或第 16 节冲突，以新部署说明为准。
+基线日期为 2026-12-17，计划版本为 1.36。P8 已部署并通过核心业务回归，沿用 CSI 已发布制品和原数据库。当前操作以[第 16 节部署和验收](#16-p1p8-首次手动部署与验收)为准，前期双平台设计、目录、开关和命令仅供查阅。
 
 ## 1. 后续开发从这里开始
 
 本文件记录长期目标、设计取舍和验收条件。恢复上下文时先读本节、阶段表和末尾交接记录，再检查当前源码、工作区未提交改动及项目协作规则。若实现与文档不符，先记录差异和依据。只有通过验收的工作才能标记完成。
+
+### P8 上线交接（2026-12-17）
+
+- 后端 API、调度、告警、前端、审核和执行服务均已更新。运行镜像为 2.19.0-2，SDK 为 2.19.0 构建 2。7 个基础组件与 10 个生产采集器沿用原发布摘要和绑定。上线核查无阻断项，启用计划保持 0。
+- 本地旧工程已删除。采集器在 `csi-collectors/`，回归测试使用固定样本。旧执行记录仅供查询，不再提供旧平台派发、凭证或回退。经用户授权，已从服务器卸载 Crawlab，删除专用容器、镜像、网络、数据目录及 1Panel 编排登记。旧库 crawlab 及其中 1,292 条结果按要求未备份即删除。共享 MongoDB 和 csi_db 保留，卸载前后均为 74 条行动、225 条组件运行及 17 条发布记录。卸载后 5 个 CSI 容器健康，部署核查无阻断项。
+- 普通行动、混合采集、HTML 处理和隔离写入均完成。混合采集时纽约时报中文网曾出现 TLS 连接中断，单站复测 20 条全部成功。测试队列和两份临时索引已清理。可在行动中搜索“P8验收-1217-d82a”。未逐站验证登录态，Bearblog 和向量分析仍按此前决定暂缓。
 
 ### 已确定的需求
 
@@ -187,6 +193,7 @@ PC 端以筛选、任务时间线、版本对比和样本检查为主。移动�
 | P5 管理界面与迁移 | PC 和移动端调度中心、上传、版本、审核、测试、回滚、规则采集器，逐步迁移剩余站点和组件 | 从平台新增站点无需修改后端。可定位失败版本并回退。所有原有站点能力有样本和下游对照 |
 | P6 AI 与旧平台退出 | AI 生成接入同一发布链路。分别核对 Crawlab 与 Scrapy 退出条件 | 生成结果须经验证和审核。两项退出独立验收，均不以 AI 功能完成作为下线前提 |
 | P7 自研平台全量部署 | 固定代理、离线审核、并发、请求重试、文件导出、旧任务拦截及上线核查 | 关闭旧入口，验证 7 个普通组件、10 个站点和 6 个关键词模式。部署检查与真实业务验收通过后恢复计划 |
+| P8 退出旧平台 | 删除旧派发、凭证、回退和命令配置，移除旧工程，采集器迁至 `csi-collectors/` | 核查历史记录、17 个生产版本和真实行动。验收后已按授权卸载旧服务并删除专用数据 |
 
 ### 必测回归场景
 
@@ -443,7 +450,7 @@ if ($LASTEXITCODE -ne 0) { throw "试跑失败" }
 ### 13.1 已落地的接口
 
 1. [采集器子包](../base_components_sdk/csi_base_component_sdk/collector) 与普通组件同属 `csi-base-component-sdk` 2.9.0。已构建并在 `base_components/.venv` 安装本地 wheel，SHA-256 为 `26169e3d710146a4c2efb41641a98ab744512d450ac41cd7c4f31e23f17fc743`。比较源码、wheel 和安装内容一致，pip check 通过。未安装新第三方依赖。HTML 解析按需使用共享环境已有的 beautifulsoup4。字符串列表构造器清单升至 1.0.1，业务代码不变，旧版 1.0.0 仍需原 2.8.0 环境。
-2. 站点包仅含 [manifest.json](../collectors/bearblog/manifest.json) 和 [collector.py](../collectors/bearblog/collector.py)。站点 ID 使用小写字母开头的小写字母、数字和下划线，总长不超过 64。原始清单无需提供组件 ID、命令或依赖安装脚本。导入时生成 `collector_<id>` 作为 P3 目录 ID。原采集节点仍使用 `694251b96d9534925bd9f6f3`，执行服务固定调用 `csi_base_component_sdk.collector.main:run`，无需再导入一个主爬虫包。
+2. 站点包仅含 [manifest.json](../csi-collectors/bearblog/manifest.json) 和 [collector.py](../csi-collectors/bearblog/collector.py)。站点 ID 使用小写字母开头的小写字母、数字和下划线，总长不超过 64。原始清单无需提供组件 ID、命令或依赖安装脚本。导入时生成 `collector_<id>` 作为 P3 目录 ID。原采集节点仍使用 `694251b96d9534925bd9f6f3`，执行服务固定调用 `csi_base_component_sdk.collector.main:run`，无需再导入一个主爬虫包。
 3. 同步 `collect(ctx)` 逐条产出文章字典。可读 `site`、`mode`、`sections`、`keywords`、`page_limit`、`start_time`、`end_time`。使用 `ctx.get(url)` 取得最终地址和 UTF-8 文本，`ctx.html(url)` 取得最终地址和解析文档。长循环调用 `ctx.raise_if_cancelled()`。首站仅支持 default 模式的发现栏目，保留文章字段与原去重算法。HTML 解析器的序列化可能影响复杂页面的原文和 UUID，扩大灰度前要补充对照样本。
 4. 每站最多 100 页、2000 次请求。请求间隔至少 1 秒，连接及读取超时 10 秒，单页上限 4 MiB，最多跟随 3 次重定向。只允许清单域名及子域的 HTTPS 443 请求，逐跳核对域名和实际连接地址。仅主域收到对应站点配置的 headers 与 cookies。接口约束不能隔离恶意 Python，仍需先审核代码。网络、浏览器或第三方资源有特殊要求的站点先保留旧入口。
 5. [统一入口](../base_components_sdk/csi_base_component_sdk/collector/main.py) 串行执行所选站点。输出去重后的队列使用同一条消息 ID，全部确认后才计数。正常结束零条允许成功，单站异常记录类型，全部失败、投递异常、取消或超时均中止。外层 Runner 独占 EOS 和 ABORT。保留旧汇总字段，增加每站耗时 `site_seconds`。
@@ -489,7 +496,7 @@ if ($LASTEXITCODE -ne 0) { throw "试跑失败" }
 ### 14.2 本地验证与制品
 
 1. 组件和采集器共用 `csi_base_component_sdk-2.10.0-py3-none-any.whl`，SHA-256 为 `805DFDF0185471CBEB37D4BDCD44053F8D2D558617C4E9FC10404775605FC129`。已安装到本地共享环境，包内 14 个 Python 文件与源码一致，pip check 通过。字符串列表构造器和 Bearblog 清单升至 1.1.0，新增条件构造器 1.0.0，保留原业务代码。
-2. [规则示例](../collectors/example_news) 将 manifest.json、rules.json 直接放在 ZIP 根目录，上传后使用[脱敏样本](../collectors/samples/example_news.json)。包和解压内容各限 8 MiB，样本限 1 MiB，仅允许普通值，采集样本禁止绑定输出。规则首版只支持默认文章模式，按 CSS 选择器解析链接、翻页、标题、正文和栏目。示例域名仅供离线测试，暂不支持时间范围。
+2. [规则示例](../csi-collectors/example_news) 将 manifest.json、rules.json 直接放在 ZIP 根目录，上传后使用[脱敏样本](../csi-collectors/samples/example_news.json)。包和解压内容各限 8 MiB，样本限 1 MiB，仅允许普通值，采集样本禁止绑定输出。规则首版只支持默认文章模式，按 CSS 选择器解析链接、翻页、标题、正文和栏目。示例域名仅供离线测试，暂不支持时间范围。
 3. 第 9.3 节回归共 912 通过。后端 429、前端 295、SDK 139、本机运行 8、旧采集 8、Bearblog 对照 2、媒体处理 19、实体验证存储 12。Windows 跳过 1 项 Linux 专用测试。规则示例和条件构造器通过真实子进程试跑。前端构建通过，模拟接口下以 1440 和 390 像素宽度检查运行详情、版本管理、上传和审核提交。
 
 ### 14.3 后续部署与验收
@@ -512,7 +519,7 @@ if ($LASTEXITCODE -ne 0) { throw "试跑失败" }
 |---|---|---|
 | [媒体处理器](../base_components/media_processor) | manifest.json、main.py、processor.py | 同目录 offline_sample.json 仅使用空媒体列表。另用本机回环服务验证实际下载、哈希和对象写入 |
 | [嵌入词向量生成](../base_components/content_embedding) | manifest.json、main.py、embedding.py | 同目录 offline_sample.json 验证空文本透传。另用本机模拟向量服务验证非空文本输出 |
-| [纽约时报中文网](../collectors/nytimes_cn_news) | manifest.json、collector.py | [两页样本](../collectors/samples/nytimes_cn_news.json)和[新旧对照](../collectors/test_nytimes_cn_news.py)。默认中国栏目，沿用旧栏目表，只支持默认模式，旧实现未按时间筛选。样本除采集时间外全部字段相同，包含正文、去重键及备用字段。其他 HTML 结构仍可能有序列化差异 |
+| [纽约时报中文网](../csi-collectors/nytimes_cn_news) | manifest.json、collector.py | [两页样本](../csi-collectors/samples/nytimes_cn_news.json)和[新旧对照](../csi-collectors/test_nytimes_cn_news.py)。默认中国栏目，沿用旧栏目表，只支持默认模式，旧实现未按时间筛选。样本除采集时间外全部字段相同，包含正文、去重键及备用字段。其他 HTML 结构仍可能有序列化差异 |
 
 两个普通组件保留旧业务代码。不得打包 .env、样本和凭据。审核模式拒绝 data_in，不注入服务配置。正式运行时仅在执行账户环境中配置 `CSI_COMPONENT_BINDINGS`，指向仓库和制品目录外的受限 JSON 文件绝对路径。顶层键是上传 ZIP 的完整 SHA-256，值是下列变量的字符串字典。新包需要单独授权，保留在途和可回滚版本的绑定。服务账户共享，仍只运行已审核的可信代码。
 
@@ -564,18 +571,18 @@ foreach ($name in 'html_analyze','data_verify_storage','data_storage') {
 
 | 候选包 | 支持范围 | 审核样本 |
 |---|---|---|
-| [凤凰网](../collectors/ifeng_news) 1.0.0 | 默认资讯及原有 10 个栏目、动态信息流翻页、关键词搜索、内嵌 JSON 正文回退 | [ifeng_news.json](../collectors/samples/ifeng_news.json) |
-| [暗网下](../collectors/anwangxia) 1.0.0 | 独家报道、关键词搜索、翻页、作者、标签和点赞数 | [anwangxia.json](../collectors/samples/anwangxia.json) |
+| [凤凰网](../csi-collectors/ifeng_news) 1.0.0 | 默认资讯及原有 10 个栏目、动态信息流翻页、关键词搜索、内嵌 JSON 正文回退 | [ifeng_news.json](../csi-collectors/samples/ifeng_news.json) |
+| [暗网下](../csi-collectors/anwangxia) 1.0.0 | 独家报道、关键词搜索、翻页、作者、标签和点赞数 | [anwangxia.json](../csi-collectors/samples/anwangxia.json) |
 
 - 两个 ZIP 位于 collectors/dist。重建时使用第 14.6 节的 pack 命令，将输入改为对应站点目录。每个包只含 manifest.json 和 collector.py。样本默认为 default，将 config.crawler_type 改为 keyword 可复测同一份样本的搜索路径。沿用旧实现，两站均无时间范围过滤。无效搜索响应或正文缺失会报告失败，避免把页面异常记为正常的空结果。
-- [新旧对照](../collectors/test_news_modes.py)对两站的两种模式各使用两页合成数据。除采集时间外，全部字段与原 Scrapy 回调一致，去重键通过下游校验器核对。覆盖页数上限、重复详情、外站过滤和异常搜索响应。未检查真实页面或实时接口的变化。
+- [新旧对照](../csi-collectors/test_news_modes.py)对两站的两种模式各使用两页合成数据。除采集时间外，全部字段与原 Scrapy 回调一致，去重键通过下游校验器核对。覆盖页数上限、重复详情、外站过滤和异常搜索响应。未检查真实页面或实时接口的变化。
 - 本机运行 12 项、管理与发布接口及组件路由 24 项、四站离线对照 8 项通过。另用临时 API 和真实审核进程试跑两个 ZIP，各预览两条记录。两站均启用时关键词任务可整组本机执行，混选尚未迁移的澎湃新闻时整组走 Crawlab。发布、回滚及真实队列验收仍按第 13～14 节执行。
 - 尚余 wforum、thepaper、huanqiu_news、sdm_bbs、twitter、javbus。下一批先核对世界论坛网的 GBK 搜索参数、响应编码和澎湃新闻的 JSON POST 请求需求。SDK 2.10.0 当前仅支持 HTTPS GET 和 UTF-8 响应。升级前同步评估环境锁、旧制品回滚和队列输出协议。
 
 ### 14.8 P5 中文编码和 JSON 分页（2026-12-16）
 
-- [世界论坛网](../collectors/wforum) 1.0.0 支持原三个栏目及关键词搜索。搜索参数按 GBK 编码，详情时间缺失时取列表时间。[样本](../collectors/samples/wforum.json)覆盖两页和两种入口。沿用旧版行为，GBK 不可表示的关键词字符会被忽略。
-- [澎湃新闻](../collectors/thepaper) 1.0.0 支持要闻及关键词搜索。[样本](../collectors/samples/thepaper.json)覆盖同一 URL 上不同的 JSON 请求体。栏目翻页需要 hasNext 和 startTime，搜索指定页数时沿用旧版按页数继续的逻辑。时间戳按执行机本地时区转换，切换前核对与旧执行机一致，否则日期与去重键会变化。
+- [世界论坛网](../csi-collectors/wforum) 1.0.0 支持原三个栏目及关键词搜索。搜索参数按 GBK 编码，详情时间缺失时取列表时间。[样本](../csi-collectors/samples/wforum.json)覆盖两页和两种入口。沿用旧版行为，GBK 不可表示的关键词字符会被忽略。
+- [澎湃新闻](../csi-collectors/thepaper) 1.0.0 支持要闻及关键词搜索。[样本](../csi-collectors/samples/thepaper.json)覆盖同一 URL 上不同的 JSON 请求体。栏目翻页需要 hasNext 和 startTime，搜索指定页数时沿用旧版按页数继续的逻辑。时间戳按执行机本地时区转换，切换前核对与旧执行机一致，否则日期与去重键会变化。
 - 两站均使用采集协议 1.1。原协议 1.0 继续默认使用 UTF-8 GET。新协议可在 get 或 html 指定 `encoding="auto-cn"`，识别响应头中的 GB2312、GBK 和 GB18030，其他响应先尝试 UTF-8，再尝试 GB18030。调用 `ctx.post_json(url, payload)` 只允许 JSON 对象，限制请求体 64 KiB，拒绝重定向，沿用域名、地址、频率、取消和响应大小检查。离线样本中每个 POST 地址映射到 request、response 对象对的数组，按完整请求体精确匹配，字段顺序不影响匹配。缺失和重复匹配都报错。
 - SDK 2.11.0 wheel 的 SHA-256 为 `A36826EAFA0C2121BD5C1FEF8C2DEDF0C27BFDCCFA014DD687D43BB5E1C5C477`，14 个 Python 文件与源码及本地共享环境一致，pip check 通过。未增加第三方依赖。
 
@@ -616,7 +623,7 @@ foreach ($name in 'html_analyze','data_verify_storage','data_storage') {
 - Twitter 默认模式兼容 `tweet_ids`、`tweet_urls`，支持贴文去重和时间筛选。关键词模式保留 `search_query_id`、`search_product`、`search_features`、长文、游标分页和跨关键词去重。媒体按旧格式输出原图、视频及封面清单。协议 1.3 增加 `post` 输出，审核预览展示正文摘要。
 - Twitter 关键词任务的本机运行需要 `resources_config.twitter.headers.Authorization` 和有效登录 Cookie（auth_token、ct0）。新制品不内置旧网页客户端授权头。缺少授权头的旧站点组合在派发前整组回退 Crawlab。已选本机但登录态无效时该站失败，不自动向旧平台重复投递。公开详情请求不携带主站凭据。离线样本不需要真实授权。
 - Javbus 兼容原版块与关键词表单搜索，连续关键词提交至少间隔 90 秒。主帖 parent_id 沿用主题编号，普通回复指向主帖，点评指向被点评楼层。协议 1.3 允许主帖指向主题或自身，1.2 校验保持原样。列表与主题分页分别受页数和总请求预算约束，需核对历史长主题的覆盖范围。
-- 协议 1.3 的会话只向清单首域名发送平台凭据并更新 Cookie。表单 POST 仅允许同站 302/303 转为 GET，禁止重放。相同地址的离线样本使用 `get` 保存页面，`post` 保存按 request 匹配的 response 列表，见 [论坛样本](../collectors/samples/javbus.json)。
+- 协议 1.3 的会话只向清单首域名发送平台凭据并更新 Cookie。表单 POST 仅允许同站 302/303 转为 GET，禁止重放。相同地址的离线样本使用 `get` 保存页面，`post` 保存按 request 匹配的 response 列表，见 [论坛样本](../csi-collectors/samples/javbus.json)。
 - 共享环境 SDK 2.13.0 wheel 的 SHA-256 为 `C78D2304C6948D7456CA343185D0B1DD08D562E132E93C1C5B1705208AE646F6`。源码、wheel 和安装副本的 14 个 Python 文件一致，pip check 通过，未引入第三方依赖。
 
 | SDK 2.13.0 配套候选制品 | 版本 |
@@ -647,7 +654,7 @@ foreach ($name in 'html_analyze','data_verify_storage','data_storage') {
 
 - 在 AI 生成规则中勾选多页，PC 端并排提供两页列表，移动端增加独立的第二页输入步骤。首页须含唯一的下一页链接，列表片段应去掉菜单和无关链接。模型仍只接收匿名统计，额外选择下一页编号。分页链接与文章链接重叠时拒绝生成。
 - 两页共用地址映射，同一文章跨页重复出现时保留同一占位地址，预期覆盖片段中的全部同站非分页链接。生成样本最多含 100 个不同文章地址，共用一份详情结构。它只能验证结构，发布前仍需替换成有差异的脱敏详情并填写内容预期。试跑两页不限制实际执行时的采集页数。
-- 审核样本可参考 [规则示例](../collectors/samples/example_news.json)。在 config 中设置 `rule_expectations.pages` 为顺序明确的完整列表页地址数组，`articles` 为详情地址到预期对象的映射。空对象只检查地址和非空内容，`title` 校验完整标题，`contains` 校验正文包含文字。适用于离线规则采集器，支持 1～100 页和 1～1000 篇，受 1 MiB 审核样本上限约束。AI 分页草稿审核要求保留至少两页预期。旧样本不声明预期时沿用原流程。
+- 审核样本可参考 [规则示例](../csi-collectors/samples/example_news.json)。在 config 中设置 `rule_expectations.pages` 为顺序明确的完整列表页地址数组，`articles` 为详情地址到预期对象的映射。空对象只检查地址和非空内容，`title` 校验完整标题，`contains` 校验正文包含文字。适用于离线规则采集器，支持 1～100 页和 1～1000 篇，受 1 MiB 审核样本上限约束。AI 分页草稿审核要求保留至少两页预期。旧样本不声明预期时沿用原流程。
 - 实际试跑对照全部记录，预览仍只显示前三条。漏采、误采、页序异常、标题或正文不符均阻止登记试跑通过。重复文章链接按去重次数提示，不单独判失败。审核详情最多展示前 20 项问题和 10 个重复地址，省略查询参数。失败后修改样本或规则，重新提交审核。
 - 本地通过 SDK 145、前端 297、后端 39、运行服务 12、十站对照 16 项。Windows 跳过 1 项 Linux 专用测试。前端构建成功，Chromium 使用模拟接口在 390 和 1440 像素宽度验证分页表单。模拟模型和真实审核进程验证两页去重、拒绝缺失预期的分页提交，以及第四篇内容错误、第五篇漏采和导航误采均阻止进入发布目录。未使用真实模型、站点或生产服务。
 
@@ -869,25 +876,29 @@ SDK 2.16.0 wheel SHA-256 为 `1DD59E9774D3E80E9BDDF44876DA6F82FC858F420385C90F7D
 
 本次增量先更新 csi-back API，再更新 csi-front。核查脚本随源码使用。共享 SDK 2.18.0、审核和执行服务及第 15.10 节制品无需因本次改动重发。首次上线仍需汇总 P1～P6 的服务、配置、制品和绑定。Crawlab 与 Scrapy 分开验收，两者当前均保留。未完成对应环境核对前不清除旧凭据、历史版本、兼容逻辑或回退入口。
 
-## 16. P1～P7 首次手动部署与验收
+<a id="16-p1p7-首次手动部署与验收"></a>
+
+## 16. P1～P8 首次手动部署与验收
 
 本节适用于保留原数据库、其余行动系统全量重部署的单机环境。**只启用 CSI 自研平台**。第 9～15 节记录历史方案，旧版本号、双平台回退和分批切换步骤不适用于本次部署。维护期间保持计划和外部触发关闭。操作顺序为备份、排空旧系统、启动新 API、审核与执行服务、上传及发布、检查放行、启动调度和告警、业务验收、恢复计划。
+
+**从 P7 升级到 P8。** 确认无在途任务，记录当前计划状态，备份三个部署目录、配置与镜像。替换后端源码目录并移除旧平台地址、令牌和切换开关。保留数据库、制品、绑定、运行记录和业务配置。设置 CSI_RUNTIME_TAG 为 2.19.0-2，构建后端和组件镜像。对比 packages.json 与已发布版本及摘要，未变化的制品不重复上传、审核或发布。依次更新 API、执行与审核服务、调度和告警、前端静态文件。运行两项部署检查和隔离的采集写入测试，核对历史详情，保持原计划启停状态。旧节点的命令字段不再使用，组件入口由发布制品定义。旧执行计划不能直接重试，需从蓝图新建。
 
 ### 16.1 交付内容
 
 | 目录或文件 | 需要执行的操作 |
 |---|---|
-| `dist/csi-action-P1-P7-2.19.0-1.zip` | 首次部署只需这一份。包含后端镜像构建上下文、组件系统、前端静态文件、手册、清单、空白绑定、18 个上传包及配套样本 |
-| `dist/csi-component-runtime-2.19.0-1.zip` | 仅需单独构建组件服务时使用。与完整包内的同名项目逐文件一致，无需重复部署 |
+| `dist/csi-action-P1-P8-2.19.0-2.zip` | 首次部署只需这一份。包含后端镜像构建上下文、组件系统、前端静态文件、中文手册 DEPLOY.txt、清单、空白绑定、18 个上传包及配套样本 |
+| `dist/csi-component-runtime-2.19.0-2.zip` | 仅需单独构建组件服务时使用。与完整包内的同名项目逐文件一致，无需重复部署 |
 | `csi-back/` | 构建 `csi-back-api`、`csi-action-scheduler`、`csi-alert-worker`。三者共用后端代码和配置，先启动 API |
 | `csi-component-runtime/` | 单独构建镜像，分别运行一个 `csi-component-review` 和一个 `csi-component-executor`。前者无网络，后者领取在线任务并启动独立子进程 |
 | `csi-front/dist/` | 整体替换静态资源，配置单页路由回退。桌面端和手机端共用一次构建。请先核对第 16.4 节中打包时使用的地址 |
 | `uploads/`、`samples/`、`packages.json` | 按清单逐个导入 7 个普通组件和 10 个生产站点。`example_news` 仅为规则示例。审核必须由可信管理员完成 |
 | `bindings.example.json` | 5 个需要外部服务的组件按本次 ZIP 的 SHA-256 授权。模板不含业务凭证 |
 
-两个 Compose 项目独立构建和升级，部署在同一 Docker 主机，通过宿主机内网 IP 和发布端口通信，共用少数挂载目录。后端负责蓝图、计划、权限、版本启用、运行状态及统计。执行服务独立维护制品和共享环境。组件镜像随附 `csi_base_component_sdk-2.19.0-1-py3-none-any.whl`，SHA-256 为 `048486762b202760efc27b62f58adbbf9b13b1881eb2a1a86da1e72b38db6b93`。无需在后端或宿主机另装 SDK，不安装 Crawlab、Scrapy 或旧系统服务单元。
+两个 Compose 项目独立构建和升级，部署在同一 Docker 主机，通过宿主机内网 IP 和发布端口通信，共用少数挂载目录。后端负责蓝图、计划、权限、版本启用、运行状态及统计。执行服务独立维护制品和共享环境。组件镜像随附 `csi_base_component_sdk-2.19.0-2-py3-none-any.whl`，SHA-256 为 `e0b38e1330827ddf8f45b7d36feed1f06d12a843102c95f36e4f277cceabbb50`。无需在后端或宿主机另装 SDK，不安装 Crawlab、Scrapy 或旧系统服务单元。
 
-源码中暂保留 `collectors/` 和 `csi_crawler/`，供上线核对、旧数据说明及后续清理。新部署不依赖这两个源码目录，也无需启动常驻爬虫。站点按审核后的 ZIP 加载。`snapshot` 没有原组件目录映射，不在 7 个基础组件内。若实际库中另有自定义组件或站点，须先补齐并验证。
+采集器源码和离线样本位于目录 csi-collectors/，旧爬虫工程已删除。站点按审核后的 ZIP 加载，无需在服务器上放置源码目录或启动常驻爬虫。`snapshot` 没有原组件目录映射，不在 7 个基础组件内。若实际库中另有自定义组件或站点，须先补齐并验证。
 
 ### 16.2 上线前检查
 
@@ -898,7 +909,7 @@ SDK 2.16.0 wheel SHA-256 为 `1DD59E9774D3E80E9BDDF44876DA6F82FC858F420385C90F7D
 - [ ] 人工核对旧蓝图输入。`proxy_url` 及站点 `proxy` 留空或与固定出口相同，清除其他代理地址。将文件输出改为专用目录下的相对路径。显式指定业务队列的配置应改接 Reference 输出。核对 Twitter 关键词授权、文件存储目标、历史自定义启动命令及下游绑定。运行时只执行已审核入口，不执行蓝图中的任意命令。
 - [ ] 首次业务测试使用隔离队列、测试索引和独立导出文件。若单独搭建预演环境，使用不同的 MongoDB 数据库、Redis 库、RabbitMQ vhost、存储目录及发布端口，不让副本调度器扫描生产计划。调度键并非全部受认证命名空间隔离。
 
-以下按 Linux、Docker Engine、Compose V2、PowerShell 7.3 以上编写。命令在同一管理员会话中执行，原生工具失败时停止。将完整包解压到新的暂存目录，先在该目录核对内容。不能覆盖原 `.env`、`data/` 或已填写的绑定。
+以下按 Linux、Docker Engine、Compose V2、PowerShell 7.3 以上编写。命令在同一管理员会话中执行，原生工具失败时停止。将完整包解压到新的私有暂存目录，先在该目录核对内容。解压公开构建文件时使用 umask 022，确认目录为 755、源码与静态文件为 644，供非 root 账号读取。真实配置和凭据单独保管，不放宽权限。不能覆盖原 `.env`、`data/` 或已填写的绑定。
 
 ```powershell
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -966,14 +977,12 @@ install -m 0600 -o 10002 -g 10001 bindings.example.json "$root/bindings/bindings
 
 | 配置 | 取值和检查方法 |
 |---|---|
-| `CRAWLAB_ENABLED` | 后端设为 `false`，缺省值也是 false。无需 `CRAWLAB_BASE_URL` 或 `CRAWLAB_TOKEN`。旧地址或凭证残留不会自动启用旧平台。兼容开关只能由部署配置修改 |
-| `LOCAL_COMPONENT_RESOURCES` | 后端设为 `true`。关闭旧平台时，即便原配置为 false，也只读本机组件目录和运行统计。空目录须先发布 |
 | `CSI_COMPONENT_ROOT` | 同一宿主机数据根，默认 `/srv/csi-components`。不要把它配置为旧工程目录 |
 | `LOCAL_EXECUTOR_IP` | 后端 Compose 默认使用 `docker-host`，无需填写。只允许配置的宿主机 IP 或 API 容器的默认网关作为来源，且必须提供正确的执行器令牌。若实际转发来源不同，可在后端 `.env` 明确指定经核实的单个来源 IP 并重新创建 API，覆盖自动识别 |
 | `API_V1_STR` | 默认 `/api/v1`。前缀以单个正斜线开始，与后端路由一致 |
 | `LOCAL_EXECUTOR_TOKEN` | 两套服务使用同一份独立随机值，推荐 32 随机字节转 64 位十六进制，至少 32 个非空白可打印 ASCII 字符。审核服务不接收 |
 | `LOCAL_COMPONENT_CATALOG`、`LOCAL_COMPONENT_INBOX` | Compose 自动设置。API 只读挂载 `/app/component-catalog`，读写挂载 `/app/component-inbox`。调度器从数据库读取生效记录，无需加载站点源码 |
-| `CSI_RUNTIME_TAG` | 组件项目必填，模板已填写 `2.19.0-1`（SDK 2.19.0，第 1 次修订构建）。Compose 用同一值设置两个服务的镜像标签，并传给 Dockerfile 选择本地 SDK wheel。须与随包版本及构建号完全一致。使用旧 `.env` 时检查此项，避免终端中的同名变量覆盖它 |
+| `CSI_RUNTIME_TAG` | 组件项目必填，模板已填写 `2.19.0-2`（SDK 2.19.0，第 2 次修订构建）。Compose 用同一值设置两个服务的镜像标签，并传给 Dockerfile 选择本地 SDK wheel。须与随包版本及构建号完全一致。使用旧 `.env` 时检查此项，避免终端中的同名变量覆盖它 |
 | `CSI_EXECUTOR_CAPACITY` | 仅组件项目设置，默认 `2`。单执行服务最多同时运行 1～32 个组件进程 |
 | `ACTION_SCHEDULER_POLL_SECONDS`、`ACTION_SCHEDULER_BATCH_SIZE`、`ACTION_SCHEDULER_LOCK_SECONDS`、`ACTION_SCHEDULER_HEARTBEAT_TTL_SECONDS` | 默认依次为 10、100、30、30。`ACTION_TIMEOUT_CHECK_INTERVAL_SECONDS` 默认 1 秒 |
 | `COLLECTOR_AI_MODEL_ID` | 可留空。启用 AI 时配置 `agent_models._id`，核对模型地址、密钥和模型名。AI 生成物仍经人工审核和离线试跑 |
@@ -1069,7 +1078,7 @@ docker compose exec -T csi-component-executor python -m pip check
 |---|---|---|
 | `GET /api/v1/action/local/status` | `enabled=true`、`online=true`，有执行环境摘要，空闲时 waiting 为零 | 403 查 API 访问日志中的来源 IP、令牌。连接失败查 SERVER_HOST、SERVER_PORT、前缀和宿主机防火墙 |
 | `GET /api/v1/action/local/uploads` | `enabled=true`、`online=true`。启用模型后检查 `ai_enabled` | staging 挂载、组权限、审核心跳，超过 90 秒未更新显示离线 |
-| `GET /api/v1/action/local/catalog` | `crawlab_enabled=false`、`legacy_collectors=[]`，首次允许空目录 | catalog 目录挂载、权限与环境开关 |
+| `GET /api/v1/action/local/catalog` | 返回版本列表 versions 和发布记录 published，首次允许空目录 | catalog 目录挂载及读取权限 |
 | PC 与手机 | 可信管理员可访问基础组件、采集器、上传审核。无切回旧平台按钮。运行筛选仍可查旧平台历史 | 路由、访问权限、静态缓存和 API 地址 |
 
 ### 16.7 上传、试跑、发布和放行
@@ -1135,7 +1144,7 @@ docker compose logs --tail 80 csi-action-scheduler csi-alert-worker
 | [ ] 发布与回滚 | PC 与手机查看审核、版本、日志和失败复测。同版本不同内容、未试跑和无授权发布应被拒绝。使用测试制品演练同环境回滚，历史行动保留原制品快照 |
 | [ ] AI 可选 | 已配置模型时使用脱敏公开样本，检查 HTML、JSON 和组合模板的生成、固定查询参数、分页停止、请求上限、对照和失败复测。未配置模型不影响已有站点运行 |
 
-验收通过后，逐个核对原计划的蓝图、目标站点、版本及绑定。先恢复一条低风险计划，确认触发时间、下游写入和日志，再恢复其他计划、手动入口和外部触发。再次运行两项部署检查，记录剩余警告。保留旧系统可恢复备份，确认业务运行稳定后再清理旧兼容代码、旧环境及 Crawlab。上述清理不属于本次部署。
+验收通过后，逐个核对原计划的蓝图、目标站点、版本及绑定。先恢复一条低风险计划，确认触发时间、下游写入和日志，再恢复其他计划、手动入口和外部触发。再次运行两项部署检查，记录剩余警告。旧服务继续停机并关闭自动重启，保留其容器、数据和备份。卸载须另行确认。
 
 ### 16.9 故障处理与回滚
 
@@ -1145,7 +1154,7 @@ docker compose logs --tail 80 csi-action-scheduler csi-alert-worker
 - 启动时报挂载缺失或拒绝访问，检查 UID、GID、目录组继承、只读挂载、SELinux 和文件属主。审核无网络，不应挂载业务凭证。变更组件 `.env` 中的采集配置后重新创建执行容器。调整 `bindings.json` 时核对 SHA-256 与权限，避免在途版本失去授权。
 - 如需整体回退，在维护窗口排空新任务，停止新调度和触发来源，再按保留的版本成套恢复 API、前端、执行环境和配置，核对队列和数据库一致性后只恢复一个调度负责人。旧系统仅作为人工灾备选项，不会由新系统自动接管或回退。禁止以删除行动、队列、索引或数据库方式消除核查项。
 
-**后续维护。** 制作新版 SDK 交付包时，将可信的新 wheel 放入 `csi-component-runtime/`，同步更新该目录下的 `sdk.sha256`（仅填写文件 SHA-256 小写十六进制值）和 `.env.example` 中的 `CSI_RUNTIME_TAG`。依赖版本变化时同时更新共享环境及普通组件清单声明的 SDK 依赖。仅修订构建时，使用 wheel 数字构建号（本次为 `bdist_wheel --build-number 1`）。共享环境锁记录依赖版本，不区分构建号，需另行保留镜像标签及 wheel 摘要。更新已有部署时，先确认执行器空闲，保留原镜像、构建文件和配置以便回退，更新组件目录及其 `.env` 中的 `CSI_RUNTIME_TAG`，只重建组件镜像并更新两个组件服务，再执行 `check-deployment`。部署时使用随包摘要，无需自行生成。已在完整源码工作区构建好前端并更新同版 SDK 后，可从工作区根目录重新生成交付包。下面是 Windows 开发机命令，要求已安装项目现有共享虚拟环境。打包仅收录构建输入、脱敏样本和空白模板，拒绝覆盖同名压缩包，生成后仍须检查包内配置、摘要和试跑结果。制品 ZIP 在任何改动后都要重新打包并核对绑定。
+**后续维护。** 制作新版 SDK 交付包时，将可信的新 wheel 放入 `csi-component-runtime/`，同步更新该目录下的 `sdk.sha256`（仅填写文件 SHA-256 小写十六进制值）和 `.env.example` 中的 `CSI_RUNTIME_TAG`。依赖版本变化时同时更新共享环境及普通组件清单声明的 SDK 依赖。仅修订构建时，使用 wheel 数字构建号（本次为 `bdist_wheel --build-number 2`）。共享环境锁记录依赖版本，不区分构建号，需另行保留镜像标签及 wheel 摘要。更新已有部署时，先确认执行器空闲，保留原镜像、构建文件和配置以便回退，更新组件目录及其 `.env` 中的 `CSI_RUNTIME_TAG`，只重建组件镜像并更新两个组件服务，再执行 `check-deployment`。部署时使用随包摘要，无需自行生成。已在完整源码工作区构建好前端并更新同版 SDK 后，可从工作区根目录重新生成交付包。下面是 Windows 开发机命令，要求已安装项目现有共享虚拟环境。打包仅收录构建输入、脱敏样本和空白模板，拒绝覆盖同名压缩包，生成后仍须检查包内配置、摘要和试跑结果。制品 ZIP 在任何改动后都要重新打包并核对绑定。
 
 ```powershell
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8

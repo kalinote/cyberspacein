@@ -26,7 +26,6 @@ export function makeResourceDraft(kind, data = {}) {
   }
   return {
     name: copy.name || '', description: copy.description || '', type: copy.type || '', version: copy.version || '1.0.0',
-    command: copy.command || 'csi-component', command_args: Array.isArray(copy.command_args) ? copy.command_args : ['main:run'],
     related_components: Array.isArray(copy.related_components) ? copy.related_components : [], component_timeouts: copy.component_timeouts && typeof copy.component_timeouts === 'object' ? copy.component_timeouts : {}, default_configs: copy.default_configs && typeof copy.default_configs === 'object' ? copy.default_configs : {},
     handles: (copy.handles || []).map(handle => ({ id: handle.id || '', type: handle.type || '', relabel: handle.relabel || '', position: handle.position || '', custom_style: handle.custom_style && typeof handle.custom_style === 'object' ? handle.custom_style : {} })),
     inputs: (copy.inputs || []).map(input => ({ name: input.name || '', type: input.type || '', position: input.position || 'center', label: input.label || '', description: input.description || '', required: Boolean(input.required), options: Array.isArray(input.options) ? input.options : [], custom_style: input.custom_style && typeof input.custom_style === 'object' ? input.custom_style : {}, custom_props: input.custom_props && typeof input.custom_props === 'object' ? input.custom_props : {}, default: input.default == null ? '' : String(input.default) })),
@@ -50,7 +49,7 @@ export function validateResourceDraft(kind, draft) {
     return null
   }
   if (!draft.name.trim() || !draft.type || !draft.version.trim()) return { step: 0, message: '请填写节点名称、类型和版本号' }
-  if (!draft.command.trim() || !draft.related_components.length) return { step: 1, message: '请填写运行命令并至少选择一个关联组件' }
+  if (!draft.related_components.length) return { step: 1, message: '请至少选择一个关联组件' }
   for (const [index, handle] of draft.handles.entries()) {
     if (!handle.id || !handle.type || !handle.position) return { step: 2, index, message: `请补全接口 ${index + 1} 的接口、方向和位置` }
   }
@@ -80,7 +79,7 @@ export function resourcePayload(kind, draft) {
   }
   return {
     name: draft.name, description: draft.description || '', type: draft.type, version: draft.version,
-    command: draft.command || '', command_args: draft.command_args || [], related_components: draft.related_components || [],
+    related_components: draft.related_components || [],
     component_timeouts: Object.fromEntries(draft.related_components.map(id => [id, Number(draft.component_timeouts[id]) || 0])),
     default_configs: draft.default_configs || {},
     handles: draft.handles.map(handle => ({ id: handle.id, type: handle.type, position: handle.position,

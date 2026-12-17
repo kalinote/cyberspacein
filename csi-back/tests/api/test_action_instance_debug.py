@@ -289,6 +289,25 @@ async def test_action_list_returns_debug_flag_with_old_action_fallback(
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resource", [None, {"site": "news"}])
+async def test_action_detail_optional_resource(monkeypatch, resource):
+    """未填写资源的蓝图可查看详情，已填写的资源原样保留。"""
+    action = SimpleNamespace(
+        id="action-1", status=ActionFlowStatusEnum.COMPLETED,
+        execution_plan_snapshot=SimpleNamespace(nodes=[]), nodes_id=[], finished_nodes_instance=[],
+        implementation_period=0, start_at=None, paused_at=None, finished_at=None,
+        duration=1, progress=100, schedule_id=None, schedule_name=None, schedule_priority=5,
+        scheduled_for=None, created_at=None,
+    )
+    graph = SimpleNamespace(nodes=[], edges=[], viewport=SimpleNamespace(x=0, y=0, zoom=1))
+    blueprint = SimpleNamespace(name="验收", description="", resource=resource, graph=graph)
+    monkeypatch.setattr(ActionInstanceModel, "find_one", AsyncMock(return_value=action))
+    monkeypatch.setattr(ActionInstanceService, "get_action_blueprint", AsyncMock(return_value=blueprint))
+    response = await instance_endpoint.get_action_detail(action.id)
+    assert response.data.resource == (resource or {})
+
+
 def test_action_node_detail_preserves_fractional_progress() -> None:
     """节点详情保留组件上报的小数进度。"""
     detail = ActionNodeDetailResponse(

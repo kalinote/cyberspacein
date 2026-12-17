@@ -1,7 +1,7 @@
 """管理页面写入、删除保护与修订冲突回归测试。"""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from pydantic import ValidationError
@@ -117,10 +117,12 @@ async def test_history_delete_guards_and_scope(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("legacy_crawlab")
 async def test_component_without_runs(monkeypatch):
     """未运行过的组件也能查看详情。"""
-    monkeypatch.setattr(resource, "get_components", AsyncMock(return_value=[{"_id": "c1", "name": "组件", "stat": None}]))
+    db = MagicMock()
+    db.local_components.find.return_value.__aiter__.return_value = [{"_id": "collector_demo"}]
+    db.component_runs.aggregate.return_value.__aiter__.return_value = []
+    monkeypatch.setattr(resource, "get_mongodb", lambda: db)
     page = await resource.get_base_components(PageParamsSchema())
     assert page.items[0].total_runs == 0
     assert page.items[0].last_run_at is None

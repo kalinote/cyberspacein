@@ -468,7 +468,7 @@ async def get_action_detail(action_id: str):
             "scheduling_mode",
             ActionSchedulingModeEnum.BARRIER,
         ),
-        resource=blueprint.resource,
+        resource=blueprint.resource or {},
         implementation_period=action_instance.implementation_period,
         start_at=action_instance.start_at,
         paused_at=action_instance.paused_at,

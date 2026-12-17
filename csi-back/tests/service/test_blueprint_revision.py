@@ -174,13 +174,7 @@ async def test_publish_hash_includes_runtime_definition_snapshot(
         target="测试",
         graph=graph,
     )
-    definition = ActionNodeModel.model_validate(
-        {
-            **_snapshot(name="组件节点"),
-            "command": "runner-one",
-            "command_args": ["main:run"],
-        }
-    )
+    definition = ActionNodeModel.model_validate(_snapshot(name="组件节点"))
     standalone = BlueprintExecutionPlan(
         plan_schema_version=2,
         invocation_mode=ActionInvocationModeEnum.STANDALONE,
@@ -229,7 +223,7 @@ async def test_publish_hash_includes_runtime_definition_snapshot(
     monkeypatch.setattr(ActionBlueprintModel, "save", save)
 
     await BlueprintRevisionService.publish(blueprint)
-    definition.command = "runner-two"
+    definition.component_timeouts = {"component-1": 90}
     await BlueprintRevisionService.publish(blueprint)
     blueprint.default_scheduling_mode = ActionSchedulingModeEnum.STREAMING
     await BlueprintRevisionService.publish(blueprint)
