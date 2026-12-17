@@ -1,17 +1,35 @@
 # 环境变量从 .env 加载
 
+x-component-settings: &settings
+  LOCAL_COMPONENT_CATALOG: /app/component-catalog/catalog.json
+  SERVER_HOST: ${SERVER_HOST:?请填写后端宿主机内网 IP}
+  SERVER_PORT: "${SERVER_PORT:-8000}"
+  LOCAL_EXECUTOR_IP: ${LOCAL_EXECUTOR_IP:-docker-host}
+  LOCAL_EXECUTOR_TOKEN: ${LOCAL_EXECUTOR_TOKEN:?请设置独立的执行服务凭证}
+
 services:
   csi-back-api:
     build: .
     container_name: csi-back-api
     env_file: .env
     environment:
+      <<: *settings
+      LOCAL_COMPONENT_INBOX: /app/component-inbox
       CSI_SYSTEM_CONFIG_FILE: /app/data/system-config.json
       TZ: Asia/Shanghai
     volumes:
       - ./data:/app/data
+      - type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/staging
+        target: /app/component-inbox
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/catalog
+        target: /app/component-catalog
+        read_only: true
+        bind: {create_host_path: false}
     ports:
-      - "8000:8080"
+      - "${SERVER_PORT:-8000}:8080"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=3)"]
       interval: 10s
@@ -24,8 +42,11 @@ services:
     build: .
     container_name: csi-action-scheduler
     command: ["python", "-m", "app.scheduler"]
+    depends_on:
+      csi-back-api: {condition: service_healthy}
     env_file: .env
     environment:
+      <<: *settings
       CSI_SYSTEM_CONFIG_FILE: /app/data/system-config.json
       TZ: Asia/Shanghai
     volumes:

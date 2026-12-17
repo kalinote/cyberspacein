@@ -1,0 +1,22 @@
+{
+  "inputs": {
+    "platforms": {
+      "type": "value",
+      "value": [
+        "sdm_bbs"
+      ]
+    }
+  },
+  "config": {
+    "page": 2,
+    "samples": {
+      "sdm_bbs": {
+        "https://bbs.3dmgame.com/forum-406-1.html": "<div id=\"threadlist\"><table><tbody id=\"stickthread_99\"><tr><th class=\"common\"><a href=\"thread-99-1-1.html\">讨论</a><img src=\"digest.png\"></th><td class=\"num\"><a>3</a><em>42</em></td></tr></tbody></table></div><div class=\"pg\"><a class=\"nxt\" href=\"forum-406-2.html\">下一页</a></div>",
+        "https://bbs.3dmgame.com/forum-406-2.html": "<div id=\"threadlist\"></div>",
+        "https://bbs.3dmgame.com/game0day": "<div id=\"threadlist\"></div>",
+        "https://bbs.3dmgame.com/thread-99-1-1.html": "<span id=\"thread_subject\">游戏讨论</span><em id=\"thread_types\"><a class=\"xw1\">交流</a></em><div id=\"postlist\"><div id=\"post_10\"><table><tr><td class=\"plc\"><div class=\"authi\"><a href=\"space-uid-10.html\">用户10</a><em id=\"authorposton10\">发表于 2026-03-04 12:20</em></div><div class=\"pi\"><strong>1#</strong><em class=\"xg1\">最后编辑 2026-03-04 13:30:15</em></div></td><td class=\"t_f\" id=\"postmessage_10\">主帖<br>正文</td></tr></table></div><div id=\"post_11\"><table><tr><td class=\"plc\"><div class=\"authi\"><a href=\"space-uid-11.html\">用户11</a><em id=\"authorposton11\">发表于 2026-03-04 12:20</em></div><div class=\"pi\"><strong>舒服的沙发</strong></div></td><td class=\"t_f\" id=\"postmessage_11\">回复</td></tr></table><div class=\"cm\"><ul><li id=\"comment_13\"><a href=\"space-uid-34.html\">读者</a>楼中楼<span class=\"xg1\">2026-03-04 14:00</span></li></ul></div></div><div id=\"post_12\"><table><tr><td class=\"plc\"><div class=\"authi\"><a href=\"space-uid-12.html\">用户12</a><em id=\"authorposton12\">发表于 2026-03-04 12:20</em></div><div class=\"pi\"><strong>3#</strong></div></td><td class=\"t_f\" id=\"postmessage_12\"><div class=\"locked\">此帖仅作者可见</div></td></tr></table></div></div><div class=\"pg\"><a class=\"nxt\" href=\"thread-99-2-1.html\">下一页</a></div>",
+        "https://bbs.3dmgame.com/thread-99-2-1.html": "<span id=\"thread_subject\">游戏讨论</span><em id=\"thread_types\"><a class=\"xw1\">交流</a></em><div id=\"postlist\"><div id=\"post_14\"><table><tr><td class=\"plc\"><div class=\"authi\"><a href=\"space-uid-14.html\">用户14</a><em id=\"authorposton14\">发表于 2026-03-04 12:20</em></div><div class=\"pi\"><strong>4#</strong></div></td><td class=\"t_f\" id=\"postmessage_14\">跨页回复</td></tr></table><div class=\"psth\"><li>补充回复</li></div></div></div>"
+      }
+    }
+  }
+}

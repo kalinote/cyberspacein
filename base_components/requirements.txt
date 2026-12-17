@@ -1,8 +1,10 @@
 # 本地共享测试环境。安装时同时指定仓库构建的 SDK wheel。
-csi-base-component-sdk==2.8.0
+csi-base-component-sdk==2.19.0
 # 保留本地验证过的直接依赖版本，同时检查各组件自己的约束。
 beautifulsoup4==4.14.3
 bleach==6.3.0
+tinycss2==1.4.0
+esprima==4.0.1
 boto3==1.43.10
 pika==1.4.1
 playwright==1.60.0

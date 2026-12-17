@@ -109,7 +109,7 @@ async def test_resume_extends_deadline_and_restores_ready_node(monkeypatch):
         debug=True,
         execution_plan_snapshot=SimpleNamespace(
             edges=[],
-            nodes=[SimpleNamespace(id="node-1")],
+            nodes=[SimpleNamespace(id="node-1", execution=SimpleNamespace(driver="backend_native"))],
         ),
     )
     running_action = SimpleNamespace(

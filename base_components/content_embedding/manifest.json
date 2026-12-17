@@ -1,0 +1,12 @@
+{
+  "component_id": "69770a796d9534925bd9fa49",
+  "name": "嵌入词向量生成",
+  "version": "1.0.9",
+  "entrypoint": "main:run",
+  "dependencies": {
+    "csi-base-component-sdk": "2.19.0",
+    "python-dotenv": "1.2.2",
+    "requests": "2.34.2",
+    "pika": "1.4.1"
+  }
+}

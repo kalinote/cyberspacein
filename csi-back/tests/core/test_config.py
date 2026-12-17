@@ -6,6 +6,17 @@ from app.core.config import Settings
 from tests.conftest import apply_minimal_settings_env
 
 
+def test_local_executor_requires_dedicated_token(monkeypatch):
+    """默认关闭本机执行，显式启用时拒绝空凭证。"""
+    apply_minimal_settings_env(monkeypatch)
+    settings = Settings(_env_file=None)
+    assert not settings.LOCAL_COMPONENT_CATALOG
+    settings.LOCAL_COMPONENT_CATALOG = "catalog.json"
+    settings.LOCAL_EXECUTOR_TOKEN = ""
+    with pytest.raises(RuntimeError, match="本机执行"):
+        settings.validate_auth_security()
+
+
 def test_settings_api_base_url_uses_server_host_and_port(monkeypatch: pytest.MonkeyPatch) -> None:
     # 显式配置 SERVER_HOST / SERVER_PORT 时，api_base_url 应拼接为 http://host:port + API_V1_STR
     apply_minimal_settings_env(monkeypatch)
@@ -46,3 +57,16 @@ def test_reference_ack_safety_margin_must_be_less_than_timeout(
 
     with pytest.raises(RuntimeError, match="安全余量必须小于"):
         Settings().validate_auth_security()
+
+
+def test_native_only_requires_no_crawlab_settings(monkeypatch):
+    """在干净环境中，只有显式开启旧平台才需要旧平台凭证。"""
+    apply_minimal_settings_env(monkeypatch)
+    for key in ("CRAWLAB_TOKEN", "CRAWLAB_BASE_URL", "CRAWLAB_ENABLED"):
+        monkeypatch.delenv(key, raising=False)
+    config = Settings(_env_file=None)
+    assert not config.CRAWLAB_ENABLED and not config.CRAWLAB_BASE_URL and not config.CRAWLAB_TOKEN
+    config.validate_auth_security()
+    config.CRAWLAB_ENABLED = True
+    with pytest.raises(RuntimeError, match="旧平台"):
+        config.validate_auth_security()

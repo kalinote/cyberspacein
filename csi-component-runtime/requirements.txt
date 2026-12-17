@@ -1,0 +1,18 @@
+# 与基础组件共享环境保持一致，供独立组件服务构建镜像。
+# 私有 SDK 由 Dockerfile 从本地 wheel 安装。以下包含其第三方依赖。
+setuptools
+wheel
+build
+beautifulsoup4==4.14.3
+bleach[css]==6.3.0
+tinycss2==1.4.0
+esprima==4.0.1
+boto3==1.43.10
+pika==1.4.1
+playwright==1.60.0
+pymongo==4.16.0
+python-dotenv==1.2.2
+redis==7.3.0
+requests==2.34.2
+dotenv==0.9.9
+elasticsearch==8.19.2

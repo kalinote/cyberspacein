@@ -70,3 +70,11 @@ def _ensure_ci_placeholder_env() -> None:
 
 
 _ensure_ci_placeholder_env()
+
+
+@pytest.fixture
+def legacy_crawlab(monkeypatch):
+    """仅在验证旧部署的回退、派发和取消协议时开启兼容开关。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "CRAWLAB_ENABLED", True)

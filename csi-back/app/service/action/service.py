@@ -58,6 +58,7 @@ from app.schemas.action.reference import (
     ReferenceStreamDescriptor,
 )
 from app.service.component.service import cancel_component_run
+from app.service.component.catalog import active_releases, check_action_platform
 from app.service.action.alert_source import publish_action_status_observation
 from app.service.action.compiler import BlueprintCompiler
 from app.service.action.log import ActionLogService
@@ -548,6 +549,10 @@ class ActionInstanceService:
         if _replay_source is not None:
             if _replay_source.blueprint_id != blueprint_id:
                 return False, "重试来源行动与蓝图不匹配"
+            try:
+                check_action_platform(_replay_source.execution_plan_snapshot)
+            except ValueError as exc:
+                return False, f"无法重试旧行动，{exc}"
             blueprint = _replay_source.blueprint_snapshot.model_copy(deep=True)
             replay_nodes = await ActionInstanceNodeModel.find(
                 {"action_id": _replay_source.id}
@@ -662,9 +667,12 @@ class ActionInstanceService:
                     definitions,
                     invocation_mode,
                     revision_id=blueprint_revision_id,
+                    local_releases=await active_releases(),
+                    local_only=not settings.CRAWLAB_ENABLED,
                     debug=debug,
                     scheduling_mode=effective_scheduling_mode,
                 )
+                check_action_platform(execution_plan)
                 await BlueprintCompiler.validate_encapsulated_dependencies(
                     definitions
                 )
@@ -1133,6 +1141,15 @@ class ActionInstanceService:
         if action is None:
             logger.info(f"行动已启动或不存在，跳过重复启动: {action_id}")
             return False
+        try:
+            check_action_platform(action.execution_plan_snapshot)
+        except ValueError as exc:
+            # 撤回自动启动意图，保留旧记录和队列，避免调度器每轮重复领取。
+            await ActionInstanceModel.find_one(query).update(
+                {"$set": {"start_requested": False, "start_blocked_reason": str(exc), "updated_at": datetime.now()}}
+            )
+            logger.error(f"行动 {action_id} 启动被拦截，{exc}")
+            return False
         if action.reference_queue_lifecycle != "active":
             logger.error(
                 f"行动 Reference 队列尚未就绪，拒绝启动: {action_id}, "
@@ -1145,6 +1162,7 @@ class ActionInstanceService:
                 "$set": {
                     "status": ActionFlowStatusEnum.RUNNING,
                     "start_requested": False,
+                    "start_blocked_reason": None,
                     "start_at": now,
                     "deadline_at": (
                         now + timedelta(seconds=action.implementation_period)
@@ -1247,6 +1265,11 @@ class ActionInstanceService:
             return False, "已停止的行动无法恢复"
         if action.status != ActionFlowStatusEnum.PAUSED:
             return False, f"当前状态不允许恢复: {action.status.value}"
+
+        try:
+            check_action_platform(action.execution_plan_snapshot)
+        except ValueError as exc:
+            return False, f"无法恢复旧行动，{exc}"
 
         now = datetime.now()
         paused_seconds = (

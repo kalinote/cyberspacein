@@ -1,0 +1,107 @@
+{
+  "inputs": {
+    "platforms": {
+      "type": "value",
+      "value": [
+        "thepaper"
+      ]
+    }
+  },
+  "config": {
+    "page": 2,
+    "crawler_type": "default",
+    "keywords": [
+      "样本"
+    ],
+    "samples": {
+      "thepaper": {
+        "https://api.thepaper.cn/contentapi/nodeCont/getByChannelId": [
+          {
+            "request": {
+              "channelId": "",
+              "excludeContIds": [],
+              "listRecommendIds": [],
+              "pageNum": 1,
+              "pageSize": 50,
+              "startTime": ""
+            },
+            "response": {
+              "data": {
+                "list": [
+                  {
+                    "contId": "411"
+                  }
+                ],
+                "hasNext": true,
+                "startTime": 12345
+              }
+            }
+          },
+          {
+            "request": {
+              "channelId": "",
+              "excludeContIds": [],
+              "listRecommendIds": [],
+              "pageNum": 2,
+              "pageSize": 50,
+              "startTime": "12345"
+            },
+            "response": {
+              "data": {
+                "list": [
+                  {
+                    "contId": "412"
+                  }
+                ],
+                "hasNext": false,
+                "startTime": 12345
+              }
+            }
+          }
+        ],
+        "https://api.thepaper.cn/search/web/news": [
+          {
+            "request": {
+              "word": "样本",
+              "orderType": 1,
+              "pageNum": 1,
+              "pageSize": 100,
+              "searchType": 1
+            },
+            "response": {
+              "data": {
+                "list": [
+                  {
+                    "contId": "411"
+                  }
+                ],
+                "hasNext": false
+              }
+            }
+          },
+          {
+            "request": {
+              "word": "样本",
+              "orderType": 1,
+              "pageNum": 2,
+              "pageSize": 100,
+              "searchType": 1
+            },
+            "response": {
+              "data": {
+                "list": [
+                  {
+                    "contId": "412"
+                  }
+                ],
+                "hasNext": false
+              }
+            }
+          }
+        ],
+        "https://www.thepaper.cn/newsDetail_forward_411": "<script id=\"__NEXT_DATA__\" type=\"application/json\">{\"props\":{\"pageProps\":{\"contId\":\"411\",\"detailData\":{\"contentDetail\":{\"name\":\"城市观察1\",\"content\":\"<p>城市公园1</p>\",\"author\":\"编辑甲/编辑乙 记者丙\",\"publishTime\":1767225600000,\"updateTime\":1767225690000,\"pic\":\"https://example.org/photo.jpg\",\"tagList\":[{\"tag\":\"城市\"}]}}}}}</script>",
+        "https://www.thepaper.cn/newsDetail_forward_412": "<script id=\"__NEXT_DATA__\" type=\"application/json\">{\"props\":{\"pageProps\":{\"contId\":\"412\",\"detailData\":{\"contentDetail\":{\"name\":\"城市观察2\",\"content\":\"<p>城市公园2</p>\",\"author\":\"\",\"publishTime\":1767225600000,\"updateTime\":null,\"pic\":null,\"tagList\":[]}}}}}</script>"
+      }
+    }
+  }
+}

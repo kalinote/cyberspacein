@@ -1,0 +1,20 @@
+{
+  "spec_version": "1.2",
+  "id": "huanqiu_news",
+  "name": "环球网",
+  "version": "1.0.7",
+  "type": "collector",
+  "runtime": "python",
+  "domains": [
+    "huanqiu.com",
+    "img.huanqiucdn.cn",
+    "rfp.huanqiucdn.cn"
+  ],
+  "capabilities": [
+    "default"
+  ],
+  "output": {
+    "type": "article",
+    "schema_version": "1.0"
+  }
+}

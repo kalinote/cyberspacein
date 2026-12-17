@@ -1,0 +1,18 @@
+{
+  "spec_version": "1.0",
+  "id": "bearblog",
+  "name": "Bearblog",
+  "version": "1.1.9",
+  "type": "collector",
+  "runtime": "python",
+  "domains": [
+    "bearblog.dev"
+  ],
+  "capabilities": [
+    "default"
+  ],
+  "output": {
+    "type": "article",
+    "schema_version": "1.0"
+  }
+}

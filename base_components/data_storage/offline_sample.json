@@ -1,0 +1,17 @@
+{
+  "inputs": {
+    "documents": {
+      "type": "value",
+      "value": [
+        {
+          "uuid": "offline-001",
+          "entity_type": "article",
+          "title": "离线样本",
+          "raw_content": "<p>正文</p>"
+        }
+      ]
+    }
+  },
+  "config": {},
+  "outputs": {}
+}

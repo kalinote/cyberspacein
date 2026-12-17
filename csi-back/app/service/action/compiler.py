@@ -17,7 +17,7 @@ from app.schemas.action.execution import (
 )
 from app.schemas.action.interface import BlueprintInterfaceSpec
 from app.schemas.constants import ActionInvocationModeEnum, ActionSchedulingModeEnum
-from app.schemas.constants import CRAWLAB_BACKEND, ActionExecutionDriverEnum
+from app.schemas.constants import COLLECTOR_COMPONENT_ID, CRAWLAB_BACKEND, LOCAL_BACKEND, ActionExecutionDriverEnum
 from app.schemas.constants import ActionNodeKindEnum
 from app.service.boundary_binding_validator import validate_boundary_bindings
 from app.service.native_nodes.compiler_registry import (
@@ -203,6 +203,8 @@ class BlueprintCompiler:
         invocation_mode: ActionInvocationModeEnum | str,
         *,
         revision_id: str | None = None,
+        local_releases: dict[str, dict[str, str] | None] | None = None,
+        local_only: bool = False,
         debug: bool = False,
         scheduling_mode: ActionSchedulingModeEnum | str = (
             ActionSchedulingModeEnum.BARRIER
@@ -323,6 +325,7 @@ class BlueprintCompiler:
             out_degree[edge.source] += 1
         BlueprintCompiler._validate_acyclic(effective_node_ids, effective_edges)
 
+        releases = local_releases or {}
         plan_nodes = []
         for node in graph.nodes:
             if node.id not in effective_node_ids:
@@ -336,11 +339,31 @@ class BlueprintCompiler:
                 instance_config["_compiler"] = node_extensions[node.id]
             execution = definition.execution.model_copy(deep=True)
             if execution.driver == ActionExecutionDriverEnum.COMPONENT:
+                frozen = {}
+                sites = {}
+                for component_id in definition.related_components:
+                    if component_id == COLLECTOR_COMPONENT_ID:
+                        sites = {key.removeprefix("collector_"): value for key, value in releases.items()
+                                 if key.startswith("collector_")}
+                        if local_only and not any(sites.values()):
+                            raise ValueError("没有可用采集器，请先发布需要采集的站点")
+                        continue
+                    if local_only and component_id not in releases:
+                        raise ValueError(f"组件 {component_id} 尚未在本机发布，请先发布组件")
+                    if component_id in releases:
+                        if releases[component_id] is None:
+                            raise ValueError(f"本机组件已停用 {component_id}")
+                        frozen[component_id] = releases[component_id]
                 execution.config = {
                     **execution.config,
                     "component": {
                         "component_ids": list(definition.related_components),
-                        "execution_backends": dict.fromkeys(definition.related_components, CRAWLAB_BACKEND),
+                        "execution_backends": {
+                            key: LOCAL_BACKEND if local_only or key in frozen else CRAWLAB_BACKEND
+                            for key in definition.related_components
+                        },
+                        **({"local_releases": frozen} if frozen else {}),
+                        **({"collector_catalog": sites} if sites else {}),
                         "component_timeouts": dict(definition.component_timeouts),
                         "command": definition.command,
                         "command_args": list(definition.command_args),

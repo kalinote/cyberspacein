@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "platforms": {
+      "type": "value",
+      "value": [
+        "wforum"
+      ]
+    }
+  },
+  "config": {
+    "page": 2,
+    "crawler_type": "default",
+    "keywords": [
+      "样本"
+    ],
+    "samples": {
+      "wforum": {
+        "https://www.wforum.com/news/breaking/": "<table width=\"630\"><tr><td><a class=\"style10\" href=\"/news/story/1.html\">文章</a></td><td>2026-01-01　10:20:00</td></tr><tr><td><a href=\"?dynamic_page=2\">下页</a></td></tr></table>",
+        "https://www.wforum.com/news/headline/search.php?sname=%D1%F9%B1%BE&stype=1": "<table width=\"630\"><tr><td><a class=\"style10\" href=\"/news/story/1.html\">文章</a></td><td>2026-01-01　10:20:00</td></tr><tr><td><a href=\"?dynamic_page=2\">下页</a></td></tr></table>",
+        "https://www.wforum.com/news/story/1.html": "<div class=\"main\"><div class=\"zuo\"><span class=\"STYLE55\">城市观察1</span><table><tr><td>标题</td></tr><tr><td><span class=\"STYLE4\">2026-01-01 10:21:00 作者甲 | 来源</span></td></tr></table><div id=\"cont\" class=\"body\"><p>城市绿化 &amp; 交通<br>样本1</p><img src=\"https://example.org/demo.png\"></div></div></div>",
+        "https://www.wforum.com/news/breaking/?dynamic_page=2": "<table width=\"630\"><tr><td><a class=\"style10\" href=\"/news/story/2.html\">文章</a></td><td>2026-01-02　10:20:00</td></tr></table>",
+        "https://www.wforum.com/news/headline/search.php?dynamic_page=2": "<table width=\"630\"><tr><td><a class=\"style10\" href=\"/news/story/2.html\">文章</a></td><td>2026-01-02　10:20:00</td></tr></table>",
+        "https://www.wforum.com/news/story/2.html": "<div class=\"main\"><div class=\"zuo\"><span class=\"STYLE55\">城市观察2</span><table><tr><td>标题</td></tr><tr><td><span class=\"STYLE4\"></span></td></tr></table><div id=\"cont\" class=\"body\"><p>城市绿化 &amp; 交通<br>样本2</p></div></div></div>"
+      }
+    }
+  }
+}

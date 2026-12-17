@@ -1,0 +1,32 @@
+{
+  "spec_version": "1.0",
+  "id": "ifeng_news",
+  "name": "凤凰网",
+  "version": "1.0.9",
+  "type": "collector",
+  "runtime": "python",
+  "domains": [
+    "news.ifeng.com",
+    "www.ifeng.com",
+    "finance.ifeng.com",
+    "tech.ifeng.com",
+    "mil.ifeng.com",
+    "sports.ifeng.com",
+    "ent.ifeng.com",
+    "auto.ifeng.com",
+    "house.ifeng.com",
+    "fashion.ifeng.com",
+    "phtv.ifeng.com",
+    "home.ifeng.com",
+    "ishare.ifeng.com",
+    "shankapi.ifeng.com"
+  ],
+  "capabilities": [
+    "default",
+    "keyword"
+  ],
+  "output": {
+    "type": "article",
+    "schema_version": "1.0"
+  }
+}

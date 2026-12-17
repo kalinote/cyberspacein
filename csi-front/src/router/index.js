@@ -136,6 +136,12 @@ const router = createRouter({
       meta: { requiresAuth: true, pagePermission: PERM.pages.action.tasks.access }
     },
     {
+      path: '/action/runtime',
+      name: 'action-runtime',
+      component: () => import('../views/action/RuntimeCenter.vue'),
+      meta: { requiresAuth: true, pagePermission: PERM.pages.action.tasks.access }
+    },
+    {
       // 行动详情
       path: '/action/:id',
       name: 'action-detail',

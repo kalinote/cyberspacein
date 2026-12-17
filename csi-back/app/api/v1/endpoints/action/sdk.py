@@ -18,6 +18,7 @@ from app.schemas.action.sdk import (
 )
 from app.schemas.constants import (
     CRAWLAB_BACKEND,
+    LOCAL_BACKEND,
     ActionConfigIOTypeEnum,
     ActionFlowStatusEnum,
     ActionInstanceNodeStatusEnum,
@@ -47,6 +48,8 @@ async def exchange_component_token(component_run_id: str, request: Request):
     component_run = await ComponentRunModel.find_one({"_id": component_run_id})
     if component_run is None:
         return ApiResponseSchema.error(code=240417, message="组件运行实例不存在")
+    if not settings.CRAWLAB_ENABLED and component_run.execution_backend != LOCAL_BACKEND:
+        return ApiResponseSchema.error(code=240420, message="旧平台已关闭，禁止签发组件执行凭证")
     return ApiResponseSchema.success(
         data={
             "component_token": create_component_token(
@@ -197,6 +200,8 @@ async def get_component_init(component_run_id: str):
         ComponentRunStatusEnum.RUNNING,
     } or component_run.cancel_requested:
         return ApiResponseSchema.error(code=240420, message="组件运行实例已结束")
+    if not settings.CRAWLAB_ENABLED and component_run.execution_backend != LOCAL_BACKEND:
+        return ApiResponseSchema.error(code=240420, message="旧平台已关闭，禁止初始化旧组件运行")
     node_instance = await ActionInstanceNodeModel.find_one(
         {"_id": component_run.node_instance_id, "action_id": component_run.action_id}
     )
@@ -326,7 +331,7 @@ async def heartbeat(component_run_id: str, data: SDKHeartbeatRequest):
     if component_run.status not in {
         ComponentRunStatusEnum.DISPATCHED,
         ComponentRunStatusEnum.RUNNING,
-    }:
+    } or (not settings.CRAWLAB_ENABLED and component_run.execution_backend != LOCAL_BACKEND):
         return ApiResponseSchema.success(
             data=SDKHeartbeatResponse(
                 command="cancel",

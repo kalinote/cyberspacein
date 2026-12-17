@@ -6,7 +6,8 @@ import { PERM } from '@/utils/permissions'
 import { guardPermission } from '@/utils/permissionKit'
 
 /** """返回与现有行动控制一致的可执行操作。""" */
-export function getActionOperations(status) {
+export function getActionOperations(status, blockedReason = '') {
+  if (status === ACTION_STATUS.READY && blockedReason) return ['stop']
   if (status === ACTION_STATUS.RUNNING) return ['pause', 'stop']
   if (status === ACTION_STATUS.PAUSED) return ['resume', 'stop']
   if ([ACTION_STATUS.FAILED, ACTION_STATUS.TIMEOUT, ACTION_STATUS.COMPLETED, ACTION_STATUS.PARTIALLY_COMPLETED].includes(status)) return ['retry']
@@ -35,7 +36,7 @@ export function useMobileActionOperations({ onUpdated, onCreated } = {}) {
    */
   const operateAction = async (action, operation) => {
     const id = action.id || action.action_id
-    if (!id || busyId.value || !getActionOperations(action.status).includes(operation)) return
+    if (!id || busyId.value || !getActionOperations(action.status, action.start_blocked_reason).includes(operation)) return
     if (!guardPermission(PERM.operations.action.instance.execute)) return
     const label = getActionOperationLabel(action.status, operation)
     busyId.value = id

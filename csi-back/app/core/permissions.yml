@@ -1,4 +1,4 @@
-version: "2026-12-14.1"
+version: "2026-12-15.1"
 
 # 新增权限维护说明：
 # 1. 页面权限使用 page:<模块>[:<页面或Tab>]:visible/access，仅控制前端展示和访问，backend_enforced 必须为 false。
@@ -131,6 +131,7 @@ permissions:
   - {code: "operation:action:node:read", name: "读取行动节点", module: "action", resource: "node", description: "读取行动节点与基础组件", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:node:create", name: "创建行动节点", module: "action", resource: "node", description: "创建行动节点", tags: [create], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:node:update", name: "更新行动节点", module: "action", resource: "node", description: "更新行动节点", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:action:local-component:update", name: "发布本机组件", module: "action", resource: "local-component", description: "查看已审核制品，切换、停用和回滚本机组件", tags: [update, sensitive], system_reserved: false, delegable: true, default_enabled: false, backend_enforced: true}
   - {code: "operation:action:native-node-status:update", name: "启停后端原生节点", module: "action", resource: "native-node-status", description: "启用或禁用后端原生节点并记录审计信息", tags: [update, sensitive], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:node:delete", name: "删除行动节点", module: "action", resource: "node", description: "删除行动节点", tags: [delete], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:action:config:read", name: "读取行动配置", module: "action", resource: "config", description: "读取节点连接配置", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}

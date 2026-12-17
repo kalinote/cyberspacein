@@ -1,0 +1,20 @@
+{
+  "spec_version": "1.1",
+  "id": "thepaper",
+  "name": "澎湃新闻",
+  "version": "1.0.8",
+  "type": "collector",
+  "runtime": "python",
+  "domains": [
+    "api.thepaper.cn",
+    "www.thepaper.cn"
+  ],
+  "capabilities": [
+    "default",
+    "keyword"
+  ],
+  "output": {
+    "type": "article",
+    "schema_version": "1.0"
+  }
+}

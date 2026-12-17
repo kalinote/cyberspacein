@@ -387,8 +387,13 @@ async def test_edge_v1_counts_multiple_edges_from_same_upstream(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("snapshot", "backend"),
-    [({}, "crawlab"), ({"execution_backends": {"component-1": "test"}}, "test")],
+    [
+        ({}, "crawlab"),
+        ({"execution_backends": {"component-1": "test"}}, "test"),
+        ({"execution_backends": {"component-1": "local"}, "local_releases": {"component-1": {"version": "1.0.0"}}}, "local"),
+    ],
 )
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_run_node_dispatches_custom_command_and_keeps_bootstrap_value(monkeypatch, snapshot, backend):
     """验证旧计划兼容、按组件冻结的平台、命令及启动凭据。"""
     node = SimpleNamespace(
@@ -419,6 +424,7 @@ async def test_run_node_dispatches_custom_command_and_keeps_bootstrap_value(monk
     component_run = SimpleNamespace(
         id="component-run-1",
         component_id="component-1",
+        execution_backend=backend,
         status=ComponentRunStatusEnum.CREATED,
         insert=AsyncMock(),
     )
@@ -458,7 +464,11 @@ async def test_run_node_dispatches_custom_command_and_keeps_bootstrap_value(monk
     assert dispatch.await_args.args[1] == "python"
     command_args = dispatch.await_args.args[2]
     assert "worker.py" in command_args
-    assert "--component-bootstrap=-bootstrap" in command_args
+    if backend == "local":
+        assert component_run_factory.call_args.kwargs["local_release"] == {"version": "1.0.0"}
+        component_executor.issue_component_bootstrap.assert_not_awaited()
+    else:
+        assert "--component-bootstrap=-bootstrap" in command_args
     assert "--component-bootstrap" not in command_args
 
 
@@ -2160,6 +2170,7 @@ async def test_concurrent_start_claim_and_restart(monkeypatch):
     """两个领取者同时读取 READY，只有一个能启动，重启扫描也不能重复派发。"""
     action = SimpleNamespace(
         id="action-1", implementation_period=60, status=ActionFlowStatusEnum.READY,
+        execution_plan_snapshot=SimpleNamespace(nodes=[SimpleNamespace(execution=SimpleNamespace(driver="backend_native"))]),
         reference_queue_lifecycle="active", start_requested=True,
     )
     barrier = asyncio.Barrier(2)
@@ -2203,6 +2214,7 @@ async def test_start_accepts_action_with_active_reference_queues(monkeypatch):
         id="action-1",
         status=ActionFlowStatusEnum.RUNNING,
         implementation_period=60,
+        execution_plan_snapshot=SimpleNamespace(nodes=[SimpleNamespace(execution=SimpleNamespace(driver="backend_native"))]),
         reference_queue_lifecycle="active",
     )
     updates = []
@@ -2252,6 +2264,7 @@ async def test_start_rejects_action_until_queues_are_active(
     action = SimpleNamespace(
         id="action-1",
         implementation_period=60,
+        execution_plan_snapshot=SimpleNamespace(nodes=[SimpleNamespace(execution=SimpleNamespace(driver="backend_native"))]),
         reference_queue_lifecycle=lifecycle,
     )
     find_one = MagicMock(return_value=_FindOne(action))

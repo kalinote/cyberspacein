@@ -1,0 +1,32 @@
+{
+  "inputs": {
+    "platforms": {
+      "type": "value",
+      "value": [
+        "example_news"
+      ]
+    }
+  },
+  "config": {
+    "page": 2,
+    "samples": {
+      "example_news": {
+        "https://example.org/news": "<a class=\"story\" href=\"/first\">示例</a><a class=\"next\" href=\"/page2\">下一页</a>",
+        "https://example.org/first": "<article><h1>新闻样本</h1><p>仅供离线试跑</p></article>",
+        "https://example.org/page2": "<a class=\"story\" href=\"/first\">重复文章</a><a class=\"next\" href=\"/news\">首页</a>"
+      }
+    },
+    "rule_expectations": {
+      "pages": [
+        "https://example.org/news",
+        "https://example.org/page2"
+      ],
+      "articles": {
+        "https://example.org/first": {
+          "title": "新闻样本",
+          "contains": "离线试跑"
+        }
+      }
+    }
+  }
+}

@@ -30,6 +30,7 @@ dist/
 *.egg-info/
 *.egg
 *.whl
+!csi-component-runtime/csi_base_component_sdk-*-py3-none-any.whl
 *.tar.gz
 
 # IDE
@@ -92,6 +93,7 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+executor.env
 
 models_bin/
 tmp_docs/

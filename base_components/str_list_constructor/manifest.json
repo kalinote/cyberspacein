@@ -1,0 +1,7 @@
+{
+  "component_id": "694628946d9534925bd9f6ff",
+  "name": "字符串列表构造器",
+  "version": "1.1.9",
+  "entrypoint": "main:run",
+  "dependencies": {"csi-base-component-sdk": "2.19.0"}
+}

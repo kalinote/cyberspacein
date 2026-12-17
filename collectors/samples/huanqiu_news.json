@@ -1,0 +1,30 @@
+{
+  "inputs": {
+    "platforms": {
+      "type": "value",
+      "value": [
+        "huanqiu_news"
+      ]
+    }
+  },
+  "config": {
+    "page": 2,
+    "samples": {
+      "huanqiu_news": {
+        "https://china.huanqiu.com/api/channel_pc": "{\"children\":{\"a\":{\"children\":{\"b\":{\"node\":\"/test\"}}},\"c\":{\"node\":\"/test\"}}}",
+        "https://china.huanqiu.com/api/list?node=%22/test%22&offset=0&limit=24": "{\"list\":[{\"aid\":\"abc\",\"addltype\":\"normal\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"},{\"aid\":\"skip\",\"addltype\":\"video\"}]}",
+        "https://china.huanqiu.com/api/list?node=%22/test%22&offset=24&limit=24": "{\"list\":[{\"aid\":\"xyz\",\"title\":\"第二篇\",\"ctime\":\"1767225600000\"}]}",
+        "https://china.huanqiu.com/article/abc": "<textarea class=\"article-title\">样本报道</textarea><textarea class=\"article-author\">作者：编辑甲，编辑乙</textarea><textarea class=\"article-time\">1767225600000</textarea><textarea class=\"article-ext-xtime\">1767225660000</textarea><textarea class=\"article-content\"><p>城市公园</p><img src=\"https://img.huanqiucdn.cn/sample.png\" srcset=\"https://img.huanqiucdn.cn/sample.png 1x, /large.jpg 2x\"><img data-original=\"/local.jpg\"><video poster=\"https://img.huanqiucdn.cn/sample.png\"></video></textarea>",
+        "https://china.huanqiu.com/article/xyz": "<textarea class=\"article-content\"><p>第二页样本</p></textarea>",
+        "https://img.huanqiucdn.cn/sample.png": {
+          "content_type": "image/png",
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+        },
+        "https://china.huanqiu.com/local.jpg": {
+          "content_type": "image/jpeg",
+          "base64": "/9j/2Q=="
+        }
+      }
+    }
+  }
+}

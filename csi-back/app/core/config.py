@@ -1,6 +1,8 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Optional, Any
+from app.core.system_config import system_config_manager
 from app.utils.network import get_local_ip
+
 
 class Settings(BaseSettings):
     API_V1_STR: str
@@ -30,6 +32,11 @@ class Settings(BaseSettings):
     COMPONENT_HEARTBEAT_INTERVAL_SECONDS: int = 10
     COMPONENT_LEASE_SECONDS: int = 30
     COMPONENT_RUN_TIMEOUT_SECONDS: int = 0
+    LOCAL_COMPONENT_RESOURCES: bool = False
+    LOCAL_COMPONENT_CATALOG: str = ""
+    LOCAL_COMPONENT_INBOX: str = ""
+    LOCAL_EXECUTOR_TOKEN: str = ""
+    LOCAL_EXECUTOR_IP: str = "127.0.0.1"
     ACTION_TIMEOUT_CHECK_INTERVAL_SECONDS: float = 1.0
     ACTION_SCHEDULER_POLL_SECONDS: int = 10
     ACTION_SCHEDULER_BATCH_SIZE: int = 100
@@ -67,9 +74,11 @@ class Settings(BaseSettings):
     RUN_METRIC_DAYS: int = 180
     TARGET_MATCH_MINUTES: int = 15
     TARGET_AI_MODEL_ID: str = ""
-    # TODO(native-scheduler): 自研调度上线后删除 Crawlab 临时配置。
-    CRAWLAB_BASE_URL: str
-    CRAWLAB_TOKEN: str
+    COLLECTOR_AI_MODEL_ID: str = ""
+    # 历史环境可能留有旧平台凭据，只有部署方显式启用时才允许访问。
+    CRAWLAB_ENABLED: bool = False
+    CRAWLAB_BASE_URL: str = ""
+    CRAWLAB_TOKEN: str = ""
 
     COS_ENDPOINT: str
     COS_ACCESS_KEY_ID: str
@@ -159,6 +168,16 @@ class Settings(BaseSettings):
             raise RuntimeError("COMPONENT_TOKEN_EXPIRE_MINUTES 必须大于 0")
         if self.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS <= 0:
             raise RuntimeError("COMPONENT_BOOTSTRAP_EXPIRE_SECONDS 必须大于 0")
+        if self.CRAWLAB_ENABLED and (not self.CRAWLAB_BASE_URL.strip() or not self.CRAWLAB_TOKEN.strip()):
+            raise RuntimeError("启用旧平台时必须配置 Crawlab 地址和凭证")
+        if self.LOCAL_COMPONENT_CATALOG and (
+            not self.LOCAL_EXECUTOR_IP.strip()
+            or len(self.LOCAL_EXECUTOR_TOKEN) < 32
+            or not self.LOCAL_EXECUTOR_TOKEN.isascii()
+            or not self.LOCAL_EXECUTOR_TOKEN.isprintable()
+            or " " in self.LOCAL_EXECUTOR_TOKEN
+        ):
+            raise RuntimeError("启用本机执行时必须配置来源地址和至少 32 位的独立可打印 ASCII 凭证")
         if not self.AUTH_REDIS_NAMESPACE.strip() or any(char in self.AUTH_REDIS_NAMESPACE for char in "*?[]"):
             raise RuntimeError("AUTH_REDIS_NAMESPACE 不能为空且不能包含通配符")
         if self.TEMPORARY_ACCOUNT_MAX_DAYS <= 0:
@@ -253,8 +272,6 @@ class SettingsProxy:
     def __getattr__(self, name: str) -> Any:
         return getattr(self.snapshot(), name)
 
-
-from app.core.system_config import system_config_manager
 
 settings = SettingsProxy(system_config_manager.bootstrap(Settings))
 system_config_manager.bind_settings(settings)

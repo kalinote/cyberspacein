@@ -1,0 +1,9 @@
+**
+!pyproject.toml
+!scripts/
+scripts/**
+!scripts/action_exit_audit.py
+!app/
+app/**/__pycache__/
+app/**/*.pyc
+app/**/.env*

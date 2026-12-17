@@ -10,6 +10,7 @@ from app.models.action.component_run import ComponentRunModel
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_legacy_task_reference_routes_to_crawlab(monkeypatch):
     """旧记录仅有派发引用时，查询和取消使用相同的远程任务 ID。"""
     run = ComponentRunModel.model_construct(
@@ -62,6 +63,7 @@ async def test_unknown_backend_and_unconfirmed_task_never_call_crawlab(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_crawlab_dispatch_uses_node_command_and_priority(monkeypatch):
     """验证派发请求明确覆盖平台默认命令，并透传参数顺序和优先级。"""
     post = AsyncMock(return_value={"data": {"_id": "task-1"}})
@@ -82,6 +84,7 @@ async def test_crawlab_dispatch_uses_node_command_and_priority(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_get_components_success(monkeypatch: pytest.MonkeyPatch) -> None:
     # 正常返回 unwrap_response 解包后的 data 字段
     monkeypatch.setattr(
@@ -93,6 +96,7 @@ async def test_get_components_success(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_get_components_exception_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
     # 请求异常时返回 None
     monkeypatch.setattr(

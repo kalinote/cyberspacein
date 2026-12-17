@@ -14,6 +14,11 @@ class ComponentRunModel(Document):
     node_instance_id: str
     component_id: str
     execution_backend: str = CRAWLAB_BACKEND
+    local_release: dict[str, str] | None = None
+    collector_releases: dict[str, dict[str, str]] = Field(default_factory=dict)
+    collector_reference_output: bool = False
+    local_claim_id: str | None = None
+    local_priority: int = 5
     attempt: int = 1
     timeout_seconds: int = 0
     status: ComponentRunStatusEnum = ComponentRunStatusEnum.CREATED
@@ -51,4 +56,20 @@ class ComponentRunModel(Document):
             "action_id",
             "node_instance_id",
             IndexModel([("status", ASCENDING), ("lease_expires_at", ASCENDING)]),
+            IndexModel([("updated_at", -1), ("_id", -1)]),
+            IndexModel([("status", 1), ("updated_at", -1), ("_id", -1)]),
+            IndexModel(
+                [
+                    ("execution_backend", 1),
+                    ("status", 1),
+                    ("local_claim_id", 1),
+                    ("local_priority", -1),
+                    ("created_at", 1),
+                ]
+            ),
+            IndexModel(
+                [("local_claim_id", 1)],
+                unique=True,
+                partialFilterExpression={"local_claim_id": {"$type": "string"}},
+            ),
         ]

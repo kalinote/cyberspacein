@@ -1,0 +1,18 @@
+{
+  "inputs": {
+    "dict_in": {
+      "type": "value",
+      "value": {
+        "media_resources": [],
+        "title": "离线样本"
+      }
+    }
+  },
+  "outputs": {
+    "dict_out": {
+      "type": "value",
+      "value": null
+    }
+  },
+  "config": {}
+}

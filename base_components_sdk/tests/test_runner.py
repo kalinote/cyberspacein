@@ -261,8 +261,8 @@ def test_component_context_marks_reference_publish_automatically(monkeypatch):
     assert context.has_successful_result is True
 
 
-def test_sdk_version_is_2_8_0():
-    assert csi_base_component_sdk.__version__ == "2.8.0"
+def test_sdk_version_is_2_10_0():
+    assert csi_base_component_sdk.__version__ == "2.19.0"
 
 
 @pytest.mark.parametrize("platform", [None, "crawlab", "local", "missing", "failure"])

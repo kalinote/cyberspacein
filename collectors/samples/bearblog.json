@@ -1,0 +1,31 @@
+{
+  "config": {
+    "page": 2,
+    "samples": {
+      "bearblog": {
+        "https://bearblog.dev/discover/?page=0": "<ul class=\"discover-posts\"><li><div><a href=\"/sample/\">文章</a></div></li></ul><a>Next</a>",
+        "https://bearblog.dev/discover/?page=1": "<ul class=\"discover-posts\"></ul>",
+        "https://bearblog.dev/sample/": "<main><h1>样本标题</h1><time datetime=\"2026-01-01\"></time>正文</main>"
+      }
+    }
+  },
+  "inputs": {
+    "platforms": {
+      "type": "value",
+      "value": [
+        "bearblog"
+      ]
+    },
+    "resources_config": {
+      "type": "value",
+      "value": {
+        "bearblog": {
+          "sections": [
+            "发现"
+          ]
+        }
+      }
+    }
+  },
+  "outputs": {}
+}

@@ -117,6 +117,7 @@ async def test_history_delete_guards_and_scope(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_component_without_runs(monkeypatch):
     """未运行过的组件也能查看详情。"""
     monkeypatch.setattr(resource, "get_components", AsyncMock(return_value=[{"_id": "c1", "name": "组件", "stat": None}]))

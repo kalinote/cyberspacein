@@ -8,6 +8,7 @@
         <div v-for="metric in metricCards.filter(item => ['运行中', '失败', '部分完成'].includes(item.label))" :key="metric.label"><span>{{ metric.label }}</span><strong>{{ metric.value }}</strong></div>
       </div>
       <div class="mobile-action-shortcuts">
+        <button v-if="canMonitor" type="button" @click="router.push('/action/runtime')">调度中心</button>
         <button type="button" @click="openTaskList('tasks')">全部执行记录</button>
         <button type="button" @click="openTaskList('schedule')">调度计划</button>
       </div>
@@ -41,6 +42,9 @@
           <div class="bg-white rounded-2xl p-6 shadow-lg border border-blue-100">
             <h3 class="text-lg font-semibold text-gray-900 mb-4">快速操作</h3>
             <div class="space-y-4">
+              <button v-if="canMonitor" class="w-full rounded-lg bg-slate-800 text-white py-3 flex justify-center items-center gap-2" @click="router.push('/action/runtime')">
+                <Icon icon="mdi:pulse" /> 调度中心
+              </button>
               <button
                 v-if="canCreateSchedule"
                 class="w-full bg-blue-500 text-white py-3 rounded-lg font-medium hover:opacity-90 transition-opacity flex items-center justify-center space-x-2"
@@ -156,6 +160,7 @@ const summary = ref({
   recent_runs: []
 })
 const canCreateSchedule = computed(() => hasPerm(PERM.operations.action.schedule.create))
+const canMonitor = computed(() => hasPerm(PERM.operations.action.instance.read) || hasPerm(PERM.operations.action.runtimePublish))
 const metricCards = computed(() => [
   { label: '执行任务', value: summary.value.task_count, icon: 'mdi:clipboard-list-outline', bgClass: 'bg-blue-100', iconClass: 'text-blue-600' },
   { label: '运行中', value: summary.value.running_count, icon: 'mdi:progress-clock', bgClass: 'bg-green-100', iconClass: 'text-green-600' },

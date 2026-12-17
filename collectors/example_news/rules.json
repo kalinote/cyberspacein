@@ -1,0 +1,8 @@
+{
+  "start": "https://example.org/news",
+  "links": "a.story",
+  "next": "a.next",
+  "title": "article h1",
+  "body": "article",
+  "section": "新闻"
+}

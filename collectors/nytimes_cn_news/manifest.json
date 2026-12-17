@@ -1,0 +1,18 @@
+{
+  "spec_version": "1.0",
+  "id": "nytimes_cn_news",
+  "name": "纽约时报中文网",
+  "version": "1.0.9",
+  "type": "collector",
+  "runtime": "python",
+  "domains": [
+    "cn.nytimes.com"
+  ],
+  "capabilities": [
+    "default"
+  ],
+  "output": {
+    "type": "article",
+    "schema_version": "1.0"
+  }
+}

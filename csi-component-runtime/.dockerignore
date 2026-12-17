@@ -1,0 +1,11 @@
+**
+!component_runtime/
+component_runtime/**
+!requirements.txt
+!sdk.sha256
+!csi_base_component_sdk-*-py3-none-any.whl
+!component_runtime/__init__.py
+!component_runtime/artifacts.py
+!component_runtime/component_entry.py
+!component_runtime/review.py
+!component_runtime/runtime.py

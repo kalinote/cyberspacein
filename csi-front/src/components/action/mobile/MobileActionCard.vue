@@ -7,7 +7,8 @@
     </div>
     <button v-if="showDetail && canViewDetail" class="action-card-title" type="button" @click="$emit('view', action)">{{ action.name || action.blueprint_name || '未命名行动' }}<Icon icon="mdi:chevron-right" /></button>
     <h2 v-else class="action-card-title">{{ action.name || action.blueprint_name || '未命名行动' }}</h2>
-    <p v-if="action.error_message || action.errorMessage" class="action-card-error">{{ action.error_message || action.errorMessage }}</p>
+    <p v-if="action.start_blocked_reason" class="action-card-error">启动被拦截 · {{ action.start_blocked_reason }}</p>
+    <p v-else-if="action.error_message || action.errorMessage" class="action-card-error">{{ action.error_message || action.errorMessage }}</p>
     <p v-else-if="action.status === ACTION_STATUS.AWAITING_APPROVAL" class="action-card-notice">等待人工审批，进入详情查看待审批节点。</p>
     <p v-else-if="action.status === ACTION_STATUS.PARTIALLY_COMPLETED" class="action-card-notice">部分节点已完成，请查看节点结果与异常。</p>
     <div class="action-card-progress">
@@ -44,7 +45,7 @@ const progress = computed(() => Math.max(0, Math.min(100, Math.round(Number(prop
 const totalSteps = computed(() => props.action.totalSteps ?? props.action.total_steps ?? 0)
 const hasIssue = computed(() => [ACTION_STATUS.FAILED, ACTION_STATUS.TIMEOUT, ACTION_STATUS.CANCELLED, ACTION_STATUS.STOPPED].includes(props.action.status))
 const terminal = computed(() => hasIssue.value || [ACTION_STATUS.COMPLETED, ACTION_STATUS.PARTIALLY_COMPLETED].includes(props.action.status))
-const operations = computed(() => getActionOperations(props.action.status))
+const operations = computed(() => getActionOperations(props.action.status, props.action.start_blocked_reason))
 const canViewDetail = computed(() => hasPerm(PERM.pages.action.detail.access))
 </script>
 

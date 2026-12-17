@@ -2,9 +2,14 @@
 
 import hashlib
 import json
+import os
+import shlex
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -12,6 +17,20 @@ import httpx
 import pytest
 
 from app.service.nanobot.utils import helpers, tokenizer
+
+
+def test_image_warmup_without_runtime_config():
+    """在隔离进程运行镜像预热命令，不加载后端配置或联网下载。"""
+    root = Path(__file__).resolve().parents[2]
+    lines = (root / "Dockerfile").read_text(encoding="utf8").splitlines()
+    command, = [line for line in lines if line.startswith("RUN python -c ") and "tokenizer" in line]
+    _, _, _, code = shlex.split(command)
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH") if key in os.environ}
+    env["TIKTOKEN_CACHE_DIR"] = ""
+    subprocess.run(
+        [sys.executable, "-I", "-B", "-c", "import sys; sys.modules['app'] = None; " + code],
+        cwd=root, env=env, timeout=20, check=True,
+    )
 
 
 @pytest.fixture

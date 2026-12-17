@@ -1,0 +1,14 @@
+{
+  "component_id": "694a1a3c6d9534925bd9f70c",
+  "name": "数据存储",
+  "version": "1.0.9",
+  "entrypoint": "main:run",
+  "dependencies": {
+    "csi-base-component-sdk": "2.19.0",
+    "python-dotenv": "1.2.2",
+    "pika": "1.4.1",
+    "elasticsearch": "8.19.2",
+    "pymongo": "4.16.0",
+    "redis": "7.3.0"
+  }
+}

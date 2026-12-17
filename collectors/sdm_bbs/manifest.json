@@ -1,0 +1,18 @@
+{
+  "spec_version": "1.2",
+  "id": "sdm_bbs",
+  "name": "3DMGAME论坛",
+  "version": "1.0.7",
+  "type": "collector",
+  "runtime": "python",
+  "domains": [
+    "bbs.3dmgame.com"
+  ],
+  "capabilities": [
+    "default"
+  ],
+  "output": {
+    "type": "forum",
+    "schema_version": "1.0"
+  }
+}

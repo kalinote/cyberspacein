@@ -5,7 +5,7 @@ from loguru import logger
 from app.core.config import settings
 from app.models.action.action import ActionInstanceModel
 from app.models.action.component_run import ComponentRunModel
-from app.schemas.constants import CRAWLAB_BACKEND, ActionFlowStatusEnum, ComponentRunStatusEnum
+from app.schemas.constants import CRAWLAB_BACKEND, LOCAL_BACKEND, ActionFlowStatusEnum, ComponentRunStatusEnum
 from app.service.component.backends import BACKENDS, get_components as get_components
 
 logger = logger.bind(name=__name__)
@@ -75,6 +75,24 @@ async def dispatch_component_run(
         await component_run.save()
         return False
     execution_backend = getattr(component_run, "execution_backend", CRAWLAB_BACKEND)
+    if execution_backend == LOCAL_BACKEND:
+        result = await run_component(
+            component_run.component_id, "", ["--component-run-id", component_run.id],
+            priority=priority, execution_backend=execution_backend,
+        )
+        if result is None:
+            now = datetime.now()
+            await ComponentRunModel.find_one({
+                "_id": component_run.id, "execution_backend": LOCAL_BACKEND,
+                "status": ComponentRunStatusEnum.CREATED, "cancel_requested": False,
+            }).update({"$set": {
+                "status": ComponentRunStatusEnum.FAILED, "finished_at": now, "updated_at": now,
+                "error_message": "本机执行未启用或组件发布快照无效",
+            }})
+        return result is not None
+    if not settings.CRAWLAB_ENABLED:
+        logger.error(f"组件运行 {component_run.id} 依赖非本机执行平台，已拦截派发")
+        return False
     # 仅旧的 Crawlab 记录允许缺少平台字段，拒绝使用过期快照领取其他平台的任务。
     platform_filter = (
         {"$or": [{"execution_backend": CRAWLAB_BACKEND}, {"execution_backend": {"$exists": False}}]}

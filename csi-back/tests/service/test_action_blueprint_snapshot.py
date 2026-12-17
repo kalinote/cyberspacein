@@ -394,6 +394,15 @@ async def test_retry_replays_frozen_context_with_fresh_reference_queues(
 ):
     source_definition = replay_definition("source-definition", "source-component")
     target_definition = replay_definition("target-definition", "target-component")
+    for definition in (source_definition, target_definition):
+        cid = definition.related_components[0]
+        definition.execution.config["component"] = {
+            "component_ids": [cid],
+            "execution_backends": {cid: "local"},
+            "local_releases": {
+                cid: {"component_id": cid, "version": "1.0.0", "sha256": "a" * 64, "environment": "b" * 64}
+            },
+        }
     graph = GraphModel(
         nodes=[
             GraphNodeModel(

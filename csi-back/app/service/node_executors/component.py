@@ -16,12 +16,15 @@ from app.schemas.action.execution import (
     NodeStartResult,
 )
 from app.schemas.constants import (
+    COLLECTOR_COMPONENT_ID,
     CRAWLAB_BACKEND,
+    LOCAL_BACKEND,
     DEFAULT_COMPONENT_COMMAND,
     DEFAULT_COMPONENT_COMMAND_ARGS,
     ComponentRunStatusEnum,
 )
 from app.service.component.auth import issue_component_bootstrap
+from app.service.component.catalog import require_local_components, select_collectors
 from app.service.component.service import (
     cancel_component_run,
     dispatch_component_run,
@@ -64,6 +67,8 @@ class ComponentNodeExecutor:
                 "command_args": list(node_definition.command_args),
                 **(spec.config.get("component") or {}),
             }
+        if not settings.CRAWLAB_ENABLED:
+            require_local_components(component_config)
         component_ids = component_config.get("component_ids") or []
         execution_backends = component_config.get("execution_backends", {})
         component_timeouts = component_config.get("component_timeouts") or {}
@@ -74,6 +79,15 @@ class ComponentNodeExecutor:
         existing_by_component = {
             run.component_id: run for run in existing_runs
         }
+        if not settings.CRAWLAB_ENABLED and any(
+            getattr(run, "execution_backend", CRAWLAB_BACKEND) != LOCAL_BACKEND
+            for run in existing_runs if run.status == ComponentRunStatusEnum.CREATED
+        ):
+            raise ValueError("原组件运行依赖旧平台，已拦截重新派发，请从蓝图新建行动")
+        sites = {}
+        if (COLLECTOR_COMPONENT_ID in component_ids and COLLECTOR_COMPONENT_ID not in existing_by_component
+                and component_config.get("collector_catalog")):
+            sites = select_collectors(node_instance, component_config["collector_catalog"])
         component_runs = []
         for component_id in component_ids:
             component_run = existing_by_component.get(component_id)
@@ -83,7 +97,15 @@ class ComponentNodeExecutor:
                     action_id=action.id,
                     node_instance_id=node_instance.id,
                     component_id=component_id,
-                    execution_backend=execution_backends.get(component_id, CRAWLAB_BACKEND),
+                    execution_backend=(
+                        LOCAL_BACKEND if component_id == COLLECTOR_COMPONENT_ID and sites
+                        else execution_backends.get(component_id, CRAWLAB_BACKEND)
+                    ),
+                    collector_releases=sites if component_id == COLLECTOR_COMPONENT_ID else {},
+                    collector_reference_output=bool(
+                        component_id == COLLECTOR_COMPONENT_ID and sites and node_instance.reference_queue_bindings
+                    ),
+                    local_release=component_config.get("local_releases", {}).get(component_id),
                     attempt=1,
                     timeout_seconds=(
                         component_timeouts.get(
@@ -129,20 +151,16 @@ class ComponentNodeExecutor:
             settings.api_base_url,
         ]
         for component_run in component_runs:
-            component_bootstrap = await issue_component_bootstrap(
-                action.id,
-                node_instance.id,
-                component_run.id,
-            )
+            args = [*command_args, "--component-run-id", component_run.id]
+            if getattr(component_run, "execution_backend", CRAWLAB_BACKEND) != LOCAL_BACKEND:
+                component_bootstrap = await issue_component_bootstrap(
+                    action.id, node_instance.id, component_run.id
+                )
+                args.append(f"--component-bootstrap={component_bootstrap}")
             accepted = await dispatch_component_run(
                 component_run,
                 command,
-                [
-                    *command_args,
-                    "--component-run-id",
-                    component_run.id,
-                    f"--component-bootstrap={component_bootstrap}",
-                ],
+                args,
                 priority=action.schedule_priority,
             )
             if accepted:

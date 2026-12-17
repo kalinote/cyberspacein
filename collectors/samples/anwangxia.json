@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "platforms": {
+      "type": "value",
+      "value": [
+        "anwangxia"
+      ]
+    }
+  },
+  "config": {
+    "page": 2,
+    "crawler_type": "default",
+    "keywords": [
+      "样本"
+    ],
+    "samples": {
+      "anwangxia": {
+        "https://www.anwangxia.com/category/exclusive/page/1": "<h2><a href=\"/story/101\">文章甲</a></h2><a class=\"next\">下一页</a>",
+        "https://www.anwangxia.com/category/exclusive/page/2": "<h2><a href=\"/story/102\">文章乙</a></h2>",
+        "https://www.anwangxia.com/?s=%E6%A0%B7%E6%9C%AC": "<h2><a href=\"/story/101\">文章甲</a></h2><a class=\"next\">下一页</a>",
+        "https://www.anwangxia.com/page/2?s=%E6%A0%B7%E6%9C%AC": "<h2><a href=\"/story/102\">文章乙</a></h2>",
+        "https://www.anwangxia.com/story/101": "<article id=\"post-101\"><h1 class=\"entry-title\">文章甲</h1><a class=\"nickname\" href=\"/authors/editor/\">编辑</a><time class=\"published\" datetime=\"2026-03-02 11:23:45\"></time><figure><a><img src=\"https://example.org/cover.jpg\"></a></figure><div class=\"entry-content\" data-order=\"1\"><p>样本 &amp; 正文<br>第二行</p></div><div class=\"entry-tag\"><a>标签甲</a><a>标签乙</a></div><span class=\"entry-action-num\">(12)</span></article>",
+        "https://www.anwangxia.com/story/102": "<article id=\"post-102\"><h1 class=\"entry-title\">文章乙</h1><time class=\"published\" datetime=\"2026-03-01T09:00:00+08:00\"></time><div class=\"entry-content\">没有配图的样本</div><span class=\"entry-action-num\">(0)</span></article>"
+      }
+    }
+  }
+}

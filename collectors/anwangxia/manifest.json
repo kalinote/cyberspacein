@@ -1,0 +1,20 @@
+{
+  "spec_version": "1.0",
+  "id": "anwangxia",
+  "name": "暗网下",
+  "version": "1.0.9",
+  "type": "collector",
+  "runtime": "python",
+  "domains": [
+    "www.anwangxia.com",
+    "anwangxia.com"
+  ],
+  "capabilities": [
+    "default",
+    "keyword"
+  ],
+  "output": {
+    "type": "article",
+    "schema_version": "1.0"
+  }
+}

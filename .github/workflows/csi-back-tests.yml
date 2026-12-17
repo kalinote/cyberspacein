@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "csi-back/**"
+      - "csi-component-runtime/**"
       - ".github/workflows/csi-back-tests.yml"
   pull_request:
     paths:
       - "csi-back/**"
+      - "csi-component-runtime/**"
       - ".github/workflows/csi-back-tests.yml"
 
 defaults:

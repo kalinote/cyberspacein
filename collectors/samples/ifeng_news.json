@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "platforms": {
+      "type": "value",
+      "value": [
+        "ifeng_news"
+      ]
+    }
+  },
+  "config": {
+    "page": 2,
+    "crawler_type": "default",
+    "keywords": [
+      "样本"
+    ],
+    "samples": {
+      "ifeng_news": {
+        "https://news.ifeng.com/": "<p class=\"index_news_list_p_demo\"><a href=\"/c/first\">文章甲</a></p><a href=\"//news.ifeng.com/c/special/abc\">专题</a><script>var allData = {\"newsStream\":{\"key\":\"demo\"},\"newsstream\":[{\"url\":\"//news.ifeng.com/c/first\",\"id\":\"first\",\"newsTime\":\"2026-01-01 08:00:00\"}]}; var x = 0;</script>",
+        "https://shankapi.ifeng.com/api/_/getColumnInfo/_/dynamicFragment/first/1767225600000/30/demo": "{\"data\":{\"isEnd\":true,\"newsstream\":[{\"url\":\"//news.ifeng.com/c/s/second\"},{\"url\":\"//news.ifeng.com/c/special/abc\"}]}}",
+        "https://news.ifeng.com/c/first": "<meta property=\"og:image\" content=\"https://example.org/photo.jpg\"><h1 class=\"index_topic_demo\">文章甲</h1><span class=\"index_date_demo\">2026-01-01</span><span class=\"index_source_name\"><a>样本作者</a></span><div class=\"index_text_story\" data-order=\"1\"><p>正文 &amp; 样本<br>第二行</p></div>",
+        "https://news.ifeng.com/c/s/second": "<script>var allData = {\"docData\":{\"title\":\"文章乙\",\"newsTime\":\"2026-01-01 07:00:01\",\"source\":\"样本来源\",\"contentData\":{\"contentList\":[{\"type\":\"text\",\"data\":\"<p>备用正文</p>\"},{\"type\":\"video\",\"bigPosterUrl\":\"https://example.org/video.png\"}]}}};</script>",
+        "https://d.shankapi.ifeng.com/api/getSoFengData/all/%E6%A0%B7%E6%9C%AC/1/getSoFengDataCallback?callback=getSoFengDataCallback": "getSoFengDataCallback({\"data\":{\"items\":[{\"url\":\"//news.ifeng.com/c/first\",\"id\":\"first\",\"newsTime\":\"2026-01-01 08:00:00\"},{\"url\":\"//news.ifeng.com/c/special/abc\"}],\"totalPage\":2}});",
+        "https://d.shankapi.ifeng.com/api/getSoFengData/all/%E6%A0%B7%E6%9C%AC/2/getSoFengDataCallback?callback=getSoFengDataCallback": "getSoFengDataCallback({\"data\":{\"items\":[{\"url\":\"//news.ifeng.com/c/s/second\"}],\"totalPage\":2}});"
+      }
+    }
+  }
+}

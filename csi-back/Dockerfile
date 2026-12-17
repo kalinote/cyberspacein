@@ -11,8 +11,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY pyproject.toml ./
 COPY app ./app
+COPY scripts/action_exit_audit.py ./scripts/
 RUN pip install --no-cache-dir .
-RUN python -c "from app.service.nanobot.utils.tokenizer import get_token_encoder; get_token_encoder()"
+RUN python -c "import runpy; runpy.run_path('app/service/nanobot/utils/tokenizer.py')['get_token_encoder']()"
 
 EXPOSE 8080
 

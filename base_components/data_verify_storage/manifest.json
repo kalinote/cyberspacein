@@ -1,0 +1,15 @@
+{
+  "component_id": "69665f9d6d9534925bd9f910",
+  "name": "实体验证存储",
+  "version": "1.0.9",
+  "entrypoint": "main:run",
+  "packages": [
+    "validator"
+  ],
+  "dependencies": {
+    "csi-base-component-sdk": "2.19.0",
+    "python-dotenv": "1.2.2",
+    "pika": "1.4.1",
+    "elasticsearch": "8.19.2"
+  }
+}

@@ -37,6 +37,8 @@ function loadOperations({ allowed = true, confirm = async () => {}, api = {} } =
 
 test('行动状态只提供既有可执行操作，等待与终止状态不能误恢复', () => {
   const { getActionOperations } = loadOperations()
+  assert.deepEqual(getActionOperations(ACTION_STATUS.READY), [])
+  assert.deepEqual(getActionOperations(ACTION_STATUS.READY, '旧平台已关闭'), ['stop'])
   assert.deepEqual(getActionOperations(ACTION_STATUS.RUNNING), ['pause', 'stop'])
   assert.deepEqual(getActionOperations(ACTION_STATUS.PAUSED), ['resume', 'stop'])
   for (const status of [ACTION_STATUS.FAILED, ACTION_STATUS.TIMEOUT, ACTION_STATUS.COMPLETED, ACTION_STATUS.PARTIALLY_COMPLETED]) assert.deepEqual(getActionOperations(status), ['retry'])

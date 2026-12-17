@@ -30,6 +30,7 @@ class ActionControlResponse(BaseModel):
     status: ActionFlowStatusEnum = Field(description="行动当前状态")
     
 class ActionInstanceBaseInfoResponse(BaseModel):
+    start_blocked_reason: str | None = Field(default=None, description="行动因执行快照不兼容被拦截的原因")
     id: str = Field(description="行动ID")
     name: str = Field(description="行动名称")
     description: str = Field(description="行动描述")

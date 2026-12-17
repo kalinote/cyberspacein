@@ -1,0 +1,18 @@
+{
+  "spec_version": "1.0",
+  "id": "example_news",
+  "name": "示例新闻",
+  "version": "1.0.9",
+  "type": "collector",
+  "runtime": "rules",
+  "domains": [
+    "example.org"
+  ],
+  "capabilities": [
+    "default"
+  ],
+  "output": {
+    "type": "article",
+    "schema_version": "1.0"
+  }
+}

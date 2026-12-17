@@ -1,0 +1,37 @@
+{
+  "inputs": {
+    "platforms": {
+      "type": "value",
+      "value": [
+        "javbus"
+      ]
+    }
+  },
+  "config": {
+    "page": 2,
+    "crawler_type": "default",
+    "keywords": [
+      "样本"
+    ],
+    "samples": {
+      "javbus": {
+        "https://www.javbus.com/forum/forum.php?mod=forumdisplay&fid=2": "<table><tbody id=\"normalthread_99\"><tr><td><a class=\"s\" href=\"forum.php?mod=viewthread&tid=99\">样本</a><img align=\"absmiddle\" src=\"hot.gif\"></td></tr></tbody></table>",
+        "https://www.javbus.com/forum/search.php?mod=forum": {
+          "get": "<input name=\"formhash\" value=\"sample\">",
+          "post": [
+            {
+              "request": {
+                "srchtxt": "样本",
+                "searchsubmit": "yes",
+                "formhash": "sample"
+              },
+              "response": "<li class=\"pbw\"><h3><a href=\"forum.php?mod=viewthread&tid=99\">主题</a></h3></li>"
+            }
+          ]
+        },
+        "https://www.javbus.com/forum/forum.php?mod=viewthread&tid=99": "<div class=\"nthread_info cl\"><h1><a><font>分类</font></a><span>测试主题</span></h1></div><span class=\"mr10\">2026-06-01 10:00:00</span><div class=\"nthread_postbox nthread_firstpostbox\" id=\"post_100\"><div class=\"viewthread_authorinfo\"><div class=\"authi\"><a href=\"space.php?uid=12\">测试</a></div></div><i class=\"pstatus\">编辑于 2026-06-01 10:05</i><div class=\"t_fsz\">主题正文</div></div><span id=\"recommendv_add\">7</span><div class=\"authi mb5\"><span class=\"mr10 y\">查看 18</span><span class=\"y\">回复 1</span></div><a class=\"nxt\" href=\"forum.php?mod=viewthread&amp;tid=99&amp;page=2\">下一页</a>",
+        "https://www.javbus.com/forum/forum.php?mod=viewthread&tid=99&page=2": "<div class=\"nthread_postbox\" id=\"post_101\"><em id=\"authorposton1\">发表于 2026-06-02 10:20</em><strong><a><em>2</em></a></strong><div class=\"authi\"><a href=\"space.php?uid=14\">用户</a></div><table><tr><td class=\"t_f\">回复</td></tr></table><div id=\"comment_200\"><div><div class=\"psti\"><a href=\"space.php?uid=16\">读者</a>点评<span>2026-06-02 12:00</span></div></div></div></div>"
+      }
+    }
+  }
+}

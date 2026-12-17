@@ -1,4 +1,4 @@
-version: "2026-12-13.1"
+version: "2026-12-15.2"
 routes:
   - {method: GET, path: "/evidence/overview", principal: user, permission: "operation:evidence:chain:read"}
   - {method: GET, path: "/evidence/chains", principal: user, permission: "operation:evidence:chain:read"}
@@ -115,6 +115,17 @@ routes:
   - {method: PATCH, path: "/action/resource/nodes/{node_id}/enabled", principal: user, permission: "operation:action:native-node-status:update"}
   - {method: DELETE, path: "/action/resource/nodes/{node_id}", principal: user, permission: "operation:action:node:delete"}
   - {method: GET, path: "/action/resource/base_components", principal: user, permission: "operation:action:node:read"}
+  - {method: GET, path: "/action/local/status", principal: user, permission: "operation:action:node:read"}
+  - {method: GET, path: "/action/local/runs", principal: user, permission: "operation:action:instance:read"}
+  - {method: GET, path: "/action/local/usage/{component_id}", principal: user, permission: "operation:action:blueprint:read"}
+  - {method: GET, path: "/action/local/uploads", principal: user, permission: "operation:action:local-component:update"}
+  - {method: POST, path: "/action/local/uploads", principal: user, permission: "operation:action:local-component:update"}
+  - {method: POST, path: "/action/local/collector-drafts", principal: user, permission: "operation:action:local-component:update"}
+  - {method: GET, path: "/action/local/uploads/{upload_id}", principal: user, permission: "operation:action:local-component:update"}
+  - {method: POST, path: "/action/local/uploads/{upload_id}/review", principal: user, permission: "operation:action:local-component:update"}
+  - {method: GET, path: "/action/local/catalog", principal: user, permission: "operation:action:local-component:update"}
+  - {method: POST, path: "/action/local/publish", principal: user, permission: "operation:action:local-component:update"}
+  - {method: POST, path: "/action/local/poll", principal: local_executor}
   - {method: GET, path: "/action/configs/statistics", principal: user, permission: "operation:action:config:read"}
   - {method: DELETE, path: "/action/configs/handles/{handle_id}", principal: user, permission: "operation:action:config:delete"}
   - {method: PATCH, path: "/action/configs/handles/{handle_id}", principal: user, permission: "operation:action:config:update"}

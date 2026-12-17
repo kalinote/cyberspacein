@@ -18,6 +18,9 @@ from app.schemas.action.node import (
 from app.schemas.general import PageParamsSchema, PageResponseSchema
 from app.schemas.response import ApiResponseSchema
 from app.service.component.service import get_components
+from app.core.config import settings
+from app.db.mongodb import get_mongodb
+from app.schemas.constants import COLLECTOR_COMPONENT_ID
 from app.service.action import ActionInstanceService, node_model_to_response
 from app.service.action.node_options import (
     apply_blueprint_io_handle_options,
@@ -365,6 +368,52 @@ async def set_native_node_enabled(
 async def get_base_components(
     params: PageParamsSchema = Depends()
 ):
+    """按部署开关读取资源目录，切换统计来源不改变任何组件路由。"""
+    if not settings.CRAWLAB_ENABLED or settings.LOCAL_COMPONENT_RESOURCES:
+        db = get_mongodb()
+        names = {}
+        async for row in db.local_components.find(
+            {"mode": "activate"}, {"release": 1, "versions": 1}
+        ):
+            cid = row["_id"]
+            if cid.startswith("collector_"):
+                names[COLLECTOR_COMPONENT_ID] = "CSI基本通用采集器"
+                continue
+            key = row["release"]["version"].replace(".", "_")
+            names[cid] = row["versions"][key]["manifest"]["name"]
+        offset = (params.page - 1) * params.page_size
+        ids = sorted(names)[offset:offset + params.page_size]
+        # 按 CSI 运行计数，跨平台共用同一组件标识；缺少有效起止时间的记录不参与平均。
+        pipeline = [
+            {"$match": {"component_id": {"$in": ids}}},
+            {"$sort": {"created_at": -1, "_id": -1}},
+            {"$group": {
+                "_id": "$component_id", "total": {"$sum": 1},
+                "status": {"$first": "$status"}, "last": {"$first": "$created_at"},
+                "duration": {"$avg": {"$cond": [
+                    {"$and": [
+                        {"$eq": [{"$type": "$started_at"}, "date"]},
+                        {"$eq": [{"$type": "$finished_at"}, "date"]},
+                        {"$gte": ["$finished_at", "$started_at"]},
+                    ]},
+                    {"$subtract": ["$finished_at", "$started_at"]}, None
+                ]}},
+            }},
+        ]
+        stats = {r["_id"]: r async for r in db.component_runs.aggregate(pipeline)}
+        labels = {"succeeded": "finished", "failed": "error", "timed_out": "超时",
+                  "created": "排队中", "dispatched": "已派发", "cancelled": "已取消"}
+        results = []
+        for cid in ids:
+            row = stats.get(cid, {})
+            status = row.get("status") or "unknown"
+            results.append(BaseComponent(
+                id=cid, name=names[cid], description="CSI 运行记录统计，含历史平台",
+                status=labels.get(status, status), last_run_at=row.get("last"),
+                total_runs=row.get("total", 0), average_runtime=round((row.get("duration") or 0) / 1000, 2),
+            ))
+        return PageResponseSchema.create(results, len(names), params.page, params.page_size)
+
     components = await get_components(params.page, params.page_size)
 
     results = []

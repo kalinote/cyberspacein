@@ -685,6 +685,7 @@ async def test_timeout_predecessor_cancels_dependent_node(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_cancel_component_run_calls_platform_cancel_endpoint(monkeypatch):
     component_run = SimpleNamespace(
         id="run-1",
@@ -707,6 +708,7 @@ async def test_cancel_component_run_calls_platform_cancel_endpoint(monkeypatch):
         (ComponentRunStatusEnum.CANCELLED, False),
     ],
 )
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_dispatch_lost_claim_does_not_submit_again(monkeypatch, status, accepted):
     """未获得派发权时读取已有状态，不再提交第二个远程任务。"""
     run = SimpleNamespace(id="run-1", action_id="action-1", component_id="component-1")
@@ -731,6 +733,7 @@ async def test_dispatch_lost_claim_does_not_submit_again(monkeypatch, status, ac
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["crawlab", "test"])
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_dispatch_assigns_sdk_startup_lease(monkeypatch, backend):
     """领取时保存执行平台，提交给同一平台并设置启动租约。"""
     now_before = datetime.now()
@@ -804,6 +807,7 @@ async def test_dispatch_assigns_sdk_startup_lease(monkeypatch, backend):
         ("success", None),
     ],
 )
+@pytest.mark.usefixtures("legacy_crawlab")
 async def test_dispatch_binds_only_unambiguous_task_receipt(monkeypatch, receipt, expected):
     """检查平台回执经适配器写回的任务 ID，不能从多任务或占位响应猜测。"""
     run = SimpleNamespace(

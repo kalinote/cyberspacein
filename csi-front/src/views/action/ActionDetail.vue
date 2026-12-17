@@ -66,6 +66,7 @@
         <template v-else>
 
         <SimplePageHeader :title="actionData.name || '行动详情'" />
+        <el-alert v-if="actionData.start_blocked_reason" title="启动被拦截" :description="actionData.start_blocked_reason" type="warning" :closable="false" show-icon />
 
         <div class="flex-1 flex overflow-hidden">
             <!-- 流程图区域 -->
@@ -740,7 +741,7 @@ const actionData = ref({
 })
 
 const mobileNodePriority = [ACTION_STATUS.FAILED, ACTION_STATUS.TIMEOUT, ACTION_STATUS.AWAITING_APPROVAL, ACTION_STATUS.PAUSED, ACTION_STATUS.RUNNING, ACTION_STATUS.WAITING, ACTION_STATUS.PARTIALLY_COMPLETED]
-const mobileOperations = computed(() => getActionOperations(actionData.value.status))
+const mobileOperations = computed(() => getActionOperations(actionData.value.status, actionData.value.start_blocked_reason))
 const mobileNodeRows = computed(() => {
     const ids = [...new Set([...(actionData.value.graph?.nodes || []).map(node => node.id), ...Object.keys(actionData.value.node_details || {})])]
     return ids.map(id => ({ id, detail: actionData.value.node_details[id] || { status: ACTION_STATUS.PENDING } }))
@@ -997,6 +998,7 @@ const loadActionData = async () => {
             name: apiData.name || '',
             description: apiData.description || '',
             status: apiData.status || ACTION_STATUS.PENDING,
+            start_blocked_reason: apiData.start_blocked_reason,
             duration: apiData.duration || 0,
             progress: apiData.progress || 0,
             startTime: apiData.start_at || null,

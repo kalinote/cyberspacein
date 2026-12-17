@@ -1,0 +1,106 @@
+name: csi-component-runtime
+
+x-component-runtime: &runtime
+  image: csi-component-runtime:${CSI_RUNTIME_TAG:?请设置与本地 SDK 一致的版本号}
+  pull_policy: never
+  init: true
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=256m,mode=1777
+
+services:
+  # 两个角色使用同一个镜像，由审核服务负责构建。
+  csi-component-review:
+    <<: *runtime
+    build:
+      context: .
+      args:
+        CSI_RUNTIME_TAG: ${CSI_RUNTIME_TAG:?请设置与本地 SDK 一致的版本号}
+    user: "10001:10001"
+    network_mode: none
+    command: ["-m", "component_runtime.review", "--root", "/srv/csi-components"]
+    stop_grace_period: 75s
+    volumes:
+      - type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/staging
+        target: /srv/csi-components/staging
+        bind: {create_host_path: false}
+      - &catalog
+        type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/catalog
+        target: /srv/csi-components/catalog
+        bind: {create_host_path: false}
+      - &artifacts
+        type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/artifacts
+        target: /srv/csi-components/artifacts
+        bind: {create_host_path: false}
+      - &releases
+        type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/releases
+        target: /srv/csi-components/releases
+        bind: {create_host_path: false}
+      - &environments
+        type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/environments
+        target: /srv/csi-components/environments
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/srv/csi-components/staging/heartbeat').st_mtime >= 90)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  csi-component-executor:
+    <<: *runtime
+    user: "10002:10001"
+    environment:
+      LOCAL_EXECUTOR_TOKEN: ${LOCAL_EXECUTOR_TOKEN:?请设置独立的执行服务凭证}
+      CSI_COMPONENT_BINDINGS: /etc/csi/bindings.json
+      CSI_COLLECTOR_CONCURRENCY: "${CSI_COLLECTOR_CONCURRENCY:-3}"
+      CSI_COLLECTOR_TIMEOUT_SECONDS: "${CSI_COLLECTOR_TIMEOUT_SECONDS:-10}"
+      CSI_COLLECTOR_INTERVAL_SECONDS: "${CSI_COLLECTOR_INTERVAL_SECONDS:-1}"
+      CSI_COLLECTOR_GET_RETRIES: "${CSI_COLLECTOR_GET_RETRIES:-1}"
+      CSI_COLLECTOR_RABBITMQ_HOST: "${CSI_COLLECTOR_RABBITMQ_HOST:-}"
+      CSI_COLLECTOR_RABBITMQ_PORT: "${CSI_COLLECTOR_RABBITMQ_PORT:-5672}"
+      CSI_COLLECTOR_RABBITMQ_USERNAME: "${CSI_COLLECTOR_RABBITMQ_USERNAME:-}"
+      CSI_COLLECTOR_RABBITMQ_PASSWORD: "${CSI_COLLECTOR_RABBITMQ_PASSWORD:-}"
+      CSI_COLLECTOR_RABBITMQ_VHOST: "${CSI_COLLECTOR_RABBITMQ_VHOST:-}"
+    command: ["-m", "component_runtime.runtime", "--root", "/srv/csi-components", "serve", "--compose", "--api", "http://${SERVER_HOST:?请填写后端宿主机内网 IP}:${SERVER_PORT:-8000}${API_V1_STR:-/api/v1}", "--capacity", "${CSI_EXECUTOR_CAPACITY:-2}"]
+    stop_grace_period: 30s
+    volumes:
+      - <<: *catalog
+        read_only: true
+      - <<: *artifacts
+        read_only: true
+      - <<: *releases
+        read_only: true
+      - <<: *environments
+        read_only: true
+      - type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/runs
+        target: /srv/csi-components/runs
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/bindings
+        target: /etc/csi
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/storage
+        target: /srv/csi-storage
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${CSI_COMPONENT_ROOT:-/srv/csi-components}/exports
+        target: /srv/csi-components/exports
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/executor-heartbeat').st_mtime >= 15)"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 15s

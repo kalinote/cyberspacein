@@ -1,0 +1,12 @@
+{
+  "component_id": "6ad1bbe797db74d4c4ba24d3",
+  "name": "媒体处理器",
+  "version": "1.0.9",
+  "entrypoint": "main:run",
+  "dependencies": {
+    "csi-base-component-sdk": "2.19.0",
+    "python-dotenv": "1.2.2",
+    "requests": "2.34.2",
+    "boto3": "1.43.10"
+  }
+}

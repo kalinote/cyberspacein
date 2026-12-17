@@ -92,6 +92,7 @@ class ActionInstanceModel(Document):
     )
     is_deleted: bool = Field(default=False, description="是否已删除")
     start_requested: bool = Field(default=False, description="独立行动已完成初始化，等待调度器领取")
+    start_blocked_reason: str | None = Field(default=None, description="旧执行快照不兼容导致的启动拦截原因")
 
     start_at: datetime | None = Field(default=None, description="行动实例化流程开始时间")
     deadline_at: datetime | None = Field(default=None, description="行动执行截止时间")

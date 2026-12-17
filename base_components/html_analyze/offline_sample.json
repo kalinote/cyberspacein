@@ -1,0 +1,20 @@
+{
+  "inputs": {
+    "dict_in": {
+      "type": "value",
+      "value": {
+        "raw_content": "<p>离线样本</p><script>void 0</script>"
+      }
+    }
+  },
+  "config": {
+    "clean_content": true,
+    "safe_raw_content": true,
+    "media_localization": false
+  },
+  "outputs": {
+    "dict_out": {
+      "type": "value"
+    }
+  }
+}

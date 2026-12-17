@@ -1,0 +1,21 @@
+[Unit]
+Description=CSI 组件静态审核与样本试跑
+
+[Service]
+User=csi-publisher
+Group=csi-components
+WorkingDirectory=/opt/csi/csi-component-runtime
+ExecStart=/opt/csi/base_components/.venv/bin/python -B -X utf8 -m component_runtime.review --root /srv/csi-components
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/csi-components/staging /srv/csi-components/catalog /srv/csi-components/releases /srv/csi-components/artifacts /srv/csi-components/environments
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

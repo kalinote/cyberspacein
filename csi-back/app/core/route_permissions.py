@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
+from functools import lru_cache
+from ipaddress import IPv4Address
 from pathlib import Path
+from secrets import compare_digest
 from typing import Any, Iterable
 
 import yaml
@@ -19,7 +23,6 @@ from app.dependencies.auth import (
 )
 from app.service.auth.service import has_backend_permissions
 from app.service.component.auth import consume_component_bootstrap
-from app.models.action.action import ActionInstanceNodeModel
 from app.models.action.component_run import ComponentRunModel
 
 
@@ -86,7 +89,7 @@ def _load_route_matrix() -> tuple[str, tuple[RoutePermission, ...]]:
         scope = item.get("scope")
         if method not in _ALLOWED_METHODS or not path.startswith("/"):
             raise RuntimeError(f"非法路由矩阵条目: {method} {path}")
-        if principal not in {"public", "user", "component", "component_bootstrap"}:
+        if principal not in {"public", "user", "component", "component_bootstrap", "local_executor"}:
             raise RuntimeError(f"非法路由主体: {principal}")
         key = (method, path)
         if key in seen:
@@ -126,6 +129,31 @@ def _registered_route_key(request: Request) -> tuple[str, str]:
     return request.method.upper(), normalize_api_path(path)
 
 
+@lru_cache(maxsize=1)
+def executor_sources(configured: str, server_host: str | None) -> frozenset[str]:
+    """限定执行器轮询的直接来源，兼容同机访问发布端口时的地址转换。
+
+    Args:
+        configured: 指定的来源 IP 或 Compose 的 docker-host 模式。
+        server_host: 部署时配置的宿主机地址。
+    """
+    if configured != "docker-host":
+        return frozenset([configured])
+    sources = {server_host} if server_host else set()
+    # 同机端口转发可能由 API 容器的默认网关发起，只信任该单个地址。
+    try:
+        for line in Path("/proc/net/route").read_text(encoding="ascii").splitlines()[1:]:
+            fields = line.split()
+            if len(fields) < 8 or fields[1] != "00000000" or fields[7] != "00000000":
+                continue
+            if int(fields[3], 16) & 3 == 3 and fields[2] != "00000000":
+                sources.add(str(IPv4Address(int.from_bytes(bytes.fromhex(fields[2]), sys.byteorder))))
+                break
+    except (OSError, ValueError):
+        pass
+    return frozenset(sources)
+
+
 async def authorize_registered_route(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Security(_bearer_scheme),
@@ -135,6 +163,16 @@ async def authorize_registered_route(
     if rule is None:
         raise InternalServerException(f"接口未登记权限矩阵: {key[0]} {key[1]}")
     if rule.principal == "public":
+        return
+    if rule.principal == "local_executor":
+        token = settings.LOCAL_EXECUTOR_TOKEN
+        if (
+            not settings.LOCAL_COMPONENT_CATALOG or len(token) < 32
+            or not credentials or not compare_digest(credentials.credentials.encode(), token.encode())
+            or not request.client
+            or request.client.host not in executor_sources(settings.LOCAL_EXECUTOR_IP, settings.SERVER_HOST)
+        ):
+            raise ForbiddenException("本机执行服务身份验证失败")
         return
     if rule.principal == "component_bootstrap":
         component_run_id = str(request.path_params.get("component_run_id") or "")

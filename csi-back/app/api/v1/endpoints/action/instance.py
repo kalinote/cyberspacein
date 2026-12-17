@@ -32,10 +32,22 @@ from app.schemas.constants import (
 )
 from app.service.action import ActionInstanceService, node_model_to_response
 from app.service.action.log import ActionLogService
+from app.service.component.catalog import check_action_platform
 from app.utils.dict_helper import unpack_dict
 from app.utils.workflow import graph_model2schemas
 
 router = APIRouter(tags=["行动实例"])
+
+
+def _start_blocked_reason(action: ActionInstanceModel) -> str | None:
+    """调度器未启动时也可查看旧行动的拦截原因，不修改原执行计划。"""
+    if action.status != ActionFlowStatusEnum.READY:
+        return None
+    try:
+        check_action_platform(action.execution_plan_snapshot)
+    except ValueError as exc:
+        return str(exc)
+    return getattr(action, "start_blocked_reason", None)
 
 
 def _build_history_filters(
@@ -137,6 +149,7 @@ async def get_action_instances(
         total_steps = len(action_instance.execution_plan_snapshot.nodes)
 
         results.append(ActionInstanceBaseInfoResponse(
+            start_blocked_reason=_start_blocked_reason(action_instance),
             id=action_instance.id,
             name=blueprint.name,
             description=blueprint.description,
@@ -444,6 +457,7 @@ async def get_action_detail(action_id: str):
         )
 
     return ApiResponseSchema.success(data=ActionDetailResponse(
+        start_blocked_reason=_start_blocked_reason(action_instance),
         id=action_instance.id,
         name=blueprint.name,
         description=blueprint.description,

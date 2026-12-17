@@ -1,13 +1,15 @@
 """组件执行平台接口和 Crawlab 适配器。"""
 
 import re
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 from urllib.parse import quote
 
 from loguru import logger
 
 from app.core.config import settings
-from app.schemas.constants import CRAWLAB_BACKEND
+from app.models.action.component_run import ComponentRunModel
+from app.schemas.constants import COLLECTOR_COMPONENT_ID, CRAWLAB_BACKEND, LOCAL_BACKEND, ComponentRunStatusEnum
 from app.utils.async_fetch import async_get, async_post, unwrap_response
 
 
@@ -30,7 +32,9 @@ class ExecutionBackend(Protocol):
 
 
 async def get_components(page: int = 1, page_size: int = 10):
-    """兼容旧组件目录，暂时从 Crawlab 读取资源和统计。"""
+    """仅在启用兼容模式时读取旧资源目录和统计。"""
+    if not settings.CRAWLAB_ENABLED:
+        return None
     try:
         response = await async_get(
             settings.CRAWLAB_BASE_URL + "/spiders",
@@ -50,6 +54,8 @@ class CrawlabBackend:
         self, component_id: str, command: str, command_args: list[str], priority: int
     ) -> Any:
         """按节点命令和行动优先级提交组件。"""
+        if not settings.CRAWLAB_ENABLED:
+            return None
         try:
             response = await async_post(
                 settings.CRAWLAB_BASE_URL + f"/spiders/{quote(component_id, safe='')}/run",
@@ -82,6 +88,8 @@ class CrawlabBackend:
 
     async def inspect(self, task_id: str) -> str | None:
         """仅返回任务状态，避免暴露命令中的启动凭据。"""
+        if not settings.CRAWLAB_ENABLED:
+            return None
         try:
             response = await async_get(
                 settings.CRAWLAB_BASE_URL + f"/tasks/{quote(task_id, safe='')}",
@@ -99,6 +107,8 @@ class CrawlabBackend:
 
     async def cancel(self, task_id: str) -> bool:
         """请求 Crawlab 停止任务，保持旧接口的响应判定。"""
+        if not settings.CRAWLAB_ENABLED:
+            return False
         try:
             response = await async_post(
                 settings.CRAWLAB_BASE_URL + f"/tasks/{quote(task_id, safe='')}/cancel",
@@ -117,4 +127,50 @@ class CrawlabBackend:
             return False
 
 
-BACKENDS: dict[str, ExecutionBackend] = {CRAWLAB_BACKEND: CrawlabBackend()}
+class LocalBackend:
+    """以组件运行记录作为本机队列，执行进程只领取已经派发的记录。"""
+
+    async def submit(self, component_id: str, command: str, command_args: list[str], priority: int):
+        """原子写入本机任务引用，不保存蓝图命令或启动凭证。"""
+        if not settings.LOCAL_COMPONENT_CATALOG or len(settings.LOCAL_EXECUTOR_TOKEN) < 32:
+            return None
+        if command_args[-2:-1] != ["--component-run-id"]:
+            return None
+        run_id = command_args[-1]
+        now = datetime.now()
+        query = {"_id": run_id, "component_id": component_id, "execution_backend": LOCAL_BACKEND,
+                 "cancel_requested": False, "local_release.sha256": {"$type": "string"}}
+        if component_id == COLLECTOR_COMPONENT_ID:
+            del query["local_release.sha256"]
+            query["collector_releases"] = {"$type": "object", "$ne": {}}
+        claim = await ComponentRunModel.find_one({**query, "status": ComponentRunStatusEnum.CREATED}).update(
+            {"$set": {
+                "status": ComponentRunStatusEnum.DISPATCHED,
+                "platform_task_id": run_id,
+                "dispatch_ref": f"local:{run_id}",
+                "local_priority": priority,
+                "lease_expires_at": now + timedelta(seconds=settings.COMPONENT_BOOTSTRAP_EXPIRE_SECONDS),
+                "updated_at": now,
+            }}
+        )
+        if not claim or claim.modified_count != 1:
+            if not await ComponentRunModel.find_one({
+                **query, "status": {"$in": [ComponentRunStatusEnum.DISPATCHED, ComponentRunStatusEnum.RUNNING]}
+            }):
+                return None
+        return {"_id": run_id}
+
+    async def inspect(self, task_id: str) -> str | None:
+        """查询本机任务的权威状态。"""
+        run = await ComponentRunModel.find_one({"_id": task_id, "execution_backend": LOCAL_BACKEND})
+        return run.status.value if run else None
+
+    async def cancel(self, task_id: str) -> bool:
+        """阻止后续领取，由执行服务终止已启动的子进程。"""
+        result = await ComponentRunModel.find_one(
+            {"_id": task_id, "execution_backend": LOCAL_BACKEND}
+        ).update({"$set": {"cancel_requested": True, "updated_at": datetime.now()}})
+        return bool(result and result.matched_count)
+
+
+BACKENDS: dict[str, ExecutionBackend] = {CRAWLAB_BACKEND: CrawlabBackend(), LOCAL_BACKEND: LocalBackend()}

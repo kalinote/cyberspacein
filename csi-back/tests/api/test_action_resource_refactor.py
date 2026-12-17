@@ -462,3 +462,38 @@ async def test_native_toggle_records_operator_and_clears_cache(monkeypatch) -> N
     assert fields["disabled_at"] is not None
     clear_cache.assert_awaited_once_with("node", "builtin-1")
     assert response.code == 0
+
+
+@pytest.mark.asyncio
+async def test_local_resource_directory(monkeypatch):
+    """资源页按开关切换，统一展示采集入口，不向旧平台补发查询。"""
+    legacy = AsyncMock(return_value=[{"_id":"old","name":"旧入口"}])
+    monkeypatch.setattr(resource_endpoint,"get_components",legacy)
+    monkeypatch.setattr(resource_endpoint.settings, "CRAWLAB_ENABLED", True)
+    monkeypatch.setattr(resource_endpoint.settings,"LOCAL_COMPONENT_RESOURCES",False)
+    params = resource_endpoint.PageParamsSchema(page_size=1)
+    assert (await resource_endpoint.get_base_components(params)).items[0].id=="old"
+    monkeypatch.setattr(resource_endpoint.settings, "CRAWLAB_ENABLED", False)
+
+    async def rows(items):
+        """模拟数据库游标。"""
+        for item in items:
+            yield item
+
+    db=SimpleNamespace(
+        local_components=SimpleNamespace(find=lambda match, fields: rows([
+            {"_id":"collector_a"},{"_id":"collector_b"},
+            {"_id":"demo","release":{"version":"1.0.0"},"versions":{"1_0_0":{"manifest":{"name":"演示"}}}},
+        ])),
+        component_runs=SimpleNamespace(aggregate=lambda pipeline: rows([
+            {"_id":"demo","total":3,"status":"succeeded","duration":1320}
+        ])),
+    )
+    monkeypatch.setattr(resource_endpoint,"get_mongodb",lambda:db)
+    first=await resource_endpoint.get_base_components(params)
+    assert first.total==2 and first.items[0].id==resource_endpoint.COLLECTOR_COMPONENT_ID
+    assert first.items[0].total_runs==0
+    params.page=2
+    second=(await resource_endpoint.get_base_components(params)).items[0]
+    assert (second.name,second.total_runs,second.status,second.average_runtime)==("演示",3,"finished",1.32)
+    legacy.assert_awaited_once()

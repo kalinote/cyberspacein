@@ -8,6 +8,8 @@ from app.api.v1.endpoints.action.configs import router as configs_router
 from app.api.v1.endpoints.action.schedule import router as schedule_router
 from app.api.v1.endpoints.action.accounts import router as accounts_router
 from app.api.v1.endpoints.action.log import router as log_router
+from app.api.v1.endpoints.action.local import router as local_router
+from app.api.v1.endpoints.action.management import router as management_router
 
 router = APIRouter(prefix="/action")
 router.include_router(instance_router)
@@ -18,3 +20,5 @@ router.include_router(configs_router)
 router.include_router(schedule_router)
 router.include_router(accounts_router)
 router.include_router(log_router)
+router.include_router(local_router)
+router.include_router(management_router)

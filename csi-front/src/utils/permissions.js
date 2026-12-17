@@ -108,6 +108,8 @@ export const PERM = Object.freeze({
     },
     action: {
       instance: { read: 'operation:action:instance:read', delete: 'operation:action:instance:delete', execute: 'operation:action:instance:execute' },
+      runtimePublish: 'operation:action:local-component:update',
+      runtimeLogs: 'operation:action:instance-log:read',
       blueprint: {
         read: 'operation:action:blueprint:read',
         create: 'operation:action:blueprint:create',

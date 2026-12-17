@@ -234,6 +234,7 @@
                 </div>
 
                 <div class="flex-1 mb-4">
+                  <p v-if="action.start_blocked_reason" class="text-sm text-amber-700 break-words">启动被拦截 · {{ action.start_blocked_reason }}</p>
                   <p class="text-sm text-gray-600 line-clamp-2 break-words">{{ action.description }}</p>
                 </div>
 
@@ -321,7 +322,7 @@
                     恢复
                   </el-button>
                   <el-button
-                    v-if="[ACTION_STATUS.RUNNING, ACTION_STATUS.PAUSED].includes(action.status)"
+                    v-if="[ACTION_STATUS.RUNNING, ACTION_STATUS.PAUSED].includes(action.status) || (action.status === ACTION_STATUS.READY && action.start_blocked_reason)"
                     type="danger"
                     link
                     size="small"
@@ -365,7 +366,12 @@
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column prop="description" label="描述" min-width="250" show-overflow-tooltip />
+              <el-table-column prop="description" label="描述" min-width="250" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <span v-if="row.start_blocked_reason" class="text-amber-700">启动被拦截 · {{ row.start_blocked_reason }}</span>
+                  <span v-else>{{ row.description }}</span>
+                </template>
+              </el-table-column>
               <el-table-column prop="status" label="状态" width="120">
                 <template #default="{ row }">
                   <el-tag :type="getStatusTagType(row.status)" size="small" class="border-0">
@@ -441,7 +447,7 @@
                       恢复
                     </el-button>
                     <el-button
-                      v-if="[ACTION_STATUS.RUNNING, ACTION_STATUS.PAUSED].includes(row.status)"
+                      v-if="[ACTION_STATUS.RUNNING, ACTION_STATUS.PAUSED].includes(row.status) || (row.status === ACTION_STATUS.READY && row.start_blocked_reason)"
                       type="danger"
                       link
                       size="small"
@@ -698,6 +704,7 @@ const stopAction = async (actionId) => {
       type: 'warning'
     })
     const response = await actionApi.stopAction(actionId)
+    if (response.code !== 0) throw new Error(response.message || '停止行动失败')
     ElMessage.success(response.message || '行动已停止')
     await fetchActions(false)
   } catch (error) {

@@ -261,6 +261,56 @@ class EntityStorageTests(unittest.TestCase):
         self.es_client.bulk_store.assert_not_called()
         self.component.rabbitmq.ack_message.assert_not_called()
 
+    def test_mixed_collectors_to_storage(self):
+        """两站使用真实采集与消费入口，仅在本地替换网络、消息中间件和索引服务。"""
+        from csi_base_component_sdk.collector import CollectorContext
+        from csi_base_component_sdk.collector.main import run as collect
+
+        root = Path(__file__).resolve().parents[3] / "collectors"
+        sites = ["bearblog", "nytimes_cn_news"]
+        paths = {site: str(root / site) for site in sites}
+        # 多站点并行启动，按清单标识绑定样本，不依赖线程执行顺序。
+        samples = {
+            site: json.loads((root / "samples" / f"{site}.json").read_bytes())["config"]["samples"][site]
+            for site in sites
+        }
+        producer = MagicMock()
+        producer.inputs = {
+            "platforms": {"type": "value", "value": sites},
+            "page": {"type": "value", "value": 2},
+        }
+        producer.outputs = {"articles": {"type": "reference", "value": ["input-queue"]}}
+        producer.get_config.return_value = None
+        producer.rabbitmq.send_messages_batch.return_value = 1
+        with patch.dict("os.environ", CSI_COLLECTOR_PATHS=json.dumps(paths), CSI_COLLECTOR_OFFLINE="0"), \
+                patch(
+                    "csi_base_component_sdk.collector.main.CollectorContext",
+                    side_effect=lambda manifest, options, resource, check, _: CollectorContext(
+                        manifest, options, resource, check, samples[manifest["id"]]
+                    ),
+                ):
+            result = collect(producer)
+        self.assertEqual(result["item_counts"], {"bearblog": 1, "nytimes_cn_news": 2})
+        self.assertTrue(all(row["sent"] == 0 for row in result["request_stats"].values()))
+        calls = producer.rabbitmq.send_messages_batch.call_args_list
+        self.assertEqual(len({c.kwargs["message_id"] for c in calls}), 3)
+        self.assertTrue(all(c.args[0] == ["input-queue"] for c in calls))
+        messages = [
+            {"delivery_tag": i, "body": json.dumps(c.args[1]).encode()}
+            for i, c in enumerate(calls, 1)
+        ]
+        self.component.rabbitmq.read_messages.side_effect = [messages, []]
+        self.es_client.test_connection.return_value = True
+        self.es_client.bulk_store.return_value = BulkStoreResult(total=3, success_count=3)
+        with patch.object(main, "ElasticsearchClient", return_value=self.es_client):
+            stored = main.run(self.component)
+        self.assertEqual(stored["total_stored"], 3)
+        index, docs = self.es_client.bulk_store.call_args.args
+        self.assertEqual(index, "article")
+        self.assertEqual(self.es_client.bulk_store.call_args.kwargs["id_field"], "uuid")
+        self.assertEqual({doc["uuid"] for doc in docs}, {c.args[1]["uuid"] for c in calls})
+        self.assertEqual(self.component.rabbitmq.ack_message.call_args_list, [call(1), call(2), call(3)])
+
     def test_run_reports_post_storage_success(self):
         """完整消费入口将贴文存储成功计入运行结果。"""
         self.component.rabbitmq.read_messages.side_effect = [

@@ -1,0 +1,20 @@
+{
+  "spec_version": "1.1",
+  "id": "wforum",
+  "name": "世界论坛网",
+  "version": "1.0.8",
+  "type": "collector",
+  "runtime": "python",
+  "domains": [
+    "www.wforum.com",
+    "wforum.com"
+  ],
+  "capabilities": [
+    "default",
+    "keyword"
+  ],
+  "output": {
+    "type": "article",
+    "schema_version": "1.0"
+  }
+}
