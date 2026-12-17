@@ -2,16 +2,17 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 API = "https://api.thepaper.cn/"
+CST = timezone(timedelta(hours=8))
 
 
 def timestamp(value):
-    """按旧执行环境的本地时区转换毫秒时间戳。"""
+    """按北京时间转换毫秒时间戳，保持跨环境的去重标识一致。"""
     if value:
-        return datetime.fromtimestamp(int(value) / 1000).strftime("%Y-%m-%d %H:%M:%S")
+        return datetime.fromtimestamp(int(value) / 1000, CST).strftime("%Y-%m-%d %H:%M:%S")
     return value
 
 

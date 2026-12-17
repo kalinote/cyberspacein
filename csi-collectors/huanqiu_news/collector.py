@@ -3,11 +3,12 @@
 import hashlib
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urljoin
 
 from bs4 import BeautifulSoup
 
+CST = timezone(timedelta(hours=8))
 SECTIONS = {
     "国际": "world",
     "国内": "china",
@@ -32,11 +33,11 @@ ATTRIBUTE = re.compile(
 
 
 def timestamp(value):
-    """按原执行机本地时区将毫秒时间戳转换为字符串。"""
+    """按北京时间转换毫秒时间戳，保持跨环境的去重标识一致。"""
     try:
         ms = int(re.sub(r"\D", "", str(value)))
         if ms > 0:
-            return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M:%S")
+            return datetime.fromtimestamp(ms / 1000, CST).strftime("%Y-%m-%d %H:%M:%S")
     except (ValueError, OverflowError, OSError):
         return None
     return None

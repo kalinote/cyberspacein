@@ -55,5 +55,7 @@ jobs:
         run: ../base_components/.venv/bin/python -m unittest component_runtime.test_runtime
       - name: 运行采集器离线测试
         env:
+          # 用 UTC 检查采集时间戳和去重标识是否意外依赖执行机时区。
+          TZ: UTC
           PYTHONPATH: ${{ github.workspace }}/base_components/data_verify_storage
         run: base_components/.venv/bin/python -m unittest discover -s csi-collectors
