@@ -1,20 +1,30 @@
 <template>
-  <section class="library" :class="{ compact: mobile }">
+  <section class="library">
     <el-alert v-if="enabled === false" title="本机执行尚未启用，请检查组件目录和执行服务配置。" type="info" :closable="false"/>
     <template v-else>
-      <div class="bar">
-        <el-input v-model="keyword" clearable placeholder="名称、组件 ID 或版本" aria-label="筛选制品"/>
-        <el-button v-if="review && uploads.enabled" type="primary" :loading="busy" @click="packageFile.click()">上传 ZIP</el-button>
-        <el-button v-if="review && uploads.ai_enabled" :disabled="busy" @click="draftOpen = true">AI 生成采集器</el-button>
-        <input ref="packageFile" type="file" accept=".zip" hidden @change="upload"/>
-        <el-button :loading="loading" @click="load">更新列表</el-button>
-      </div>
+      <Teleport defer to="#runtime-library-tools">
+        <div class="bar" :class="{ 'mobile-bar': mobile }">
+          <el-input v-model="keyword" clearable placeholder="搜索名称、组件 ID 或版本" aria-label="筛选制品">
+            <template #prefix><Icon icon="mdi:magnify" class="text-gray-400" /></template>
+          </el-input>
+          <el-button :loading="loading" aria-label="更新列表" title="更新列表" @click="load">
+            <Icon v-if="!loading" icon="mdi:refresh" class="text-lg" />
+          </el-button>
+          <el-button v-if="review && uploads.enabled" type="primary" :loading="busy" @click="packageFile.click()">
+            <template #icon><Icon icon="mdi:upload-outline" /></template>上传 ZIP
+          </el-button>
+          <el-button v-if="review && uploads.ai_enabled" :disabled="busy" @click="draftOpen = true">
+            <template #icon><Icon icon="mdi:creation-outline" /></template>AI 生成采集器
+          </el-button>
+          <input ref="packageFile" type="file" accept=".zip" hidden @change="upload" />
+        </div>
+      </Teleport>
       <CollectorDraft v-if="review && uploads.ai_enabled" v-model="draftOpen" :mobile="mobile" @created="created"/>
-      <p v-if="review">{{ uploads.enabled ? '上传后只进行静态校验。请先审查全部源码，再使用脱敏样本试跑。' : '未连接审核目录，可使用离线导入工具。' }}</p>
+      <p v-if="review" class="review-hint"><Icon icon="mdi:information-outline" class="shrink-0 text-lg" />{{ uploads.enabled ? '上传后只进行静态校验。请先审查全部源码，再使用脱敏样本试跑。' : '未连接审核目录，可使用离线导入工具。' }}</p>
       <el-alert v-if="message" :title="message" type="error" :closable="false"/>
       <el-alert v-if="review && uploads.enabled && uploads.online === false" type="warning" :closable="false"
         title="审核服务暂未上报心跳，上传内容会保留并等待处理。"/>
-      <div v-if="mobile" class="deck">
+      <div v-if="mobile" class="deck mobile-action-list" v-loading="loading && !visible.length">
         <button v-for="row in visible" :key="row.key" @click="show(row)">
           <div class="row"><b>{{ row.name }}</b><el-tag :type="row.tone">{{ row.label }}</el-tag></div>
           <span>版本 {{ row.version }} · {{ row.sha.slice(0,12) }}</span>
@@ -22,14 +32,37 @@
         </button>
         <el-empty v-if="!loading && !visible.length" description="暂无匹配的记录"/>
       </div>
-      <el-table v-else :data="visible" v-loading="loading" row-key="key" @row-click="show" empty-text="暂无匹配的记录">
-        <el-table-column label="名称 / 标识" min-width="220"><template #default="{ row }"><b>{{ row.name }}</b><small>{{ row.subtitle }}</small></template></el-table-column>
-        <el-table-column label="版本" prop="version" width="112"/>
-        <el-table-column label="状态" width="125"><template #default="{ row }"><el-tag :type="row.tone">{{ row.label }}</el-tag></template></el-table-column>
-        <el-table-column :label="review ? '上传时间' : '执行协议'" prop="hint" min-width="175"/>
-        <el-table-column label="SHA-256" width="146"><template #default="{ row }"><code>{{ row.sha.slice(0,12) }}</code></template></el-table-column>
-        <el-table-column width="112"><template #default="{row}"><el-button type="primary" link @click.stop="show(row)">{{ review ? '审核详情' : '版本管理' }}</el-button></template></el-table-column>
-      </el-table>
+      <div v-else v-loading="loading" element-loading-text="加载中..." class="space-y-4 min-h-50">
+        <RuntimeRecordCard
+          v-for="row in visible" :key="row.key"
+          :icon="review ? 'mdi:file-check-outline' : tab === 'collectors' ? 'mdi:web' : 'mdi:cube-outline'"
+          :title="row.name" :status="row.label" :tone="row.tone"
+          :action="review ? '审核详情' : '版本管理'"
+          :action-icon="review ? 'mdi:eye' : 'mdi:source-branch'"
+          @open="show(row)"
+        >
+          <div class="flex items-center gap-2 min-w-0">
+            <Icon icon="mdi:identifier" class="text-cyan-500 shrink-0" />
+            <span class="text-gray-600 shrink-0">标识</span>
+            <span class="font-mono">{{ row.subtitle }}</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <Icon icon="mdi:tag-outline" class="text-orange-500" />
+            <span class="text-gray-600">版本</span>{{ row.version }}
+          </div>
+          <div class="flex items-center gap-2 min-w-0">
+            <Icon :icon="review ? 'mdi:clock-outline' : 'mdi:code-tags'" class="text-purple-500 shrink-0" />
+            <span class="text-gray-600 shrink-0">{{ review ? '上传时间' : '执行协议' }}</span>
+            <span>{{ row.hint }}</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <Icon icon="mdi:fingerprint" class="text-gray-500" />
+            <span class="text-gray-600">SHA-256</span>
+            <code :title="row.sha">{{ row.sha.slice(0, 12) }}</code>
+          </div>
+        </RuntimeRecordCard>
+        <el-empty v-if="!loading && !message && !visible.length" description="暂无匹配的记录" />
+      </div>
     </template>
     <el-drawer v-model="open" :title="review ? '审核制品' : '版本管理'" :direction="mobile ? 'btt' : 'rtl'" :size="mobile ? '90%' : '620px'" append-to-body>
       <section v-if="selected" class="sheet">
@@ -136,6 +169,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Icon } from '@iconify/vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { formatDateTime } from '@/utils/action'
 import { PERM } from '@/utils/permissions'
@@ -143,6 +177,7 @@ import { hasPerm } from '@/utils/permissionKit'
 import { articleComparison, releases, sampleData, sampleResources } from '@/utils/runtimeCenter'
 import TrialComparison from './TrialComparison.vue'
 import RequestUsage from './RequestUsage.vue'
+import RuntimeRecordCard from './RuntimeRecordCard.vue'
 import CollectorDraft from './CollectorDraft.vue'
 import { request } from '@/utils/request'
 
@@ -326,11 +361,15 @@ onUnmounted(() => { ++serial; clearInterval(timer) })
 </script>
 
 <style scoped>
-.library{background:white;border:1px solid #e2e8f0;border-radius:16px;padding:20px}
 .bar,.row,.actions{display:flex;align-items:center;gap:10px}
 .row{justify-content:space-between}
-.bar{margin-bottom:14px}
-.bar .el-input{max-width:360px}
+.bar { flex-wrap: wrap; }
+.bar .el-input { width: 288px; max-width: 100%; }
+.bar.mobile-bar { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 16px; }
+.mobile-bar .el-input { grid-column: span 2; width: 100%; }
+.mobile-bar .el-button:nth-of-type(3) { grid-column: span 2; }
+.review-hint { display: flex; align-items: flex-start; gap: 8px; color: #1d4ed8; background: #eff6ff; padding: 12px 16px; border-radius: 8px; margin: 0 0 16px; }
+.library > .el-alert { margin-bottom: 16px; }
 .bar .el-button,.actions .el-button{margin-left:0}
 small,p{color:#62758a;font-size:13px;display:block;margin:6px 0 12px}
 .sheet{overflow-wrap:anywhere;color:#1f3248;padding-bottom:32px}
@@ -351,9 +390,6 @@ input{max-width:100%;margin-bottom:12px}
 .debugger.mobile label{display:grid;grid-template-columns:minmax(0,1fr)}
 .debugger.mobile select{font-size:16px;min-height:44px;width:100%}
 .warn{color:#b45309}
-.compact{border:0;background:none;padding:0}
-.compact .bar{display:grid;grid-template-columns:1fr auto}
-.compact .el-input{max-width:none;grid-column:1/-1}
-.deck button{display:block;background:white;padding:16px;border:1px solid #dce5ee;border-radius:14px;margin-bottom:10px;width:100%;text-align:left;overflow-wrap:anywhere}
-.deck span{color:#43658b;font-size:13px}
+.deck button{display:block;background:white;padding:16px;border:1px solid #dce5ee;border-radius:14px;width:100%;text-align:left;overflow-wrap:anywhere}
+.deck button > span{color:#43658b;font-size:13px}
 </style>

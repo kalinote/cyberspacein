@@ -1,58 +1,135 @@
 <template>
-  <Header />
-  <main class="runtime" :class="{ phone: isMobile }">
-    <header class="top">
-      <div><router-link to="/action/tasks">任务管理 /</router-link><h1>调度中心</h1></div>
-      <div class="tools"><small v-if="!isMobile">{{ refreshed }} · 每 15 秒更新</small>
-        <el-button :loading="loading" @click="refresh">刷新</el-button>
+  <component
+    :is="isMobile ? MobileTaskLayout : ConfigCenterLayout"
+    v-model="tab"
+    title-prefix="调度"
+    title-suffix="中心"
+    subtitle="监控行动执行，管理基础组件与采集器"
+    sidebar-title="调度管理"
+    :nav-items="tabs"
+    :back-handler="backToTasks"
+    class="runtime-center"
+  >
+    <template #heading>
+      <div class="flex items-center justify-between">
+        <h1>调度中心</h1>
+        <el-button link type="primary" @click="backToTasks">
+          <Icon icon="mdi:arrow-left" class="mr-1" />任务管理
+        </el-button>
       </div>
-    </header>
-    <el-alert v-if="error" type="error" :title="error" :closable="false" />
-    <section v-if="health.length" class="health">
-      <article v-for="service in health" :key="service.label" :class="service.tone">
-        <Icon :icon="service.icon" /><div><small>{{ service.label }}</small>
-          <strong>{{ service.value }}</strong><span>{{ service.caption }}</span></div>
-      </article>
-    </section>
-    <nav aria-label="调度管理">
-      <button v-for="item in tabs" :key="item.id" :aria-pressed="tab === item.id" @click="tab = item.id">{{ item.title }}</button>
-    </nav>
-    <section v-if="tab === 'runs' && canRead" class="panel">
-      <div v-if="isMobile" class="chips">
-        <button v-for="item in phases" :key="item.value" :aria-pressed="phase === item.value" @click="phase = item.value">{{ item.label }}</button>
+      <details v-if="health.length" class="mobile-health">
+        <summary class="mobile-action-metrics" aria-label="查看服务状态详情">
+          <div v-for="service in health" :key="service.label" :class="service.tone">
+            <span>{{ service.short }}</span>
+            <strong>{{ service.value }}</strong>
+          </div>
+        </summary>
+        <p v-for="service in health" :key="service.label">{{ service.label }} · {{ service.caption }}</p>
+        <p>{{ refreshed }} 更新 · 每 15 秒自动刷新</p>
+      </details>
+    </template>
+
+    <template #actions>
+      <div class="health flex items-center gap-3">
+        <div v-for="service in health" :key="service.label" :class="service.tone"
+          class="flex items-center gap-3 bg-white rounded-lg border border-blue-100 shadow-sm px-4 py-2">
+          <Icon :icon="service.icon" class="text-blue-600 text-xl" />
+          <div>
+            <p class="text-xs text-gray-500">{{ service.label }}</p>
+            <strong class="text-lg font-bold text-gray-900">{{ service.value }}</strong>
+            <p class="text-xs text-gray-500">{{ service.caption }}</p>
+          </div>
+        </div>
       </div>
-      <form class="filters" @submit.prevent="search">
-        <el-input v-model="term" clearable placeholder="行动、组件或运行 ID" aria-label="搜索运行" @clear="search" />
-        <el-select v-if="!isMobile" v-model="phase" aria-label="运行阶段">
-          <el-option v-for="item in phases" :key="item.value" v-bind="item" />
-        </el-select>
+    </template>
+
+    <template #toolbar>
+      <div :class="isMobile ? '' : 'runtime-toolbar bg-white px-6 py-4 border-b border-gray-200'">
+        <div v-if="!isMobile && currentTab" class="flex items-center gap-3 shrink-0">
+          <Icon :icon="currentTab.icon" class="text-2xl text-blue-600" />
+          <h2 class="text-xl font-bold text-gray-900">{{ currentTab.label }}</h2>
+        </div>
+        <form v-if="tab === 'runs' && canRead" :class="[isMobile ? 'mobile-filters' : 'desktop-filters', { waiting: phase === 'waiting' }]" @submit.prevent="search">
+          <el-input v-model="term" clearable placeholder="搜索行动、组件或运行 ID" aria-label="搜索运行" @clear="search">
+            <template #prefix><Icon icon="mdi:magnify" class="text-gray-400" /></template>
+          </el-input>
+          <el-select v-model="phase" aria-label="运行阶段">
+            <el-option v-for="item in phases" :key="item.value" :label="item.value === 'all' ? '全部阶段' : item.label" :value="item.value" />
+          </el-select>
           <el-select v-if="phase !== 'waiting'" v-model="backend" aria-label="执行平台">
-          <el-option label="全部平台" value="all"/><el-option label="本机" value="local"/><el-option label="历史记录" value="historical"/>
-        </el-select>
-        <el-button native-type="submit" type="primary">查询</el-button>
-      </form>
-      <p v-if="phase === 'waiting'">这里显示尚未创建组件运行的节点，执行平台将在上游输入就绪后确定。</p>
-      <div v-if="isMobile" class="cards">
-        <button v-for="row in rows" :key="row.id" @click="inspect(row)">
-          <div class="line"><b>{{ row.action_name || row.action_id }}</b><el-tag :type="row.color">{{ row.stage }}</el-tag></div>
-          <span>{{ row.component_id }} · {{ row.platform }}</span>
-          <small>{{ row.error_message || formatDateTime(row.created_at) }}</small>
-          <el-progress v-if="row.status === 'running'" :percentage="row.progress || 0" />
-        </button>
+            <el-option label="全部平台" value="all" />
+            <el-option label="本机" value="local" />
+            <el-option label="历史记录" value="historical" />
+          </el-select>
+          <el-button native-type="submit" type="primary">查询</el-button>
+          <el-tooltip :content="refreshed ? refreshed + ' 更新，每 15 秒自动刷新' : '刷新运行记录'" :disabled="isMobile">
+            <el-button :loading="loading" aria-label="刷新运行记录" @click="refresh">
+              <Icon v-if="!loading" icon="mdi:refresh" class="text-lg" />
+            </el-button>
+          </el-tooltip>
+        </form>
+        <div v-else-if="canPublish" id="runtime-library-tools"></div>
       </div>
-      <el-table v-else v-loading="loading && !rows.length" :data="rows" row-key="id" @row-click="inspect" empty-text="当前条件下没有运行记录">
-        <el-table-column label="行动 / 组件" min-width="220" show-overflow-tooltip>
-          <template #default="{ row }"><b>{{ row.action_name || row.action_id }}</b><small>{{ row.component_id }}</small></template>
-        </el-table-column>
-        <el-table-column label="执行平台" prop="platform" width="120"/>
-        <el-table-column label="阶段" width="130"><template #default="{ row }"><el-tag :type="row.color">{{ row.stage }}</el-tag></template></el-table-column>
-        <el-table-column label="进度" width="145"><template #default="{ row }"><el-progress :percentage="row.progress || 0" /></template></el-table-column>
-        <el-table-column label="创建时间" width="185"><template #default="{ row }">{{ formatDateTime(row.created_at) }}</template></el-table-column>
-        <el-table-column width="88"><template #default="{ row }"><el-button link type="primary" @click.stop="inspect(row)">详情</el-button></template></el-table-column>
-      </el-table>
-      <el-empty v-if="isMobile && !rows.length && !loading" description="当前条件下没有记录" />
-      <footer class="tools"><el-button :disabled="page <= 1" @click="page--">上一页</el-button>
-        第 {{ page }} 页<el-button :disabled="!more" @click="page++">下一页</el-button></footer>
+    </template>
+
+    <el-alert v-if="error" type="error" :title="error" show-icon :closable="false" class="mb-4" />
+    <section v-if="tab === 'runs' && canRead" ref="runList" class="scroll-mt-16 md:scroll-mt-6">
+      <el-alert v-if="phase === 'waiting'" type="info" show-icon :closable="false" class="mb-4"
+        title="待调度节点尚未创建组件运行，上游输入就绪后将确定执行平台。" />
+      <div v-if="isMobile" v-loading="loading && !rows.length" class="mobile-action-list">
+        <button v-for="row in rows" :key="row.id" type="button" class="run-card" @click="inspect(row)">
+          <div class="line">
+            <b>{{ row.action_name || row.action_id }}</b>
+            <el-tag :type="row.color" size="small">{{ row.stage }}</el-tag>
+          </div>
+          <span class="font-mono">{{ row.component_id }}</span>
+          <small v-if="row.error_message" class="text-red-600 line-clamp-2">{{ row.error_message }}</small>
+          <el-progress v-if="row.status === 'running'" :percentage="row.progress || 0" />
+          <div class="flex items-center gap-2 text-xs text-gray-500">
+            {{ row.platform }} · {{ formatDateTime(row.created_at) }}
+            <Icon icon="mdi:chevron-right" class="ml-auto text-lg" />
+          </div>
+        </button>
+        <el-empty v-if="!rows.length && !loading && !error" description="当前条件下没有运行记录" :image-size="72" />
+      </div>
+      <div v-else v-loading="loading && !rows.length" element-loading-text="加载中..." class="space-y-4 min-h-50">
+        <RuntimeRecordCard
+          v-for="row in rows" :key="row.id"
+          :icon="phase === 'waiting' ? 'mdi:clock-outline' : 'mdi:monitor-dashboard'"
+          :title="row.action_name || row.action_id" :status="row.stage" :tone="row.color"
+          action="查看详情" @open="inspect(row)"
+        >
+          <template #description>
+            <div v-if="row.error_message" class="text-sm text-red-600 line-clamp-2 mb-2">{{ row.error_message }}</div>
+          </template>
+          <div class="flex items-center gap-2 min-w-0">
+            <Icon icon="mdi:cube-outline" class="text-cyan-500 shrink-0" />
+            <span class="text-gray-600 shrink-0">{{ phase === 'waiting' ? '节点' : '组件 ID' }}</span>
+            <span :class="{ 'font-mono': phase !== 'waiting' }">{{ row.component_id || '—' }}</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <Icon icon="mdi:server-outline" class="text-purple-500" />
+            <span class="text-gray-600">执行平台</span>{{ row.platform }}
+          </div>
+          <div class="flex items-center gap-2">
+            <Icon icon="mdi:progress-clock" class="text-orange-500" />
+            <span class="text-gray-600">进度</span>
+            <el-progress v-if="row.status === 'running'" class="w-36" :percentage="row.progress || 0" />
+            <span v-else>{{ row.progress || 0 }}%</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <Icon icon="mdi:clock-outline" class="text-gray-500" />
+            <span class="text-gray-600">创建时间</span>{{ formatDateTime(row.created_at) }}
+          </div>
+        </RuntimeRecordCard>
+        <el-empty v-if="!rows.length && !loading && !error" description="当前条件下没有运行记录" />
+      </div>
+      <footer v-if="rows.length || page > 1" class="flex items-center gap-4 mt-5 text-sm text-gray-600"
+        :class="isMobile ? 'justify-between' : 'justify-center'">
+        <el-button :disabled="page <= 1" @click="page--">上一页</el-button>
+        第 {{ page }} 页
+        <el-button :disabled="!more" @click="page++">下一页</el-button>
+      </footer>
     </section>
     <RuntimeLibrary v-else-if="canPublish" :tab="tab" :mobile="isMobile" :enabled="local?.enabled" @updated="refresh" />
     <el-empty v-else description="没有查看运行或管理制品的权限" />
@@ -87,14 +164,16 @@
         </template>
       </section>
     </el-drawer>
-  </main>
+  </component>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
-import Header from '@/components/Header.vue'
+import ConfigCenterLayout from '@/components/layout/ConfigCenterLayout.vue'
+import MobileTaskLayout from '@/components/action/mobile/MobileTaskLayout.vue'
+import '@/components/action/mobile/mobile-action.css'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import { hasPerm } from '@/utils/permissionKit'
 import { PERM } from '@/utils/permissions'
@@ -104,18 +183,26 @@ import { runStage } from '@/utils/runtimeCenter'
 import { actionApi } from '@/api/action'
 import { actionScheduleApi } from '@/api/actionSchedule'
 import RequestUsage from './RequestUsage.vue'
+import RuntimeRecordCard from './RuntimeRecordCard.vue'
 import RuntimeLibrary from './RuntimeLibrary.vue'
 
 const router = useRouter()
+const backToTasks = () => router.push('/action/tasks')
 const { isMobile } = useMobileViewport()
 const ops = PERM.operations.action
 const canRead = computed(() => hasPerm(ops.instance.read))
 const canPublish = computed(() => hasPerm(ops.runtimePublish))
 const tabs = computed(() => [
-  ...(canRead.value ? [{ id: 'runs', title: '运行监控' }] : []),
-  ...(canPublish.value ? [{ id: 'components', title: '基础组件' }, { id: 'collectors', title: '采集器' }, { id: 'review', title: '上传审核' }] : [])
+  ...(canRead.value ? [{ key: 'runs', label: '运行监控', icon: 'mdi:monitor-dashboard' }] : []),
+  ...(canPublish.value ? [
+    { key: 'components', label: '基础组件', icon: 'mdi:cube-outline' },
+    { key: 'collectors', label: '采集器', icon: 'mdi:web' },
+    { key: 'review', label: '上传审核', icon: 'mdi:file-check-outline' }
+  ] : [])
 ])
-const tab = ref(tabs.value[0]?.id)
+const tab = ref(tabs.value[0]?.key)
+const runList = ref(null)
+const currentTab = computed(() => tabs.value.find(item => item.key === tab.value))
 const phases = Object.entries({ problem: '异常', queued: '排队中', running: '运行中', waiting: '待调度节点', done: '已结束', all: '全部' }).map(([value,label]) => ({ value,label }))
 const phase = ref(isMobile.value ? 'problem' : 'all')
 const term = ref(''), keyword = ref(''), backend = ref('all'), page = ref(1), more = ref(false)
@@ -125,12 +212,12 @@ const timeline = computed(() => [['创建',selected.value?.created_at],['启动'
   ['最后心跳',selected.value?.last_heartbeat_at],['结束',selected.value?.finished_at]].filter(entry => entry[1]))
 const health = computed(() => {
   const items = []
-  if (scheduler.value) items.push({ label:'行动调度器', icon:'mdi:pulse', value:scheduler.value.online ? '在线' : '离线',
+  if (scheduler.value) items.push({ label:'行动调度器', short:'调度器', icon:'mdi:pulse', value:scheduler.value.online ? '在线' : '离线',
     tone:scheduler.value.online ? 'good' : 'bad', caption:scheduler.value.last_scan_at ? '扫描 ' + formatDateTime(scheduler.value.last_scan_at) : '暂无扫描记录' })
   const data = local.value
-  if (data) items.push({ label:'本机执行服务',icon:'mdi:server-outline', value:!data.enabled ? '未启用' : data.online ? '在线' : '离线',
+  if (data) items.push({ label:'本机执行服务', short:'执行器',icon:'mdi:server-outline', value:!data.enabled ? '未启用' : data.online ? '在线' : '离线',
     tone:!data.enabled ? '' : data.online ? 'good' : 'bad', caption:data.worker ? '并发 ' + data.worker.running + ' / ' + data.worker.capacity : '暂无心跳' })
-  if (data?.enabled) items.push({ label:'本机待领取',icon:'mdi:tray-full',value:data.waiting,caption:'已派发的组件运行' })
+  if (data?.enabled) items.push({ label:'本机待领取', short:'待领取',icon:'mdi:tray-full',value:data.waiting,caption:'已派发的组件运行' })
   return isMobile.value ? items.sort((a,b) => Number(b.tone === 'bad') - Number(a.tone === 'bad')) : items
 })
 let serial = 0, timer
@@ -178,6 +265,7 @@ async function inspect(row) {
 }
 watch([phase, backend, tab], () => { page.value = 1 })
 watch([phase, backend, tab, page], refresh)
+watch(page, () => runList.value?.scrollIntoView({ block: 'start' }), { flush: 'post' })
 onMounted(() => {
   refresh()
   timer = setInterval(() => { if (!document.hidden && !loading.value) refresh() }, 15000)
@@ -186,28 +274,41 @@ onUnmounted(() => { ++serial; clearInterval(timer) })
 </script>
 
 <style scoped>
-.runtime{max-width:1280px;padding:32px 28px 80px;margin:auto;color:#182a42}
-.top,.line,.tools,.filters,nav,.chips{display:flex;align-items:center;gap:12px}
-.top,.line{justify-content:space-between}
-.top a,small{color:#65768c;font-size:13px}
-h1{font-weight:700;font-size:29px;margin:4px 0 0}
-.health{display:flex;gap:16px;margin:22px 0;flex-wrap:wrap}
-.health article{border:1px solid #dfe7ef;border-radius:14px;flex:1;padding:18px;background:white;display:flex;align-items:center;gap:16px}
-.health svg{font-size:32px;color:#64748b}
-.health .good svg{color:#0d9488}
-.health .bad{background:#fff6f4;color:#b42318}
-.health .bad svg{color:inherit}
-.health strong,small,.health span{display:block}
-.health strong{font-size:21px}
-.health span,.cards span,.panel p{font-size:13px;color:#60758e}
-nav{margin:20px 0 16px;border-bottom:1px solid #dbe4ef;gap:26px}
-nav button{font-weight:600;padding:12px 0;color:#596b82;border-bottom:3px solid transparent}
-nav button[aria-pressed=true]{color:#2563eb;border-color:currentColor}
-.panel{padding:22px;background:white;border:1px solid #e1e8f1;border-radius:16px}
-.filters{margin-bottom:16px}
-.filters .el-select{max-width:170px}
-.filters .el-input{max-width:380px}
-footer{justify-content:flex-end;padding-top:18px;font-size:13px}
+.runtime-toolbar, .desktop-filters, .line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.runtime-toolbar, .line { justify-content: space-between; }
+.runtime-toolbar { flex-wrap: wrap; }
+.desktop-filters { flex: 1; justify-content: flex-end; flex-wrap: wrap; }
+.desktop-filters .el-input { flex: 1; min-width: 200px; max-width: 288px; }
+.desktop-filters .el-select { width: 128px; }
+.desktop-filters .el-button, .mobile-filters .el-button { margin-left: 0; }
+.health .good { border-color: var(--color-green-100); }
+.good svg, .good strong { color: var(--color-green-600); }
+.health .bad { border-color: var(--color-red-200); }
+.bad svg, .bad strong { color: var(--color-red-600); }
+.mobile-health summary { list-style: none; cursor: pointer; grid-template-columns: repeat(auto-fit, minmax(82px, 1fr)); }
+.mobile-health summary::-webkit-details-marker { display: none; }
+.mobile-health p { color: #64748b; font-size: 13px; margin: 4px 0; }
+.mobile-filters { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 16px; }
+.mobile-filters .el-input { grid-column: 1 / 3; }
+.mobile-filters .el-button--primary { grid-column: 3; grid-row: 1; }
+.mobile-filters.waiting .el-select { grid-column: 1 / 3; }
+.run-card { display: grid; gap: 8px; text-align: left; padding: 16px; background: white; border: 1px solid #e2e8f0; border-radius: 14px; overflow-wrap: anywhere; }
+.run-card > span { color: #64748b; font-size: 12px; }
+.run-card .el-tag { flex-shrink: 0; }
+@media (min-width: 768px) and (max-width: 1120px) {
+  .runtime-center :deep(.config-center-body > .w-72) { width: 200px; }
+  .health { gap: 6px; }
+  .health > div { padding: 8px; }
+  .health svg { display: none; }
+  .health p { max-width: 120px; }
+  .desktop-filters { flex-basis: 100%; justify-content: flex-start; gap: 8px; }
+  .desktop-filters .el-select { width: 112px; }
+}
+.detail small { display: block; color: #64748b; font-size: 13px; }
 .detail{overflow-wrap:anywhere;padding-bottom:48px}
 .export-path{margin:14px 0;padding:12px;background:#f3f6fb;border-radius:10px}
 .export-path summary{line-height:44px;cursor:pointer}
@@ -215,21 +316,4 @@ footer{justify-content:flex-end;padding-top:18px;font-size:13px}
 .detail h3{font-size:17px;font-weight:650;margin:14px 0}
 .detail .el-timeline,.detail article{margin:22px 4px}
 .detail pre{white-space:pre-wrap;word-break:break-word;font-size:12px;padding:8px;background:#f3f6fb}
-.phone{padding:16px 14px 100px}
-.phone h1{font-size:24px}
-.phone .health{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0}
-.phone .health article{padding:12px;gap:6px;align-items:start}
-.phone .health article:nth-child(3){grid-column:1/-1}
-.phone .health article:nth-child(3)>div{display:flex;align-items:center;gap:9px}
-.phone .health svg{font-size:18px}
-.phone .health span{font-size:11px}
-.phone nav{gap:8px;justify-content:space-between;font-size:14px}
-.phone .panel{border:0;padding:0;background:transparent}
-.chips{overflow-x:auto;margin-bottom:12px;gap:6px}
-.chips button{white-space:nowrap;padding:9px 13px;background:#edf2f8;border-radius:20px;font-size:13px}
-.chips button[aria-pressed=true]{background:#193551;color:white}
-.phone .filters{gap:6px}
-.phone .filters .el-select{width:108px;flex-shrink:0}
-.cards button{width:100%;display:grid;text-align:left;gap:8px;padding:16px;border:1px solid #e0e7ef;border-radius:14px;background:white;margin-bottom:10px;overflow-wrap:anywhere}
-.cards small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 </style>

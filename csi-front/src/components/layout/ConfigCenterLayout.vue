@@ -7,6 +7,7 @@
       :title-suffix="titleSuffix"
       :subtitle="subtitle"
       :highlight-color="highlightColor"
+      :back-handler="backHandler"
     >
       <template #actions>
         <slot name="actions"></slot>
@@ -75,6 +76,7 @@ import ConfigCenterSidebar from '@/components/layout/ConfigCenterSidebar.vue'
  */
 
 const props = defineProps({
+  backHandler: Function,
   titlePrefix: {
     type: String,
     default: ''
