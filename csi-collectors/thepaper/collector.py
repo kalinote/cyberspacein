@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 API = "https://api.thepaper.cn/"
 CST = timezone(timedelta(hours=8))
+logger = logging.getLogger(__name__)
 
 
 def timestamp(value):
@@ -29,7 +31,7 @@ def collect(ctx):
     if not search and not {"要闻", "__default__"}.intersection(ctx.sections):
         raise ValueError("未找到支持的栏目")
     seen = set()
-    blocked = produced = False
+    blocked = produced = invalid = False
     for keyword in ctx.keywords if search else [None]:
         cursor = ""
         for page in range(1, ctx.page_limit + 1):
@@ -51,6 +53,12 @@ def collect(ctx):
                 raise ValueError("新闻列表响应格式异常")
             for entry in data["list"]:
                 ctx.raise_if_cancelled()
+                if not isinstance(entry, dict):
+                    invalid = True
+                    logger.warning("跳过格式异常的澎湃新闻列表项")
+                    continue
+                if str(entry.get("contType")) == "8" or entry.get("trackArticleType") == "直播":
+                    continue
                 key = str(entry.get("contId") or "")
                 if not key or key in seen:
                     continue
@@ -66,15 +74,24 @@ def collect(ctx):
                     blocked = True
                     continue
                 script = doc.select_one("script#__NEXT_DATA__")
-                if not script or not script.string:
+                try:
+                    props = json.loads(script.string if script else "")["props"]["pageProps"]
+                    payload = props["detailData"]
+                    # 搜索结果可能缺少类型，详情中的直播也不作为文章处理。
+                    if "liveDetail" in payload and "contentDetail" not in payload:
+                        continue
+                    detail = payload["contentDetail"]
+                    source = str(props.get("contId") or "")
+                    raw = detail["content"]
+                    if not source or not isinstance(raw, str) or not raw.strip():
+                        raise ValueError("文章标识或正文缺失")
+                    edited = timestamp(detail.get("updateTime"))
+                    published = timestamp(detail.get("publishTime"))
+                    tags = detail.get("tagList")
+                except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+                    invalid = True
+                    logger.warning("跳过异常文章详情，编号=%s，原因=%s", key, type(exc).__name__)
                     continue
-                props = json.loads(script.string)["props"]["pageProps"]
-                detail = props["detailData"]["contentDetail"]
-                source = str(props.get("contId") or "")
-                raw = detail.get("content")
-                if not source or not raw:
-                    raise ValueError("文章标识或正文缺失")
-                edited = timestamp(detail.get("updateTime"))
                 produced = True
                 yield {
                     "uuid": hashlib.md5(
@@ -84,14 +101,14 @@ def collect(ctx):
                     "data_version": 1,
                     "entity_type": "article",
                     "url": url,
-                    "tags": [tag.get("tag") for tag in detail.get("tagList", [])],
+                    "tags": [tag.get("tag") for tag in tags if isinstance(tag, dict)] if isinstance(tags, list) else [],
                     "platform": "澎湃新闻",
                     "section": "关键词搜索" if search else "要闻",
                     "spider_name": ctx.site,
                     "crawled_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "publish_at": timestamp(detail.get("publishTime")),
+                    "publish_at": published,
                     "last_edit_at": edited,
-                    "author_name": (detail.get("author") or "")
+                    "author_name": str(detail.get("author") or "")
                     .replace("/", ",")
                     .replace(" ", ",")
                     .replace("、", ","),
@@ -110,5 +127,7 @@ def collect(ctx):
                 break
             else:
                 cursor = str(data["startTime"])
+    if invalid and not produced:
+        raise ValueError("详情页未匹配标题或正文，未获得有效文章")
     if blocked and not produced:
         raise ValueError("请求目标或次数不符合站点约束")

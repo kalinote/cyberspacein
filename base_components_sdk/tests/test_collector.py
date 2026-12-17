@@ -31,6 +31,7 @@ ITEM = {
     "crawled_at": "2026-12-15 12:00:00",
 }
 NYTIMES = {**MANIFEST, "id": "nytimes_cn_news", "domains": ["cn.nytimes.com"]}
+WFORUM = {**MANIFEST, "id": "wforum", "domains": ["www.wforum.com", "wforum.com"]}
 
 
 @pytest.fixture
@@ -659,41 +660,45 @@ def test_proxy_tunnel_and_tls(transport, monkeypatch):
     connection.return_value.close.assert_called_once()
 
 
-def test_proxy_dns_exact_site_and_tls(transport, monkeypatch):
+@pytest.mark.parametrize("manifest", [NYTIMES, WFORUM])
+def test_proxy_dns_exact_site_and_tls(transport, monkeypatch, manifest):
     """仅将授权主机交给固定代理解析，保留 TLS 校验和站点请求头。"""
     tunnel, connection, tls, _ = transport
     dns = Mock(side_effect=AssertionError("授权主机不应由本地解析"))
     monkeypatch.setattr("socket.getaddrinfo", dns)
     headers = {"user-agent": "CSI-Test", "Cookie": "session=sample"}
-    site = CollectorContext(NYTIMES, {}, {"headers": headers}, Mock())
-    assert site.get("https://cn.nytimes.com/china/")[1] == "ok"
+    host = manifest["domains"][0]
+    site = CollectorContext(manifest, {}, {"headers": headers}, Mock())
+    assert site.get(f"https://{host}/")[1] == "ok"
     tunnel.assert_called_once_with("192.168.31.200", 7890, timeout=10)
-    tunnel.return_value.set_tunnel.assert_called_once_with("cn.nytimes.com", 443)
+    tunnel.return_value.set_tunnel.assert_called_once_with(host, 443)
     tls.return_value.wrap_socket.assert_called_once_with(
-        tunnel.return_value.sock, server_hostname="cn.nytimes.com"
+        tunnel.return_value.sock, server_hostname=host
     )
     assert connection.return_value.request.call_args.kwargs["headers"] == headers
     assert connection.return_value.auto_open == 0
     dns.assert_not_called()
 
 
-def test_proxy_dns_redirect_and_scope(transport, monkeypatch):
+@pytest.mark.parametrize("manifest", [NYTIMES, WFORUM])
+def test_proxy_dns_redirect_and_scope(transport, monkeypatch, manifest):
     """子域跳转和其他站点不能继承主机授权，拒绝内网解析结果。"""
     tunnel, connection, _, response = transport
     dns = Mock(return_value=[(0, 0, 0, "", ("127.0.0.1", 443))])
     monkeypatch.setattr("socket.getaddrinfo", dns)
     response.status = 302
-    response.getheader.return_value = "https://sub.cn.nytimes.com/"
-    site = CollectorContext(NYTIMES, {}, {}, Mock())
+    host = manifest["domains"][0]
+    response.getheader.return_value = f"https://sub.{host}/"
+    site = CollectorContext(manifest, {}, {}, Mock())
     with pytest.raises(ValueError, match="站点地址"):
-        site.get("https://cn.nytimes.com/")
+        site.get(f"https://{host}/")
     assert connection.return_value.request.call_args.kwargs["headers"] == {"User-Agent": "CSI-Collector"}
     assert site.request_stats["redirect"] == site.request_stats["sent"] == 1
-    other = CollectorContext({**NYTIMES, "id": "news"}, {"proxy_dns": True}, {}, Mock())
+    other = CollectorContext({**manifest, "id": "news"}, {"proxy_dns": True}, {}, Mock())
     with pytest.raises(ValueError, match="站点地址"):
-        other.get("https://cn.nytimes.com/")
-    assert [call.args[0] for call in dns.call_args_list] == ["sub.cn.nytimes.com", "cn.nytimes.com"]
-    tunnel.return_value.set_tunnel.assert_called_once_with("cn.nytimes.com", 443)
+        other.get(f"https://{host}/")
+    assert [call.args[0] for call in dns.call_args_list] == [f"sub.{host}", host]
+    tunnel.return_value.set_tunnel.assert_called_once_with(host, 443)
 
 
 def test_proxy_dns_no_fallback(transport, monkeypatch):

@@ -17,7 +17,10 @@ from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 # 过渡期唯一出口。任务参数、站点配置和系统代理变量不能改写它。
 FIXED_PROXY = "http://192.168.31.200:7890"
 # 仅由 SDK 维护精确的站点和主机对，代理须对解析结果实施公网出口限制。
-PROXY_DNS_TARGETS = frozenset({("nytimes_cn_news", "cn.nytimes.com")})
+PROXY_DNS_TARGETS = frozenset({
+    ("nytimes_cn_news", "cn.nytimes.com"),
+    ("wforum", "www.wforum.com"),
+})
 COLLECTOR_SETTINGS = {
     "CONCURRENCY": (3, 1, 8),
     "TIMEOUT_SECONDS": (10, 1, 60),

@@ -77,6 +77,29 @@ class TestNewsModes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "搜索响应"):
             list(module.collect(ctx))
 
+    def test_thepaper_live_and_invalid_details(self):
+        """有类型的直播不请求详情，缺少类型的直播和异常详情不影响后续文章。"""
+        for mode, path in (("default", "contentapi/nodeCont/getByChannelId"), ("keyword", "search/web/news")):
+            with self.subTest(mode=mode):
+                module, ctx, samples = load_site("thepaper", mode)
+                entries = samples[module.API + path][0]["response"]["data"]["list"]
+                entries[:0] = [{"contId": "live", "contType": 8}, {"contId": "other"}, {"contId": "bad"}]
+                prefix = "https://www.thepaper.cn/newsDetail_forward_"
+                samples[prefix + "other"] = samples[prefix + "411"].replace("contentDetail", "liveDetail")
+                samples[prefix + "bad"] = '<script id="__NEXT_DATA__">{"props":{}}</script>'
+                with self.assertLogs(module.__name__, level="WARNING") as logs:
+                    check_records(ctx, list(module.collect(ctx)))
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn("bad", logs.output[0])
+                self.assertEqual(ctx.request_stats["detail"], 4)
+
+    def test_thepaper_invalid_page(self):
+        """整批详情损坏时应报告解析失败。"""
+        module, ctx, samples = load_site("thepaper", "default", 1)
+        samples["https://www.thepaper.cn/newsDetail_forward_411"] = '<script id="__NEXT_DATA__">{</script>'
+        with self.assertLogs(module.__name__), self.assertRaisesRegex(ValueError, "详情页"):
+            list(module.collect(ctx))
+
     def test_thepaper_external_redirect(self):
         """外站详情不影响后续文章，全部被拦截时仍提示授权问题，预算错误直接上报。"""
         module, ctx, _ = load_site("thepaper", "default")
