@@ -48,9 +48,10 @@
         <div v-if="current.parent">上级目标 · <el-button link type="primary" @click="select(current.parent)">{{ names[current.parent] }}</el-button></div>
         <div v-for="(v,k) in current.attributes" :key="k" class="line"><b>{{ k }}</b><span>{{ v }}</span></div>
         <div class="tools"><el-button v-for="t in children" :key="t._id" @click="select(t._id)">下级 · {{ t.name }}</el-button></div>
-        <h3>近 7 日资料分布 · 累计 {{ content.length }} 条</h3>
-        <small>按发布时间统计，无发布时间时使用采集时间。缺少两种时间的资料不计入每日分布。</small>
-        <div v-for="d in trend" :key="d.date" class="line"><small>{{ d.date }}</small><div class="track flex-1"><i :style="{width:d.width+'%'}"></i></div><b>{{ d.count }}</b></div>
+        <h3>每日发布量前 7 名 · 关联资料共 {{ content.length }} 条</h3>
+        <small>按发布日期统计，数量相同时较新的日期优先。缺少发布时间时使用采集时间，两者都缺失时不计入排名。</small>
+        <p v-if="!trend.length" class="hint">暂无可统计的资料</p>
+        <div v-for="d in trend" :key="d.date" class="daily-count"><small>{{ d.date }}</small><div class="track"><i :style="{width:d.width+'%'}"></i></div><b>{{ d.count }}</b></div>
       </div>
       <div v-else-if="part==='匹配规则'" class="stack">
         <p class="hint">跟踪中的目标定期扫描。每条规则取最近 1000 条命中，已拒绝的资料不会再次推荐。</p>
@@ -269,16 +270,16 @@ const shown=computed(()=>linked.value.filter(l=>(l.kind==='target')===(part.valu
 const timeline=computed(()=>[...data.value.events,...(part.value==='时间线'?[...(data.value.activity||[]),...linked.value.map(l=>({...l,at:l.date||l.at,event:kinds[l.kind],detail:l.label}))]:[])].sort((a,b)=>new Date(b.at)-new Date(a.at)))
 const content=computed(()=>linked.value.filter(l=>['article','forum','post'].includes(l.kind)))
 const trend=computed(()=>{
-  const days=Array.from({length:7},(_,i)=>new Date(Date.now()-(6-i)*86400000).toLocaleDateString())
   const counts=new Map()
   for(const item of content.value){
     const stamp=item.date || item.crawled_at
     if(!stamp)continue
-    const date=new Date(stamp).toLocaleDateString()
-    counts.set(date,(counts.get(date)||0)+1)
+    const day=new Date(stamp).setHours(0,0,0,0)
+    if(Number.isNaN(day))continue
+    counts.set(day,(counts.get(day)||0)+1)
   }
-  const n=days.map(date=>counts.get(date)||0)
-  return days.map((date,i)=>({date,count:n[i],width:n[i]*100/Math.max(1,...n)}))
+  const top=[...counts].sort(([dayA,a],[dayB,b])=>b-a||dayB-dayA).slice(0,7)
+  return top.map(([day,count])=>({date:new Date(day).toLocaleDateString(),count,width:count*100/top[0][1]}))
 })
 const time=v=>new Date(v).toLocaleString()
 const clause=()=>({field:'all',value:'',exclude:false})
@@ -415,6 +416,8 @@ onBeforeUnmount(()=>{observer?.disconnect();chart?.dispose()})
 </script>
 
 <style scoped>
+.daily-count { display:grid; grid-template-columns:6.5em 1fr 4em; align-items:center; gap:12px; font-variant-numeric:tabular-nums }
+.daily-count b { text-align:right }
 .match-option { display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap }
 .match-option .el-checkbox { display:inline-flex; align-items:center; margin:0 }
 .review-search { max-width:420px }
@@ -426,6 +429,8 @@ onBeforeUnmount(()=>{observer?.disconnect();chart?.dispose()})
 .snippet { white-space:pre-wrap; color:#4b6079; line-height:1.7 }
 .snippet mark { background:#fef3b1; color:#88400a; border-radius:3px }
 @media (max-width:767px){
+  .daily-count { grid-template-columns:1fr auto; gap:0 8px }
+  .daily-count .track { grid-row:2; grid-column:1/-1 }
   .review-bar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
   .review-row { grid-template-columns:32px minmax(0,1fr) }
   .review-row .tools { grid-column:2; justify-content:flex-end }

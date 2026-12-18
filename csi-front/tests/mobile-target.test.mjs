@@ -367,8 +367,31 @@ test('目标概览优先发布时间，缺失才取采集时间，不使用审�
     { ...base, crawled_at: today }, base, { ...base, kind: 'action', date: today }
   ] }
   page.state.selected.value = 't'
-  assert.equal(page.state.trend.value.at(-1).count, 2)
+  assert.deepEqual(page.state.trend.value, [
+    { date: new Date(today).toLocaleDateString(), count: 2, width: 100 },
+    { date: new Date(old).toLocaleDateString(), count: 1, width: 50 }
+  ])
   page.stop()
+})
+
+test('目标概览按全时段发布量取前七天，同量时较新日期优先，两端均不补零', () => {
+  for (const mobile of [false, true]) {
+    const page = loadComponent(targetsPath, { mobile })
+    const s = page.state
+    const base = { target: 't', state: 'linked', kind: 'post' }
+    s.data.value = { items: [{ _id: 't', name: '甲', tags: [], deleted: false }], links: [base, { ...base, date: '无效日期' }] }
+    s.selected.value = 't'
+    s.detail.value = true
+    assert.deepEqual(s.trend.value, [])
+    assert.match(renderedText(page.render()), /暂无可统计的资料/)
+    const dates = Array.from({ length: 9 }, (_, i) => new Date(2020, 0, i + 1, 12))
+    s.data.value.links.push(...dates.map(date => ({ ...base, date: date.toISOString() })),
+      { ...base, kind: 'forum', date: '2020-01-01T23:00:00' },
+      { ...base, state: 'pending', date: dates[1].toISOString() })
+    assert.deepEqual(s.trend.value.map(row => row.date), [0, 8, 7, 6, 5, 4, 3].map(i => dates[i].toLocaleDateString()))
+    assert.equal(nodes(page.render(), 'i').length, 7)
+    page.stop()
+  }
 })
 
 test('创建后匹配默认开启，关闭、无启用规则及编辑时均不额外匹配', async () => {
