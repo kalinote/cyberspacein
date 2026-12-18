@@ -18,6 +18,7 @@ from typing import Any
 from loguru import logger
 
 import app.utils.status_codes as status_codes
+from app.core.exceptions import ForbiddenException
 from app.models.agent.configs import AgentModelConfigModel, AgentPromptTemplateModel
 from app.models.agent.nanobot import NanobotAgentModel, NanobotWorkspaceModel
 from app.schemas.agent.workspace import (
@@ -27,6 +28,7 @@ from app.schemas.agent.workspace import (
     WorkspaceServiceError,
 )
 from app.service.analyst.skill_service import SkillService
+from app.service.analyst.access import AUTO, EXTERNAL, check_members, scope, workspace_filter
 from app.service.nanobot.config.schema import MCPServerConfig
 from app.utils.id_lib import generate_id
 
@@ -45,7 +47,7 @@ class WorkspaceService:
     @classmethod
     async def get(cls, workspace_id: str) -> NanobotWorkspaceModel:
         """按 id 获取 Workspace，查不到时抛业务异常。"""
-        doc = await NanobotWorkspaceModel.find_one({"_id": workspace_id})
+        doc = await NanobotWorkspaceModel.find_one({"_id": workspace_id, **workspace_filter()})
         if doc is None:
             raise WorkspaceServiceError(
                 status_codes.NOT_FOUND_WORKSPACE,
@@ -62,7 +64,7 @@ class WorkspaceService:
         search: str | None = None,
     ) -> tuple[list[NanobotWorkspaceModel], int]:
         """分页列出 Workspace，可按名称 / 描述模糊搜索。"""
-        query_filters: dict[str, Any] = {}
+        query_filters: dict[str, Any] = workspace_filter()
         if search:
             pattern = re.compile(re.escape(search), re.IGNORECASE)
             query_filters["$or"] = [
@@ -78,6 +80,8 @@ class WorkspaceService:
     @classmethod
     async def list_all_brief(cls) -> list[NanobotWorkspaceModel]:
         """返回全部 Workspace（仅给下拉列表使用，默认按创建时间降序）。"""
+        if scope.get():
+            return await NanobotWorkspaceModel.find(workspace_filter()).sort("-created_at").to_list()
         return await NanobotWorkspaceModel.find_all().sort("-created_at").to_list()
 
     # ------------------------- 创建 -------------------------
@@ -100,7 +104,12 @@ class WorkspaceService:
             )
 
         workspace_id = generate_id(f"workspace:{data.name}:{datetime.now().isoformat()}")
+        check_members(data.member_user_ids)
+        cls._check_policies(data)
         doc = NanobotWorkspaceModel(
+            member_user_ids=data.member_user_ids,
+            auto_approve_tools=data.auto_approve_tools,
+            budget_limits=data.budget_limits,
             id=workspace_id,
             name=data.name,
             description=data.description,
@@ -126,6 +135,23 @@ class WorkspaceService:
     ) -> NanobotWorkspaceModel:
         """更新 Workspace：校验资源存在 + 白名单收窄级联一致性。"""
         doc = await cls.get(workspace_id)
+        old_configs = getattr(doc, "enabled_mcp_servers", {}) or {}
+        if "enabled_mcp_servers" not in data.model_fields_set:
+            data.enabled_mcp_servers = {
+                name: MCPServerConfigSchema.model_validate(config) for name, config in old_configs.items()
+            }
+        for name, config in data.enabled_mcp_servers.items():
+            if name in old_configs and not config.command and not config.url:
+                # 旧客户端可能回传已脱敏的展示字段，凭据和连接信息仅从服务端取回。
+                data.enabled_mcp_servers[name] = MCPServerConfigSchema.model_validate({
+                    **old_configs[name], "read_only_tools": config.read_only_tools,
+                    "enabled_tools": config.enabled_tools, "tool_timeout": config.tool_timeout,
+                })
+        for name, tools in data.mcp_read_only_tools.items():
+            if name not in data.enabled_mcp_servers:
+                raise WorkspaceServiceError(status_codes.CONFLICT_STATE, "MCP 绑定已变化，请刷新")
+            data.enabled_mcp_servers[name].read_only_tools = tools
+        cls._check_policies(data, doc)
 
         if data.name != doc.name:
             name_conflict = await NanobotWorkspaceModel.find_one({"name": data.name})
@@ -144,6 +170,13 @@ class WorkspaceService:
 
         await cls._validate_narrowing_cascade(workspace_id=workspace_id, new_data=data)
 
+        if "member_user_ids" in data.model_fields_set and data.member_user_ids != getattr(doc, "member_user_ids", None):
+            check_members(data.member_user_ids, updating=True)
+            doc.member_user_ids = data.member_user_ids
+        if "auto_approve_tools" in data.model_fields_set:
+            doc.auto_approve_tools = list(data.auto_approve_tools)
+        if "budget_limits" in data.model_fields_set:
+            doc.budget_limits = dict(data.budget_limits)
         doc.name = data.name
         doc.description = data.description
         doc.prompt_template_ids = list(data.prompt_template_ids)
@@ -157,6 +190,25 @@ class WorkspaceService:
         await doc.save()
         logger.info(f"更新工作区成功: id={workspace_id} name={data.name}")
         return doc
+
+    @staticmethod
+    def _check_policies(data, previous=None) -> None:
+        """更新自动审批与外发策略时，要求对应授权并禁止使用通配符放行。"""
+        actor = scope.get()
+        if "auto_approve_tools" in data.model_fields_set:
+            if not set(data.auto_approve_tools).issubset(data.enabled_tools):
+                raise WorkspaceServiceError(status_codes.INVALID_ARGUMENT, "自动执行工具必须在工作区白名单内")
+            if (actor and not actor.allows(AUTO)
+                    and set(data.auto_approve_tools) != set(getattr(previous, "auto_approve_tools", []))):
+                raise ForbiddenException("没有修改自动执行策略的权限")
+        old_configs = getattr(previous, "enabled_mcp_servers", {}) or {}
+        for name, config in data.enabled_mcp_servers.items():
+            if any(not tool.startswith(f"mcp_{name}_") or "*" in tool or not tool.removeprefix(f"mcp_{name}_").strip()
+                   for tool in config.read_only_tools):
+                raise WorkspaceServiceError(status_codes.INVALID_ARGUMENT, "MCP 只读清单必须使用完整注册名")
+            if (actor and not actor.allows(EXTERNAL) and config.read_only_tools
+                    and config.model_dump() != MCPServerConfigSchema.model_validate(old_configs.get(name, {})).model_dump()):
+                raise ForbiddenException("没有修改 MCP 外发范围的权限")
 
     # ------------------------- 删除 -------------------------
 

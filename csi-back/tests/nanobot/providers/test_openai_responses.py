@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.service.nanobot.providers.base import LLMResponse, ToolCallRequest
 from app.service.nanobot.providers.openai_responses.converters import (
     convert_messages,
     convert_tools,
@@ -336,7 +335,8 @@ class TestParseResponseOutput:
             result = parse_response_output(resp)
         assert result.tool_calls[0].arguments == {"raw": "{bad json"}
         mock_logger.warning.assert_called_once()
-        assert "Failed to parse tool call arguments" in str(mock_logger.warning.call_args)
+        assert "工具调用参数解析失败" in str(mock_logger.warning.call_args)
+        assert "{bad json" not in str(mock_logger.warning.call_args)
 
     def test_reasoning_content_extracted(self):
         resp = {
@@ -519,4 +519,5 @@ class TestConsumeSdkStream:
             _, tool_calls, _, _, _ = await consume_sdk_stream(stream())
         assert tool_calls[0].arguments == {"raw": "{bad"}
         mock_logger.warning.assert_called_once()
-        assert "Failed to parse tool call arguments" in str(mock_logger.warning.call_args)
+        assert "工具调用参数解析失败" in str(mock_logger.warning.call_args)
+        assert "{bad" not in str(mock_logger.warning.call_args)

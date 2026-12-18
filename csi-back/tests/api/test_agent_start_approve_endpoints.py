@@ -41,7 +41,9 @@ def test_route_start_success(monkeypatch: pytest.MonkeyPatch) -> None:
         assert user_prompt == "hi"
         assert context["k"] == "v"
         assert auto_approve is False
-        return "s1"
+        from app.schemas.agent.agent import AnalysisInvocationRef
+
+        return AnalysisInvocationRef(agent_id=agent_id, session_id="s1", run_id="run1")
 
     monkeypatch.setattr(runtime_ep.AnalystService, "start_agent", _start_agent)
     r = client.post(
@@ -78,7 +80,9 @@ def test_route_start_merge_user_prompts(
         assert agent_id == "a1"
         assert context["k"] == "v"
         assert user_prompt == "模板任务 v\n\n补充说明 v"
-        return "s-merge"
+        from app.schemas.agent.agent import AnalysisInvocationRef
+
+        return AnalysisInvocationRef(agent_id=agent_id, session_id="s-merge", run_id="run1")
 
     monkeypatch.setattr(runtime_ep.NanobotAgentModel, "find_one", _agent_find_one)
     monkeypatch.setattr(runtime_ep.AgentPromptTemplateModel, "find_one", _tpl_find_one)
@@ -140,7 +144,9 @@ def test_route_start_prompt_can_be_empty_and_fallback_and_inject(
         assert agent_id == "a1"
         assert context["k"] == "v"
         assert user_prompt == "你好 v !字段丢失或不存在!"
-        return "s2"
+        from app.schemas.agent.agent import AnalysisInvocationRef
+
+        return AnalysisInvocationRef(agent_id=agent_id, session_id="s2", run_id="run1")
 
     monkeypatch.setattr(runtime_ep.NanobotAgentModel, "find_one", _agent_find_one)
     monkeypatch.setattr(runtime_ep.AgentPromptTemplateModel, "find_one", _tpl_find_one)
@@ -187,7 +193,9 @@ def test_route_start_passes_auto_approve(monkeypatch: pytest.MonkeyPatch) -> Non
         assert agent_id == "a1"
         assert user_prompt == "hi"
         assert auto_approve is True
-        return "s1"
+        from app.schemas.agent.agent import AnalysisInvocationRef
+
+        return AnalysisInvocationRef(agent_id=agent_id, session_id="s1", run_id="run1")
 
     monkeypatch.setattr(runtime_ep.AnalystService, "start_agent", _start_agent)
     r = client.post(
@@ -219,7 +227,9 @@ def test_route_message_passes_auto_approve(monkeypatch: pytest.MonkeyPatch) -> N
         assert session_id == "s1"
         assert user_prompt == "续聊"
         assert auto_approve is True
-        return "s1"
+        from app.schemas.agent.agent import AnalysisInvocationRef
+
+        return AnalysisInvocationRef(agent_id=agent_id, session_id="s1", run_id="run1")
 
     monkeypatch.setattr(runtime_ep.AnalystService, "send_message", _send_message)
     r = client.post(

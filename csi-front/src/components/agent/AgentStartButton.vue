@@ -81,6 +81,9 @@
       :default-injection-param="defaultInjectionParam"
       :preselected-agent-id="preselectedAgentId"
       :submit-loading="loading"
+      :context-session-id="contextSessionId"
+      :source="source"
+      :formal-only="formalOnly"
       @confirm="handleConfirm"
     />
   </div>
@@ -92,7 +95,6 @@ import { Icon } from '@iconify/vue'
 import { ElMessage } from 'element-plus'
 import AgentStartDialog from '@/components/agent/AgentStartDialog.vue'
 import { agentApi } from '@/api/agent'
-import { useMobileViewport } from '@/composables/useMobileViewport'
 import { hasPerm } from '@/utils/permissionKit'
 import { PERM } from '@/utils/permissions'
 
@@ -121,6 +123,9 @@ const props = defineProps({
     type: Object,
     default: () => ({}),
   },
+  contextSessionId: { type: String, default: '' },
+  source: { type: Object, default: null },
+  formalOnly: Boolean,
   preselectedAgentId: {
     type: String,
     default: '',
@@ -150,8 +155,11 @@ const internalLoading = ref(false)
 let startRequest = 0
 
 const loading = computed(() => props.loading || internalLoading.value)
-const { isMobile } = useMobileViewport()
-const canStart = computed(() => !isMobile.value || (hasPerm(PERM.operations.agent.agent.read) && hasPerm(PERM.operations.agent.agent.execute)))
+const canStart = computed(() =>
+  hasPerm(PERM.operations.agent.agent.read) && hasPerm(PERM.operations.agent.agent.execute)
+  && hasPerm(PERM.operations.agent.session.read)
+  && (!props.formalOnly || (hasPerm(PERM.operations.agent.report.create) && hasPerm(PERM.operations.agent.report.read)))
+)
 
 const PRIMARY_CLASS =
   'text-white font-medium transition-colors flex items-center justify-center gap-1.5 bg-[var(--el-color-primary)] hover:bg-[var(--el-color-primary-light-3)] disabled:bg-[var(--el-color-primary-light-5)] disabled:cursor-not-allowed rounded-md'
@@ -190,10 +198,13 @@ async function handleConfirm(payload) {
         return
       }
       dialogVisible.value = false
-      ElMessage.success('分析引擎已启动')
+      ElMessage.success(payload.auto_approve && response.data.approval_policy !== 'auto_all'
+        ? '分析已启动，本轮写入仍需审批' : '分析引擎已启动')
       emit('started', {
         agentId: String(response.data.agent_id),
         sessionId: String(sessionId),
+        taskId: response.data.task_id,
+        runId: response.data.run_id,
         payload,
       })
     } else {

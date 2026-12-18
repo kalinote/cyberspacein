@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
-from datetime import datetime
 from typing import Any
-import pytest
 
 import app.service.nanobot.agent.context as context_module
-from app.service.nanobot.agent.context import ContextBuilder, MemorySnapshot
-from app.service.nanobot.agent.prompt_repository import AgentPromptRepository
+from app.service.nanobot.agent.context import ContextBuilder
 
 
 class FakeMemoryStore:
@@ -55,45 +51,14 @@ def _builder(mem: FakeMemoryStore, **kw: Any) -> ContextBuilder:
     )
 
 
-@pytest.mark.asyncio
-async def test_refresh_snapshot_concurrent(monkeypatch: pytest.MonkeyPatch) -> None:
-    mem = FakeMemoryStore(
-        memory="M",
-        soul="S",
-        user="U",
-        dream_cursor=2,
-        history=[{"cursor": 3, "content": "h", "created_at": datetime(2026, 2, 1, 10, 30)}],
-    )
-    sizes: list[int] = []
-    orig_gather = asyncio.gather
-
-    def _track_gather(*aws: Any, **kw: Any) -> Any:
-        sizes.append(len(aws))
-        return orig_gather(*aws, **kw)
-
-    monkeypatch.setattr(context_module.asyncio, "gather", _track_gather)
-    cb = _builder(mem)
-    snap = await cb.refresh_memory_snapshot()
-
-    assert sizes == [4]
-    assert snap.memory == "M" and snap.soul == "S" and snap.user == "U"
-    assert len(snap.recent_history) == 1
-    assert snap.recent_history[0]["cursor"] == 3
-
-
-@pytest.mark.asyncio
-async def test_refresh_history_capped() -> None:
-    rows = [
-        {"cursor": i, "content": f"c{i}", "created_at": datetime(2026, 1, 1, 0, i % 60)}
-        for i in range(1, 101)
-    ]
-    mem = FakeMemoryStore(dream_cursor=0, history=rows)
-    cb = _builder(mem)
-    snap = await cb.refresh_memory_snapshot()
-
-    assert len(snap.recent_history) == 50
-    assert snap.recent_history[0]["cursor"] == 51
-    assert snap.recent_history[-1]["cursor"] == 100
+def test_shared_memory_is_never_loaded():
+    """即使工作区留有旧记忆，也不能出现在当前会话输入。"""
+    cb = _builder(FakeMemoryStore(memory="旧记忆", soul="旧角色", user="其他用户",
+                                  history=[{"cursor": 3, "content": "其他任务"}]))
+    messages = cb.build_messages([], "继续", session_summary="本会话摘要")
+    raw = str(messages)
+    assert "本会话摘要" in raw
+    assert all(value not in raw for value in ("旧记忆", "旧角色", "其他用户", "其他任务"))
 
 
 def test_empty_snapshot_prompt() -> None:
@@ -118,53 +83,8 @@ def test_builtin_prompt_sections_order() -> None:
     assert "---" in prompt
 
 
-def test_persona_block_soul_only() -> None:
-    cb = _builder(FakeMemoryStore())
-    cb._snapshot = MemorySnapshot(memory="", soul="人格", user="  \n", recent_history=[])
-
-    prompt = cb.build_system_prompt()
-    assert "## SOUL" in prompt
-    assert "人格" in prompt
-    assert "## USER\n\n" not in prompt
-
-
-def test_persona_block_user_only() -> None:
-    cb = _builder(FakeMemoryStore())
-    cb._snapshot = MemorySnapshot(memory="", soul="", user="画像内容", recent_history=[])
-
-    prompt = cb.build_system_prompt()
-    assert "## USER" in prompt
-    assert "画像内容" in prompt
-    assert "## SOUL\n\n" not in prompt
-
-
-def test_memory_section_injection() -> None:
-    cb = _builder(FakeMemoryStore())
-    cb._snapshot = MemorySnapshot(memory="长期片段", soul="", user="", recent_history=[])
-
-    prompt = cb.build_system_prompt()
-    assert "# Memory\n\n## Long-term Memory\n长期片段" in prompt
-
-
-def test_recent_history_render() -> None:
-    cb = _builder(FakeMemoryStore())
-    cb._snapshot = MemorySnapshot(
-        recent_history=[
-            {"content": "a", "created_at": datetime(2026, 3, 15, 14, 5)},
-            {"content": "b", "created_at": "2026-03-16T09:30:00+00:00"},
-            {"content": "c"},
-        ],
-    )
-
-    prompt = cb.build_system_prompt()
-    assert "- [2026-03-15 14:05] a" in prompt
-    assert "- [2026-03-16T09:30] b" in prompt
-    assert "- [?] c" in prompt
-
-
 def test_build_messages_single_user_turn() -> None:
     cb = _builder(FakeMemoryStore())
-    cb._snapshot = MemorySnapshot()
 
     history = [{"role": "user", "content": "第一轮"}]
     out = cb.build_messages(history, "第二轮", channel=None, chat_id=None, current_role="user")
@@ -179,7 +99,6 @@ def test_build_messages_single_user_turn() -> None:
 
 def test_build_messages_runtime_ctx_merged() -> None:
     cb = _builder(FakeMemoryStore(), timezone="UTC")
-    cb._snapshot = MemorySnapshot()
 
     history = [{"role": "assistant", "content": "ok"}]
     out = cb.build_messages(

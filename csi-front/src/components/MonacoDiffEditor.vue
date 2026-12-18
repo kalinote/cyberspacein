@@ -4,7 +4,6 @@
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
-import loader from '@monaco-editor/loader'
 
 const props = defineProps({
     original: { type: String, default: '' },
@@ -38,11 +37,13 @@ const formatContent = async (monaco, content, language) => {
 }
 
 onMounted(async () => {
-    const monaco = await loader.init()
+    const monaco = await import('@/utils/monaco.js')
 
+    if (!container.value) return
     const formattedOriginal = await formatContent(monaco, props.original || '', props.language)
     const formattedModified = await formatContent(monaco, props.modified || '', props.language)
 
+    if (!container.value) return
     diffEditor = monaco.editor.createDiffEditor(container.value, {
         readOnly: true,
         renderSideBySide: true,

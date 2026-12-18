@@ -8,6 +8,9 @@ from loguru import logger
 
 from app.schemas.constants import EntityType, WikiPageStatusEnum
 from app.schemas.wiki import WikiInfoboxSchema
+from app.service.analyst.context import get_current_initiator_user_id
+from app.service.analyst.execution import current_invocation
+from app.service.wiki.exceptions import WikiSnapshotFailedError
 from app.service.wiki.exceptions import WikiError, WikiRevisionConflictError
 from app.service.wiki.wiki_page_service import WikiPageService
 
@@ -36,10 +39,13 @@ def _format_revision_conflict(exc: WikiRevisionConflictError) -> str:
     )
 
 
-def _operator_label(agent_id: str | None) -> str | None:
-    if not agent_id:
-        return None
-    return f"agent:{agent_id}"
+def _audit_fields(agent_id: str | None) -> dict:
+    """仅在受控调用中绑定实际用户和可回查的业务操作。"""
+    actor = f"agent:{agent_id}" if agent_id else None
+    invocation = current_invocation.get()
+    if not invocation:
+        return {"operator": actor}
+    return {"operator": f"{actor}/user:{get_current_initiator_user_id()}", "operation_id": invocation.operation_id}
 
 
 def _validate_footnote_items(items: list[Any]) -> str | None:
@@ -158,13 +164,15 @@ async def apply_wiki_create(
             title=title,
             source_note=payload.get("source_note"),
             categories=payload.get("categories") or [],
-            operator=_operator_label(agent_id),
+            **_audit_fields(agent_id),
         )
+    except WikiSnapshotFailedError as exc:
+        raise RuntimeError("Wiki 版本快照未确认，请核对页面和历史") from exc
     except WikiError as exc:
         return None, f"[错误] 创建 Wiki 页失败: {exc.message}"
-    except Exception as exc:
-        logger.exception("apply_wiki_create 失败")
-        return None, f"[错误] 创建 Wiki 页失败: {exc}"
+    except Exception:
+        logger.warning("Wiki 写入未取得明确回执")
+        raise
 
     return {
         "ok": True,
@@ -192,7 +200,7 @@ async def apply_wiki_edit(
     if not isinstance(expected_revision, int) or expected_revision < 1:
         return None, "[错误] expected_revision 必须为 >= 1 的整数"
 
-    operator = _operator_label(agent_id)
+    audit = _audit_fields(agent_id)
 
     try:
         if operation == "patch_meta":
@@ -208,7 +216,7 @@ async def apply_wiki_edit(
                 source_note=params.get("source_note"),
                 categories=params.get("categories"),
                 status=status,
-                operator=operator,
+                **audit,
             )
             return {"ok": True, "wikiId": detail.id, "revision": detail.revision}, None
 
@@ -223,7 +231,7 @@ async def apply_wiki_edit(
                 content=params.get("content"),
                 infobox=infobox_obj,
                 infobox_set=infobox_set,
-                operator=operator,
+                **audit,
             )
             return {"ok": True, "wikiId": detail.id, "revision": detail.revision}, None
 
@@ -240,20 +248,11 @@ async def apply_wiki_edit(
                 expected_revision=expected_revision,
                 parent_section=parent_section,
                 title=title,
+                content=str(params.get("content") or "").strip(),
                 after_section=params.get("after_section"),
                 change_summary=change_summary,
-                operator=operator,
+                **audit,
             )
-            content = str(params.get("content") or "").strip()
-            if content:
-                detail = await WikiPageService.patch_section(
-                    wiki_id,
-                    section_id,
-                    expected_revision=detail.revision,
-                    content=content,
-                    change_summary=change_summary,
-                    operator=operator,
-                )
             return {
                 "ok": True,
                 "wikiId": detail.id,
@@ -277,7 +276,7 @@ async def apply_wiki_edit(
                 content=params.get("content"),
                 infobox=infobox_obj,
                 infobox_set=infobox_set,
-                operator=operator,
+                **audit,
             )
             return {"ok": True, "wikiId": detail.id, "revision": detail.revision}, None
 
@@ -293,7 +292,7 @@ async def apply_wiki_edit(
                 parent_section=parent_section,
                 after_section=params.get("after_section"),
                 change_summary=change_summary,
-                operator=operator,
+                **audit,
             )
             return {"ok": True, "wikiId": detail.id, "revision": detail.revision}, None
 
@@ -307,7 +306,7 @@ async def apply_wiki_edit(
                 expected_revision=expected_revision,
                 items=items,
                 change_summary=change_summary,
-                operator=operator,
+                **audit,
             )
             return {"ok": True, "wikiId": detail.id, "revision": detail.revision}, None
 
@@ -321,16 +320,18 @@ async def apply_wiki_edit(
                 expected_revision=expected_revision,
                 items=items,
                 change_summary=change_summary,
-                operator=operator,
+                **audit,
             )
             return {"ok": True, "wikiId": detail.id, "revision": detail.revision}, None
 
     except WikiRevisionConflictError as exc:
         return None, _format_revision_conflict(exc)
+    except WikiSnapshotFailedError as exc:
+        raise RuntimeError("Wiki 版本快照未确认，请核对页面和历史") from exc
     except WikiError as exc:
         return None, f"[错误] Wiki 编辑失败: {exc.message}"
-    except Exception as exc:
-        logger.exception(f"apply_wiki_edit 失败: operation={operation} wiki_id={wiki_id}")
-        return None, f"[错误] Wiki 编辑失败: {exc}"
+    except Exception:
+        logger.warning("Wiki 写入未取得明确回执")
+        raise
 
     return None, f"[错误] 未处理的 operation: {operation}"

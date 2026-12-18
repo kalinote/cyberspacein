@@ -13,7 +13,7 @@
 - `wiki_list` / `wiki_read` / `wiki_create` / `wiki_edit` ：Wiki 专题读写；写/编辑经 HITL 审批。
 - `search_entities` ：多关键词实体检索（仅 keyword），返回高亮片段不含正文。
 
-`AnalystService.build_bot` 会按 agent.tools 白名单过滤业务工具；
+`AnalystService._assemble_bot` 会按 agent.tools 白名单过滤业务工具；
 `submit_task_result` 每次分析固定注册，不在 agent.tools 白名单内。
 """
 

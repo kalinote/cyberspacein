@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.db.mongodb import get_mongodb
 from app.models.agent.nanobot import NanobotAgentModel, NanobotSessionModel
 from app.schemas.agent.nanobot_session import NanobotSessionSchema
+from app.service.analyst.access import can_read_material, session_filter
 from app.schemas.constants import NanobotSessionStatusEnum
 
 
@@ -19,7 +21,7 @@ class SessionService:
         workspace_id: str | None = None,
         status: NanobotSessionStatusEnum | None = None,
     ) -> tuple[list[NanobotSessionSchema], int]:
-        query_filters: dict[str, Any] = {}
+        query_filters: dict[str, Any] = session_filter()
         if agent_id:
             query_filters["agent_id"] = agent_id
         if workspace_id:
@@ -47,6 +49,7 @@ class SessionService:
             )
             for doc in docs
         ]
+        await cls._attach_run_status(items)
         return items, total
 
     @classmethod
@@ -55,13 +58,28 @@ class SessionService:
         session_id = str(session_id or "").strip()
         if not session_id:
             return None
-        doc = await NanobotSessionModel.find_one({"_id": session_id})
-        if doc is None:
+        doc = await NanobotSessionModel.find_one({"_id": session_id, **session_filter()})
+        if doc is None or not await can_read_material(doc):
             return None
         agent = await NanobotAgentModel.find_one({"_id": doc.agent_id})
         agent_name = agent.name if agent is not None else None
-        return NanobotSessionSchema.from_doc(
+        detail = NanobotSessionSchema.from_doc(
             doc,
             agent_name=agent_name,
             include_task_submissions=True,
         )
+        await cls._attach_run_status([detail])
+        return detail
+
+    @staticmethod
+    async def _attach_run_status(items: list[NanobotSessionSchema]) -> None:
+        """批量读取活动运行状态，保持历史会话的兼容状态字段。"""
+        by_run = {item.active_run_id: item for item in items if item.active_run_id}
+        if not by_run:
+            return
+        async for run in get_mongodb().nanobot_runs.find(
+            {"_id": {"$in": list(by_run)}, "active": True}, {"session_id": 1, "status": 1, "generation": 1}
+        ):
+            item = by_run[run["_id"]]
+            if item.id == run["session_id"] and item.run_generation == run["generation"]:
+                item.run_status = run["status"]

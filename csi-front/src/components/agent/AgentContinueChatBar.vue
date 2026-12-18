@@ -27,12 +27,18 @@
             >
                 发送
             </el-button>
+            <el-button v-if="canResume && canOperate" size="small" :loading="cancelLoading" @click="emit('cancel', 'resume')">
+                恢复
+            </el-button>
+            <el-button v-else-if="canPause && canCancel && canStop" size="small" :loading="cancelLoading" @click="emit('cancel', 'pause')">
+                暂停
+            </el-button>
             <el-button
                 type="warning"
                 size="small"
                 :loading="cancelLoading"
-                :disabled="!canCancel || !canOperate"
-                @click="canOperate && canCancel && emit('cancel')"
+                :disabled="!canCancel || !canStop"
+                @click="canStop && canCancel && emit('cancel')"
             >
                 {{ isMobile ? '停止任务' : '取消' }}
             </el-button>
@@ -47,8 +53,11 @@ import { hasPerm } from '@/utils/permissionKit'
 import { PERM } from '@/utils/permissions'
 
 const { isMobile } = useMobileViewport()
-const canOperate = computed(() => !isMobile.value || hasPerm(PERM.operations.agent.agent.execute))
+const canOperate = computed(() => hasPerm(PERM.operations.agent.agent.execute))
+const canStop = computed(() => hasPerm(PERM.operations.agent.cancel.execute))
 defineProps({
+    canPause: Boolean,
+    canResume: Boolean,
     userPrompt: {
         type: String,
         default: '',
@@ -95,7 +104,7 @@ defineProps({
     },
     placeholder: {
         type: String,
-        default: '描述你的分析需求，通过 / 使用命令，通过 @ 引用实体',
+        default: '继续提问或补充分析要求',
     },
 })
 

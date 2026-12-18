@@ -89,6 +89,7 @@ const groups = [
     { label: '行动蓝图', path: '/action/blueprints', icon: 'mdi:file-tree-outline', permission: PERM.pages.action.blueprints },
     { label: '周期调度', path: '/action/tasks', icon: 'mdi:calendar-clock', permission: PERM.pages.action.tasks },
     { label: '分析引擎', path: '/agent', icon: 'mdi:brain', permission: PERM.pages.agent },
+    { label: '调查与报告', path: '/agent/tasks', icon: 'mdi:clipboard-text-search-outline', permission: PERM.pages.agent.analysis, report: true },
     { label: '分析会话', path: '/agent/sessions', icon: 'mdi:chat-processing-outline', permission: PERM.pages.agent.sessions },
     { label: '告警信息', path: '/alert', icon: 'mdi:bell-outline', permission: PERM.pages.system.alert },
   ] },
@@ -99,7 +100,9 @@ const groups = [
     { label: '引擎配置', path: '/agent/engine-config', icon: 'mdi:tune-variant', permission: PERM.pages.agent.config },
   ] },
 ]
-const allowedGroups = computed(() => groups.map(group => ({ ...group, items: group.items.filter(entry => hasPerm(entry.permission.visible)) })).filter(group => group.items.length))
+const allowedGroups = computed(() => groups.map(group => ({ ...group, items: group.items.filter(entry =>
+  hasPerm(entry.permission.visible) && (!entry.report || (hasPerm(PERM.operations.agent.report.read) && hasPerm(PERM.operations.agent.session.read)))
+) })).filter(group => group.items.length))
 const taskEntries = computed(() => allowedGroups.value.find(group => group.kind === 'tasks')?.items ?? [])
 const knowledgeEntries = computed(() => KNOWLEDGE_DESTINATIONS.filter(entry => hasPerm(entry.permission.visible)))
 const intelligenceTarget = computed(() => knowledgeEntries.value.find(entry => hasPerm(entry.permission.access))?.path)
@@ -109,6 +112,7 @@ const taskActive = computed(() => (route.name === 'studio' && route.params.secti
 const displayUsername = computed(() => getAuthState().user?.display_name || getAuthState().user?.username || '当前用户')
 const pageTitle = computed(() => {
   if (route.name === 'studio') return route.params.section === 'targets' ? '情报目标' : '共享工作区'
+  if (route.name === 'Investigation') return route.params.taskId ? '调查详情' : '调查与报告'
   if (route.name === 'evidence-home') return '证据链'
   const entry = groups.flatMap(group => group.items).find(item => item.path === route.path)
   if (entry) return entry.label

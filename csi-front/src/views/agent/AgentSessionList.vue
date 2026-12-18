@@ -9,6 +9,7 @@
       subtitle="查询历史与进行中的分析会话，查看状态并进入详情"
     >
       <template #actions>
+        <router-link v-if="canReadReports" class="text-blue-700 text-sm mr-4" :to="taskLink()">调查与报告 →</router-link>
         <div class="bg-white rounded-lg px-4 py-2 shadow-sm border border-blue-100 flex items-center gap-3">
           <Icon icon="mdi:clipboard-text-search-outline" class="text-blue-600 text-xl" />
           <div>
@@ -21,6 +22,7 @@
 
     <header v-else class="mobile-sessions-heading">
       <div><h1>分析会话</h1><p>{{ pagination.total }} 个会话 · 查看进度与结果</p></div>
+      <router-link v-if="canReadReports" class="text-blue-700 text-sm" :to="taskLink()">调查与报告</router-link>
       <button type="button" @click="mobileFiltersOpen = true"><Icon icon="mdi:tune-variant" /> 筛选</button>
     </header>
 
@@ -117,7 +119,8 @@
           <div v-if="fetchError" class="p-5 text-center text-sm text-red-600"><p>{{ fetchError }}</p><el-button class="mt-3" @click="fetchSessions">重试</el-button></div>
           <div v-else-if="isMobile && sessions.length" class="mobile-session-cards">
             <button v-for="row in sessions" :key="row.id" type="button" class="mobile-session-card" :disabled="!canReadSession" @click="canReadSession && goToDetail(row)">
-              <div class="flex items-start justify-between gap-3"><strong>{{ row.agent_name || '未命名引擎' }}</strong><el-tag :type="getAgentSessionStatusTagType(row.status)" size="small">{{ getAgentSessionStatusLabel(row.status) }}</el-tag></div>
+              <div class="flex items-start justify-between gap-3"><strong>{{ row.agent_name || '未命名引擎' }}</strong><el-tag :type="getAgentSessionStatusTagType(row.run_status || row.status)" size="small">{{ getAgentSessionStatusLabel(row.run_status || row.status) }}</el-tag></div>
+              <p class="text-sm text-slate-600">{{ row.task_id ? '正式调查' : '会话' }} · {{ taskOutcomes[row.result?.task_outcome] || (row.result ? '旧版结果' : '暂无结果') }}</p>
               <p v-if="shouldShowStatusErrorTooltip(row)" class="mobile-session-error">{{ row.error_message }}</p>
               <p class="mobile-session-time">{{ formatDateTime(row.updated_at || row.created_at) }}</p>
               <div class="flex justify-between items-center gap-3"><span class="font-mono text-xs text-gray-400 truncate">{{ row.id }}</span><span class="text-blue-600 text-sm shrink-0">查看会话 →</span></div>
@@ -144,20 +147,26 @@
                   placement="top"
                 >
                   <el-tag
-                    :type="getAgentSessionStatusTagType(row.status)"
+                    :type="getAgentSessionStatusTagType(row.run_status || row.status)"
                     size="small"
                     class="cursor-help"
                   >
-                    {{ getAgentSessionStatusLabel(row.status) }}
+                    {{ getAgentSessionStatusLabel(row.run_status || row.status) }}
                   </el-tag>
                 </el-tooltip>
                 <el-tag
                   v-else
-                  :type="getAgentSessionStatusTagType(row.status)"
+                  :type="getAgentSessionStatusTagType(row.run_status || row.status)"
                   size="small"
                 >
-                  {{ getAgentSessionStatusLabel(row.status) }}
+                  {{ getAgentSessionStatusLabel(row.run_status || row.status) }}
                 </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="调查与结果" min-width="160">
+              <template #default="{ row }">
+                <router-link v-if="row.task_id && canReadReports" :to="taskLink(row.task_id)" class="text-blue-700">正式调查 → </router-link>
+                {{ taskOutcomes[row.result?.task_outcome] || (row.result ? '旧版结果' : '—') }}
               </template>
             </el-table-column>
             <el-table-column prop="workspace_id" label="工作区" min-width="120" show-overflow-tooltip />
@@ -224,6 +233,7 @@ import { Icon } from '@iconify/vue'
 import { ElMessage } from 'element-plus'
 import Header from '@/components/Header.vue'
 import FunctionalPageHeader from '@/components/page-header/FunctionalPageHeader.vue'
+import { taskLink, taskOutcomes } from '@/utils/agent/investigation'
 import AgentStartButton from '@/components/agent/AgentStartButton.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileActionBar from '@/components/mobile/MobileActionBar.vue'
@@ -249,6 +259,7 @@ let needsSessionRefresh = false
 
 const loading = ref(false)
 const sessions = ref([])
+const canReadReports = computed(() => canReadSession.value && hasPerm(PERM.operations.agent.report.read))
 const agentOptions = ref([])
 
 const runAgentOptions = computed(() =>
@@ -353,7 +364,8 @@ function goToDetail(row) {
   })
 }
 
-function handleAgentStarted({ agentId, sessionId }) {
+function handleAgentStarted({ agentId, sessionId, taskId }) {
+    if (taskId) return router.push(taskLink(taskId))
   router.push({
     name: 'agent-analysis-detail',
     params: { sessionId: String(sessionId) },

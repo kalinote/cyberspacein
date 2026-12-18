@@ -17,6 +17,7 @@
                     block
                     @started="emit('started', $event)"
                 />
+                <SourceReports :kind="defaultInjectionParam?.entity_type" :source-id="defaultInjectionParam?.entity_uuid" />
                 <button
                     type="button"
                     class="w-full border-2 border-blue-200 text-blue-600 py-2.5 rounded-lg font-medium hover:bg-blue-50 transition-colors flex items-center justify-center gap-2 text-sm"
@@ -93,6 +94,7 @@
 
 <script setup>
 import { Icon } from '@iconify/vue'
+import SourceReports from '@/components/agent/SourceReports.vue'
 import AgentStartButton from '@/components/agent/AgentStartButton.vue'
 import EntityMentionPanel from '@/components/entity/EntityMentionPanel.vue'
 import { hasEntities } from '@/utils/entityDisplay'

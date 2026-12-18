@@ -170,11 +170,17 @@ class GetEntityTool(Tool):
         if es is None:
             return "[错误] Elasticsearch 未初始化"
         get_kw: dict[str, Any] = {"index": index, "id": entity_uuid}
+        from app.service.analyst.context import get_current_run_id
+
+        running = get_current_run_id()
         cleaned = []
         if isinstance(raw_fields, list) and raw_fields:
             cleaned = [str(f).strip() for f in raw_fields if str(f).strip()]
             if cleaned:
-                get_kw["_source_includes"] = visibility_fields(cleaned)
+                selected = list(cleaned)
+                if running and entity_type in {"article", "forum"} and "safe_raw_content" not in selected:
+                    selected.append("safe_raw_content")
+                get_kw["_source_includes"] = visibility_fields(selected)
         try:
             resp = await es.get(**get_kw)
         except Exception as exc:
@@ -187,6 +193,18 @@ class GetEntityTool(Tool):
             return BLOCKED_MESSAGE
         if cleaned and get_kw["_source_includes"] != cleaned:
             source.pop("nsfw", None)
+        version = f"{resp.get('_seq_no')}:{resp.get('_primary_term')}"
+        if entity_type in {"article", "forum"} and ("safe_raw_content" in source or running):
+            from app.service.safe_content import read_safe_content
+
+            content = await read_safe_content(entity_type, entity_uuid, source)
+            version += ":" + content["safe_content_version"]
+            if not cleaned or "safe_raw_content" in cleaned:
+                source["safe_raw_content"] = content["safe_raw_content"]
+            else:
+                source.pop("safe_raw_content", None)
+        if running:
+            source["_analysis_version"] = version
         limited_source = _apply_field_limits(source, limits)
         payload = json.dumps(limited_source, ensure_ascii=False)
         if len(payload) > _MAX_RESULT_CHARS:

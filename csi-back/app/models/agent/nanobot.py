@@ -17,12 +17,15 @@ from app.schemas.constants import (
 class NanobotWorkspaceModel(Document):
     """工作区：最基本的业务域，绑定候选资源池与白名单
 
-    同一 workspace 下的所有 Agent 共享 MEMORY / history / cursor（按 workspace_id 隔离）。
+    未配置成员时沿用全局准入，会话默认仅创建者可读。
     """
     id: str = Field(alias="_id", description="工作区ID")
     name: str = Field(description="工作区名称")
     description: str | None = Field(default=None, description="工作区描述")
 
+    member_user_ids: list[str] | None = None
+    auto_approve_tools: list[str] = Field(default_factory=list)
+    budget_limits: dict[str, int] = Field(default_factory=dict)
     prompt_template_ids: list[str] = Field(default_factory=list, description="可选系统提示词模板ID列表，Agent 只能从中选择一个")
     model_config_ids: list[str] = Field(default_factory=list, description="可选模型提供商配置ID列表，Agent 只能从中选择一个")
     enabled_tools: list[str] = Field(default_factory=list, description="工具白名单，Agent 可用工具必须是该列表的子集")
@@ -93,7 +96,14 @@ class NanobotSessionModel(Document):
         default=None,
         description="当前 Worker 的 fencing token",
     )
+    last_run_id: str | None = None
+    task_id: str | None = None
+    transfer_report_id: str | None = None
+    source_report_ids: list[str] = Field(default_factory=list, description="已引用的历史材料及目标知识报告")
     run_generation: int = Field(default=0, description="当前会话已分配的 Run 代次")
+    owner_user_id: str | None = None
+    safe_mode: bool = False
+    required_permissions: list[str] = Field(default_factory=list)
     initiator_user_id: str | None = Field(default=None, description="最近一轮运行发起用户 ID")
 
     status: NanobotSessionStatusEnum = Field(
@@ -120,11 +130,14 @@ class NanobotSessionModel(Document):
     class Settings:
         name = "nanobot_sessions"
         indexes = [
+            IndexModel([("owner_user_id", ASCENDING), ("created_at", DESCENDING)]),
             IndexModel([("agent_id", ASCENDING), ("created_at", DESCENDING)]),
             IndexModel(
                 [("agent_id", ASCENDING), ("status", ASCENDING), ("updated_at", DESCENDING)],
             ),
             "active_run_id",
+            "task_id",
+            "transfer_report_id",
             "workspace_id",
             "updated_at",
         ]

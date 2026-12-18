@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import json
-import time
+from uuid import uuid4
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
@@ -15,15 +14,10 @@ from loguru import logger
 from app.schemas.constants import AgentStopReasonEnum
 from app.service.nanobot.agent.context import ContextBuilder
 from app.service.nanobot.agent.hook import AgentHook, AgentHookContext, CompositeHook
-from app.service.nanobot.agent.memory import Consolidator, Dream, MemoryStore
+from app.service.nanobot.agent.memory import Consolidator, MemoryStore
 from app.service.nanobot.agent.runner import AgentRunner, AgentRunSpec
-from app.service.nanobot.agent.subagent import SubagentManager
 from app.service.nanobot.agent.tools.registry import ToolRegistry
-from app.service.nanobot.agent.tools.self import MyTool
-from app.service.nanobot.agent.tools.spawn import SpawnTool
 from app.service.nanobot.bus.events import InboundMessage, OutboundMessage
-from app.service.nanobot.bus.queue import MessageBus
-from app.service.nanobot.command import CommandContext, CommandRouter, register_builtin_commands
 from app.service.nanobot.config.schema import AgentDefaults, DreamConfig
 from app.service.nanobot.providers.base import LLMProvider
 from app.service.nanobot.session.manager import Session, SessionManager
@@ -87,9 +81,6 @@ class _LoopHook(AgentHook):
             await self._on_stream_end(resuming=resuming)
         self._stream_buf = ""
 
-    async def before_iteration(self, context: AgentHookContext) -> None:
-        self._loop._current_iteration = context.iteration
-
     async def before_execute_tools(self, context: AgentHookContext) -> None:
         if self._on_progress:
             if not self._on_stream:
@@ -100,10 +91,7 @@ class _LoopHook(AgentHook):
                     await self._on_progress(thought)
             tool_hint = self._loop._strip_think(self._loop._tool_hint(context.tool_calls))
             await self._on_progress(tool_hint, tool_hint=True)
-        for tc in context.tool_calls:
-            args_str = json.dumps(tc.arguments, ensure_ascii=False)
-            logger.info("Tool call: {}({})", tc.name, args_str[:200])
-        self._loop._set_tool_context(self._channel, self._chat_id, session=self._session)
+        logger.debug("调用分析工具，数量 {}", len(context.tool_calls))
 
     async def after_iteration(self, context: AgentHookContext) -> None:
         u = context.usage or {}
@@ -135,7 +123,6 @@ class AgentLoop:
 
     def __init__(
         self,
-        bus: MessageBus,
         provider: LLMProvider,
         memory: MemoryStore,
         sessions: SessionManager,
@@ -160,27 +147,11 @@ class AgentLoop:
         prompt_repo: Any | None = None,
         builtin_prompt_sections: list[str] | None = None,
     ):
-        """构造 AgentLoop。
-
-        新架构下的参数说明：
-        - `memory`：已按 `workspace_id` 预先绑定的 `MemoryStore`，AgentLoop 内部
-          的 `ContextBuilder` / `Consolidator` / `Dream` 共享同一个实例。
-        - `sessions`：外部注入的 `SessionManager`（其 store 决定了底层实现），
-          AgentLoop 不再自行构造 SessionManager。
-        - `agent_id`：AgentLoop 所属的 Agent 唯一标识。同一 AgentLoop 实例
-          绑定到单个 agent，所有 session 都在该 agent 下创建。
-        - `workspace`：仅作为 Agent 的工作目录标识。
-          与长期记忆、session、配置等持久化完全无关。
-        - `dream_config`：Dream 触发阈值等配置，未传入时使用默认 `DreamConfig()`。
-        """
+        """按引擎与会话装配单个推理循环，所有业务能力由外层显式注册。"""
         from app.service.nanobot.agent.prompt_repository import AgentPromptRepository
-        from app.service.nanobot.config.schema import ToolsConfig
 
         _prompt_repo = prompt_repo or AgentPromptRepository()
-        _tc = tools_config or ToolsConfig()
         defaults = AgentDefaults()
-        _dream_cfg = dream_config or DreamConfig()
-        self.bus = bus
         self.send_progress = send_progress
         self.send_tool_hints = send_tool_hints
         self.provider = provider
@@ -202,7 +173,6 @@ class AgentLoop:
         )
         self.provider_retry_mode = provider_retry_mode
         self.restrict_to_workspace = restrict_to_workspace
-        self._start_time = time.time()
         self._last_usage: dict[str, int] = {}
         self._extra_hooks: list[AgentHook] = hooks or []
 
@@ -222,22 +192,10 @@ class AgentLoop:
         )
         self.tools = ToolRegistry()
         self.runner = AgentRunner(provider, prompt_repo=_prompt_repo)
-        self.subagents = SubagentManager(
-            provider=provider,
-            workspace=workspace,
-            bus=bus,
-            max_tool_result_chars=self.max_tool_result_chars,
-            prompt_repo=_prompt_repo,
-            model=self.model,
-            restrict_to_workspace=restrict_to_workspace,
-            skills_summary=skills_summary,
-        )
         self._mcp_servers = mcp_servers or {}
         self._mcp_stacks: dict[str, AsyncExitStack] = {}
         self._mcp_connected = False
         self._mcp_connecting = False
-        # 背景任务容器：consolidator / dream 等异步任务落在这里，shutdown 时统一等待
-        self._background_tasks: list[asyncio.Task] = []
         self.consolidator = Consolidator(
             store=memory,
             provider=provider,
@@ -249,23 +207,6 @@ class AgentLoop:
             prompt_repo=_prompt_repo,
             max_completion_tokens=provider.generation.max_tokens,
         )
-        self.dream = Dream(
-            store=memory,
-            provider=provider,
-            model=self.model,
-            config=_dream_cfg,
-        )
-        self._register_default_tools()
-        if _tc.my.enable:
-            self.tools.register(MyTool(loop=self, modify_allowed=_tc.my.allow_set))
-        self._runtime_vars: dict[str, Any] = {}
-        self._current_iteration: int = 0
-        self.commands = CommandRouter()
-        register_builtin_commands(self.commands)
-
-    def _register_default_tools(self) -> None:
-        """Register the default set of tools."""
-        self.tools.register(SpawnTool(manager=self.subagents))
 
     async def _connect_mcp(self) -> None:
         """Connect to configured MCP servers (one-time, lazy)."""
@@ -288,16 +229,6 @@ class AgentLoop:
             self._mcp_stacks.clear()
         finally:
             self._mcp_connecting = False
-
-    def _set_tool_context(
-        self, channel: str, chat_id: str, *, session: Session | None = None
-    ) -> None:
-        """Update context for all tools that need routing info."""
-        nsid = session.id if session else None
-        for name in ("spawn", "my"):
-            if tool := self.tools.get(name):
-                if hasattr(tool, "set_context"):
-                    tool.set_context(channel, chat_id, nanobot_session_id=nsid)
 
     @staticmethod
     def _strip_think(text: str | None) -> str | None:
@@ -364,7 +295,7 @@ class AgentLoop:
         )
 
         async def _checkpoint(payload: dict[str, Any]) -> None:
-            if session is None:
+            if session is None or self.runner.journal:
                 return
             await self._set_runtime_checkpoint(session, payload)
 
@@ -389,6 +320,7 @@ class AgentLoop:
             progress_callback=on_progress,
             retry_wait_callback=on_retry_wait,
             checkpoint_callback=_checkpoint,
+            completion_tool_names=getattr(self, "completion_tool_names", frozenset()),
         ))
         self._last_usage = result.usage
         if result.stop_reason == AgentStopReasonEnum.MAX_ITERATIONS:
@@ -398,30 +330,17 @@ class AgentLoop:
                 await on_stream(result.final_content or "")
                 await on_stream_end(resuming=False)
         elif result.stop_reason == AgentStopReasonEnum.ERROR:
-            logger.error("LLM returned error: {}", (result.final_content or "")[:200])
+            logger.error("分析模型调用失败，已停止当前轮次")
         return result.final_content, result.tools_used, result.messages, result.stop_reason, result.had_injections
 
     async def close_mcp(self) -> None:
-        """取消分配中的后台任务, 然后关闭 MCP 连接。"""
-        if self._background_tasks:
-            pending = [t for t in self._background_tasks if not t.done()]
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-            self._background_tasks.clear()
+        """释放本次装配持有的 MCP 连接。"""
         for name, stack in self._mcp_stacks.items():
             try:
                 await stack.aclose()
             except (RuntimeError, BaseExceptionGroup):
                 logger.debug("MCP server '{}' cleanup error (can be ignored)", name)
         self._mcp_stacks.clear()
-
-    def _schedule_background(self, coro) -> None:
-        """Schedule a coroutine as a tracked background task (drained on shutdown)."""
-        task = asyncio.create_task(coro)
-        self._background_tasks.append(task)
-        task.add_done_callback(self._background_tasks.remove)
 
     async def _process_message(
         self,
@@ -433,101 +352,33 @@ class AgentLoop:
         on_stream_end: Callable[..., Awaitable[None]] | None = None,
     ) -> OutboundMessage | None:
         """Process a single inbound message and return the response."""
-        # 请求开始前刷新 workspace 级记忆快照（MEMORY/SOUL/USER + 最近 history），
-        # 后续 build_system_prompt / build_messages 均从 self.context.snapshot 直接读
-        await self.context.refresh_memory_snapshot()
-        # System messages: parse origin from chat_id ("channel:chat_id")
-        if msg.channel == "system":
-            channel, chat_id = (
-                msg.chat_id.split(":", 1) if ":" in msg.chat_id else ("cli", msg.chat_id)
-            )
-            logger.info("Processing system message from {}", msg.sender_id)
-            # system 消息在新架构下不再由 bus 驱动，session_id 必须由调用方显式传入；
-            # 未传入时退化为基于 channel:chat_id 的稳定派生 id，保证同一通道落到同一会话。
-            sys_session_id = session_id or f"system:{channel}:{chat_id}"
-            session = await self._ensure_session(sys_session_id)
-            if self._restore_runtime_checkpoint(session):
-                await self.sessions.save(session)
-            if self._restore_pending_user_turn(session):
-                await self.sessions.save(session)
-
-            # AutoCompact 已移除：pending 暂时固定为 None，后续如需从
-            # session.metadata 读取上一次 summary 可在 #19 AnalystService 处补充。
-            pending = None
-
-            await self.consolidator.maybe_consolidate_by_tokens(
-                session,
-                session_summary=pending,
-            )
-            # Persist subagent follow-ups into durable history BEFORE prompt
-            # assembly. ContextBuilder merges adjacent same-role messages for
-            # provider compatibility, which previously caused the follow-up to
-            # disappear from session.messages while still being visible to the
-            # LLM via the merged prompt. See _persist_subagent_followup.
-            is_subagent = msg.sender_id == "subagent"
-            if is_subagent and self._persist_subagent_followup(session, msg):
-                await self.sessions.save(session)
-            self._set_tool_context(channel, chat_id, session=session)
-            history = session.get_history(max_messages=0)
-            current_role = "assistant" if is_subagent else "user"
-
-            # Subagent content is already in `history` above; passing it again
-            # as current_message would double-project it into the prompt.
-            messages = self.context.build_messages(
-                history=history,
-                current_message="" if is_subagent else msg.content,
-                channel=channel,
-                chat_id=chat_id,
-                session_summary=pending,
-                current_role=current_role,
-            )
-            final_content, _, all_msgs, _, _ = await self._run_agent_loop(
-                messages, session=session, channel=channel, chat_id=chat_id,
-            )
-            self._save_turn(session, all_msgs, 1 + len(history))
-            self._clear_runtime_checkpoint(session)
-            await self.sessions.save(session)
-            self._schedule_background(self.consolidator.maybe_consolidate_by_tokens(session))
-            return OutboundMessage(
-                channel=channel,
-                chat_id=chat_id,
-                content=final_content or "Background task completed.",
-            )
-
         # Extract document text from media at the processing boundary for all session routes.
         if msg.media:
             new_content, image_only = extract_documents(msg.content, msg.media)
             msg = dataclasses.replace(msg, content=new_content, media=image_only)
 
-        preview = msg.content[:100] + "..." if len(msg.content) > 100 else msg.content
-        logger.info("Processing message from {}:{}: {}", msg.channel, msg.sender_id, preview)
-
-        # session_id 取来源顺序：显式参数 > 基于 InboundMessage.session_key 派生
-        # （后者仅在 bus 主循环存活期作为兼容方案，#14/C.5.3 删除主循环后会完全由参数驱动）
-        sid = session_id or msg.session_key
+        sid = session_id or uuid4().hex
         session = await self._ensure_session(sid)
-        if self._restore_runtime_checkpoint(session):
+        journal = self.runner.journal
+        resuming = bool(journal and session.metadata.get("turn_run_id") == journal.run_id)
+        if not resuming and self._restore_runtime_checkpoint(session):
             await self.sessions.save(session)
-        if self._restore_pending_user_turn(session):
+        if not resuming and self._restore_pending_user_turn(session):
             await self.sessions.save(session)
 
-        # AutoCompact 已移除：pending 暂时固定为 None
-        pending = None
+        pending = (session.metadata.get("_last_summary") or {}).get("text")
+        if not resuming:
+            self.consolidator.journal = journal
+            await self.consolidator.maybe_consolidate_by_tokens(session, session_summary=pending)
+            pending = (session.metadata.get("_last_summary") or {}).get("text")
+            if session.metadata.get("summary_incomplete") and on_progress:
+                await on_progress("历史摘要未完成，本轮可能只使用部分上下文", tool_hint=False)
 
-        # Slash commands
-        raw = msg.content.strip()
-        ctx = CommandContext(msg=msg, session=session, session_id=session.id, raw=raw, loop=self)
-        if result := await self.commands.dispatch(ctx):
-            return result
-
-        await self.consolidator.maybe_consolidate_by_tokens(
-            session,
-            session_summary=pending,
-        )
-
-        self._set_tool_context(msg.channel, msg.chat_id, session=session)
-
-        history = session.get_history(max_messages=0)
+        if resuming:
+            previous = dataclasses.replace(session, messages=session.messages[:session.metadata["turn_offset"]])
+            history = previous.get_history(max_messages=0)
+        else:
+            history = session.get_history(max_messages=0)
 
         initial_messages = self.context.build_messages(
             history=history,
@@ -538,39 +389,15 @@ class AgentLoop:
             chat_id=msg.chat_id,
         )
 
-        async def _bus_progress(content: str, *, tool_hint: bool = False) -> None:
-            meta = dict(msg.metadata or {})
-            meta["_progress"] = True
-            meta["_tool_hint"] = tool_hint
-            await self.bus.publish_outbound(
-                OutboundMessage(
-                    channel=msg.channel,
-                    chat_id=msg.chat_id,
-                    content=content,
-                    metadata=meta,
-                )
-            )
-
         async def _on_retry_wait(content: str) -> None:
-            meta = dict(msg.metadata or {})
-            meta["_retry_wait"] = True
-            await self.bus.publish_outbound(
-                OutboundMessage(
-                    channel=msg.channel,
-                    chat_id=msg.chat_id,
-                    content=content,
-                    metadata=meta,
-                )
-            )
+            """通过同一个进度出口提示模型重试。"""
+            if on_progress:
+                await on_progress(content, tool_hint=False)
 
-        # Persist the triggering user message immediately, before running the
-        # agent loop. If the process is killed mid-turn (OOM, SIGKILL, self-
-        # restart, etc.), the existing runtime_checkpoint preserves the
-        # in-flight assistant/tool state but NOT the user message itself, so
-        # the user's prompt is silently lost on recovery. Saving it up front
-        # makes recovery possible from the session log alone.
-        user_persisted_early = False
-        if isinstance(msg.content, str) and msg.content.strip():
+        user_persisted_early = resuming
+        if not resuming and isinstance(msg.content, str) and msg.content.strip():
+            if journal:
+                session.metadata.update(turn_run_id=journal.run_id, turn_offset=len(session.messages))
             session.add_message("user", msg.content)
             self._mark_pending_user_turn(session)
             await self.sessions.save(session)
@@ -578,7 +405,7 @@ class AgentLoop:
 
         final_content, tools_used, all_msgs, stop_reason, had_injections = await self._run_agent_loop(
             initial_messages,
-            on_progress=on_progress or _bus_progress,
+            on_progress=on_progress,
             on_stream=on_stream,
             on_reasoning_stream=on_reasoning_stream,
             on_stream_end=on_stream_end,
@@ -593,14 +420,13 @@ class AgentLoop:
 
         # Skip the already-persisted user message when saving the turn
         save_skip = 1 + len(history) + (1 if user_persisted_early else 0)
-        self._save_turn(session, all_msgs, save_skip)
-        self._clear_pending_user_turn(session)
-        self._clear_runtime_checkpoint(session)
-        await self.sessions.save(session)
-        self._schedule_background(self.consolidator.maybe_consolidate_by_tokens(session))
-
-        preview = final_content[:120] + "..." if len(final_content) > 120 else final_content
-        logger.info("Response to {}:{}: {}", msg.channel, msg.sender_id, preview)
+        if not journal or session.metadata.get("finished_turn_run_id") != journal.run_id:
+            self._save_turn(session, all_msgs, save_skip)
+            self._clear_pending_user_turn(session)
+            self._clear_runtime_checkpoint(session)
+            if journal:
+                session.metadata["finished_turn_run_id"] = journal.run_id
+            await self.sessions.save(session)
 
         meta = dict(msg.metadata or {})
         if on_stream is not None and stop_reason != AgentStopReasonEnum.ERROR:
@@ -698,30 +524,6 @@ class AgentLoop:
             entry.setdefault("timestamp", datetime.now().isoformat())
             session.messages.append(entry)
         session.updated_at = datetime.now()
-
-    def _persist_subagent_followup(self, session: Session, msg: InboundMessage) -> bool:
-        """Persist subagent follow-ups before prompt assembly so history stays durable.
-
-        Returns True if a new entry was appended; False if the follow-up was
-        deduped (same ``subagent_task_id`` already in session) or carries no
-        content worth persisting.
-        """
-        if not msg.content:
-            return False
-        task_id = msg.metadata.get("subagent_task_id") if isinstance(msg.metadata, dict) else None
-        if task_id and any(
-            m.get("injected_event") == "subagent_result" and m.get("subagent_task_id") == task_id
-            for m in session.messages
-        ):
-            return False
-        session.add_message(
-            "assistant",
-            msg.content,
-            sender_id=msg.sender_id,
-            injected_event="subagent_result",
-            subagent_task_id=task_id,
-        )
-        return True
 
     async def _set_runtime_checkpoint(self, session: Session, payload: dict[str, Any]) -> None:
         """Persist the latest in-flight turn state into session metadata."""
@@ -836,12 +638,7 @@ class AgentLoop:
         on_reasoning_stream: Callable[[str], Awaitable[None]] | None = None,
         on_stream_end: Callable[..., Awaitable[None]] | None = None,
     ) -> OutboundMessage | None:
-        """单次直连调用入口（非 bus 路径）。
-
-        session_id 为 None 时 `_process_message` 会按 `msg.session_key`（即
-        `channel:chat_id`）派生一个稳定 id，保证同一 channel+chat_id 的多轮对话
-        落到同一 session；调用方需要显式会话生命周期管理时请传入 session_id。
-        """
+        """直接执行一轮分析，没有提供会话编号时每次独立创建。"""
         await self._connect_mcp()
         msg = InboundMessage(
             channel=channel, sender_id="user", chat_id=chat_id,

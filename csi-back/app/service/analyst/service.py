@@ -11,16 +11,23 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import uuid
+from weakref import WeakValueDictionary
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import settings
+from app.core.safe_mode import safe_mode
+from app.schemas.agent.agent import AnalysisInvocationRef
+from app.service.analyst.execution import AnalysisExecutionError, RunSuspended, public_failure
+from app.service.analyst.journal import BudgetExceeded, RunJournal
+from app.service.analyst.access import (
+    AUTO, EXTERNAL, AnalysisScope, can_offer_tool, can_read_material, scope, session_filter, workspace_filter,
+)
 from app.models.agent.configs import AgentModelConfigModel, AgentPromptTemplateModel
 from app.models.agent.nanobot import (
     NanobotAgentModel,
@@ -29,7 +36,6 @@ from app.models.agent.nanobot import (
 )
 from app.models.agent.sse_event import (
     NanobotAgentSseEventModel,
-    NanobotAgentSseEventStateModel,
 )
 from app.schemas.agent.nanobot_agent import AgentServiceError
 from app.schemas.agent.runtime_state import NanobotRunDesiredStateEnum
@@ -55,7 +61,8 @@ from app.service.analyst.context import (
 )
 from app.service.analyst.hooks import default_analyst_hooks
 from app.service.analyst.approval_store import AnalystApprovalStore
-from app.service.analyst.event_bus import AnalystEventBus, AnalystEventSubscription
+from app.service.analyst.event_bus import AnalystEventBus, AnalystEventSubscription, EventQueue
+from app.service.analyst.events import PRIVATE_EVENTS, append_event, public_event
 from app.service.analyst.runtime_store import (
     AnalystRuntimeCapacityError,
     AnalystRuntimeStore,
@@ -100,6 +107,8 @@ def _resolve_run_outcome(
     tools_used: list[str],
     stop_reason: AgentStopReasonEnum | None,
     completion: dict[str, Any] | None,
+    write_outcome: str | None = None,
+    formal: bool = False,
 ) -> tuple[NanobotSessionStatusEnum, dict[str, Any], str | None]:
     """根据运行结束原因与可选 submit 判定会话状态与 result 载荷。"""
     completion_received = completion is not None
@@ -121,17 +130,36 @@ def _resolve_run_outcome(
     error_message: str | None = None
     final_status = NanobotSessionStatusEnum.COMPLETED
 
-    if stop_reason in _RUN_FAILURE_STOP_REASONS:
+    task_outcome = "succeeded"
+    if write_outcome == "unknown":
+        task_outcome = "needs_review"
+        error_message = "写入结果尚未确认，请核对业务记录，勿重复执行"
+    elif write_outcome in ("failed", "rejected", "conflict"):
+        task_outcome = "failed"
+        error_message = "必要操作未完成，请查看工具执行记录"
+    elif stop_reason in _RUN_FAILURE_STOP_REASONS:
+        task_outcome = "failed"
+        error_message = (content or "").strip() or f"分析运行异常 {stop_reason}"
+    elif completion_received and (last_submission is None or not last_submission.success):
+        task_outcome = "failed"
+        error_message = (failure_reason or "").strip() or "任务未成功完成"
+    elif (
+        stop_reason != AgentStopReasonEnum.COMPLETED
+        or not (content or "").strip()
+        or (last_submission and last_submission.purpose == "intermediate")
+        or (formal and (not last_submission or not last_submission.report_id))
+    ):
+        task_outcome = "partial" if last_submission and payload else "incomplete"
+        error_message = {
+            AgentStopReasonEnum.MAX_ITERATIONS: "已达到最大迭代次数",
+            AgentStopReasonEnum.EMPTY_FINAL_RESPONSE: "未生成有效回答",
+        }.get(stop_reason, "缺少有效最终成果或结束原因")
+    if task_outcome != "succeeded":
         final_status = NanobotSessionStatusEnum.FAILED
-        error_message = (content or "").strip() or f"Agent 运行异常: {stop_reason}"
-    elif completion_received and completion is not None and not completion.get("success"):
-        final_status = NanobotSessionStatusEnum.FAILED
-        error_message = (
-            str(completion.get("failure_reason") or "").strip() or "任务未成功完成"
-        )
         failure_reason = error_message
-    
+
     result_payload = RunAnalysisResultPayloadSchema(
+        task_outcome=task_outcome,
         success=final_status == NanobotSessionStatusEnum.COMPLETED,
         failure_reason=failure_reason if final_status == NanobotSessionStatusEnum.FAILED else None,
         short_summary=short_summary,
@@ -168,11 +196,8 @@ class AnalystService:
     _sse_lock: asyncio.Lock = asyncio.Lock()
     _sse_event_subscriptions: dict[asyncio.Queue, AnalystEventSubscription] = {}
 
-    # SSE 历史持久化：stream / reasoning_stream 合并缓冲（用于回放，避免逐字 delta 落库）
-    # key=(agent_id, session_id) -> {"delta": str, "last_flush_at": datetime, "created_at": datetime}
     _sse_stream_buffers: dict[tuple[str, str], dict[str, Any]] = {}
-    _sse_reasoning_stream_buffers: dict[tuple[str, str], dict[str, Any]] = {}
-    _sse_persist_lock: asyncio.Lock = asyncio.Lock()
+    _sse_locks: WeakValueDictionary = WeakValueDictionary()
 
     # 当前 Worker 的本地执行句柄；跨实例取消以 NanobotRunModel.desired_state 为准。
     _running_tasks: dict[str, asyncio.Task] = {}
@@ -187,10 +212,6 @@ class AnalystService:
     _memory_backend: MongoMemoryBackend | None = None
     _session_store: MongoSessionStore | None = None
 
-    # stream 合并阈值（用于回放落库；实时 SSE 仍按原样逐条广播）
-    _SSE_STREAM_FLUSH_MAX_CHARS: int = 2048
-    _SSE_STREAM_FLUSH_MAX_MS: int = 200
-
     _MESSAGE_ALLOWED_STATUSES: frozenset[NanobotSessionStatusEnum] = frozenset(
         {
             NanobotSessionStatusEnum.COMPLETED,
@@ -204,163 +225,66 @@ class AnalystService:
     # ------------------------------------------------------------------
 
     @classmethod
-    def _build_sse_state_id(cls, agent_id: str, session_id: str) -> str:
-        return f"{agent_id}:{session_id}"
-
-    @classmethod
-    async def _alloc_sse_seq(cls, agent_id: str, session_id: str) -> int:
-        """为 (agent_id, session_id) 原子分配递增 seq。"""
-        now = datetime.now()
-        collection = NanobotAgentSseEventStateModel.get_motor_collection()
-        updated = await collection.find_one_and_update(
-            {"_id": cls._build_sse_state_id(agent_id, session_id)},
-            {
-                "$inc": {"last_seq": 1},
-                "$set": {"updated_at": now},
-            },
-            upsert=True,
-            return_document=ReturnDocument.AFTER,
-        )
-        return int(updated["last_seq"])
-
-    @classmethod
     async def _persist_sse_event(
-        cls,
-        *,
-        agent_id: str,
-        session_id: str,
-        event: str,
-        data: Any,
-        compressed: bool = False,
+        cls, *, agent_id: str, session_id: str, event: str, data: dict, compressed: bool = False,
     ) -> int | None:
-        """将 SSE 事件写入事件日志（用于回放）。写失败不应影响主流程。"""
+        """持久化与发布共用序号，写入中断由待提交记录或业务投影重试。"""
         try:
-            seq = await cls._alloc_sse_seq(agent_id, session_id)
-            await NanobotAgentSseEventModel(
-                agent_id=agent_id,
-                session_id=session_id,
-                seq=seq,
-                event=event,
-                data=data,
-                compressed=bool(compressed),
-                created_at=datetime.now(),
-            ).insert()
-            return seq
+            owner = get_current_run_id()
+            if owner and not await AnalystRuntimeStore.owns_active_lease(owner, get_current_run_lease_token()):
+                return None
+            return await append_event(agent_id, session_id, event, data, compressed)
         except Exception:
-            logger.exception(
-                f"持久化 SSE 事件失败（已忽略）: agent_id={agent_id} session_id={session_id} event={event}"
-            )
+            logger.exception("分析事件写入失败，会话 {}，事件 {}", session_id, event)
             return None
 
     @classmethod
-    async def _maybe_persist_stream_delta(cls, agent_id: str, data: Any) -> None:
-        """合并 stream delta 后再持久化，避免逐字落库。"""
-        if not isinstance(data, dict):
-            return
-        session_id = str(data.get("session_id") or "").strip()
-        delta = data.get("delta")
-        if not session_id or not isinstance(delta, str) or delta == "":
-            return
-
-        now = datetime.now()
-        key = (agent_id, session_id)
-        async with cls._sse_persist_lock:
-            buf = cls._sse_stream_buffers.get(key)
-            if buf is None:
-                buf = {"delta": "", "created_at": now, "last_flush_at": now}
-                cls._sse_stream_buffers[key] = buf
-            buf["delta"] = str(buf.get("delta") or "") + delta
-
-            elapsed_ms = int((now - buf["last_flush_at"]).total_seconds() * 1000)
-            if len(buf["delta"]) < cls._SSE_STREAM_FLUSH_MAX_CHARS and elapsed_ms < cls._SSE_STREAM_FLUSH_MAX_MS:
-                return
-
-            merged = str(buf.get("delta") or "")
-            buf["delta"] = ""
-            buf["last_flush_at"] = now
-
-        if merged:
-            await cls._persist_sse_event(
-                agent_id=agent_id,
-                session_id=session_id,
-                event="stream",
-                data={**data, "delta": merged},
-                compressed=True,
-            )
+    async def _delayed_flush(cls, key: tuple[str, str]) -> None:
+        """低速输出无后续增量时也能在设定期限内推送首段。"""
+        await asyncio.sleep(settings.NANOBOT_SSE_FLUSH_MS / 1000)
+        await cls._flush_stream_buffer(*key)
 
     @classmethod
     async def _flush_stream_buffer(cls, agent_id: str, session_id: str) -> None:
+        """每个会话串行分配片段和业务事件的序号，其他会话互不阻塞。"""
         key = (agent_id, session_id)
-        async with cls._sse_persist_lock:
-            buf = cls._sse_stream_buffers.get(key)
-            if not buf:
-                return
-            merged = str(buf.get("delta") or "")
-            buf["delta"] = ""
-            buf["last_flush_at"] = datetime.now()
-        if merged:
-            await cls._persist_sse_event(
-                agent_id=agent_id,
-                session_id=session_id,
-                event="stream",
-                data={"agent_id": agent_id, "session_id": session_id, "delta": merged},
-                compressed=True,
-            )
+        async with cls._sse_locks.setdefault(key, asyncio.Lock()):
+            await cls._emit_buffer(key)
 
     @classmethod
-    async def _maybe_persist_reasoning_stream_delta(cls, agent_id: str, data: Any) -> None:
-        """合并 reasoning_stream delta 后再持久化，避免逐字落库。"""
-        if not isinstance(data, dict):
+    async def _emit_buffer(cls, key: tuple[str, str]) -> None:
+        """持有会话锁时清空合并片段并取消尚未触发的定时器。"""
+        buffer = cls._sse_stream_buffers.pop(key, None)
+        if not buffer:
             return
-        session_id = str(data.get("session_id") or "").strip()
-        delta = data.get("delta")
-        if not session_id or not isinstance(delta, str) or delta == "":
-            return
-
-        now = datetime.now()
-        key = (agent_id, session_id)
-        async with cls._sse_persist_lock:
-            buf = cls._sse_reasoning_stream_buffers.get(key)
-            if buf is None:
-                buf = {"delta": "", "created_at": now, "last_flush_at": now}
-                cls._sse_reasoning_stream_buffers[key] = buf
-            buf["delta"] = str(buf.get("delta") or "") + delta
-
-            elapsed_ms = int((now - buf["last_flush_at"]).total_seconds() * 1000)
-            if len(buf["delta"]) < cls._SSE_STREAM_FLUSH_MAX_CHARS and elapsed_ms < cls._SSE_STREAM_FLUSH_MAX_MS:
+        task = buffer["timer"]
+        if task is not asyncio.current_task():
+            task.cancel()
+        # 订阅或新代次也能触发冲刷，此时当前协程不一定持有原片段的租约。
+        owner, lease = buffer.get("owner"), buffer.get("lease")
+        if owner and (owner != get_current_run_id() or lease != get_current_run_lease_token()):
+            if not await AnalystRuntimeStore.owns_active_lease(owner, lease):
                 return
-
-            merged = str(buf.get("delta") or "")
-            buf["delta"] = ""
-            buf["last_flush_at"] = now
-
-        if merged:
-            await cls._persist_sse_event(
-                agent_id=agent_id,
-                session_id=session_id,
-                event="reasoning_stream",
-                data={**data, "delta": merged},
-                compressed=True,
-            )
+        await cls._emit_event(key, "stream", buffer["data"])
 
     @classmethod
-    async def _flush_reasoning_stream_buffer(cls, agent_id: str, session_id: str) -> None:
-        key = (agent_id, session_id)
-        async with cls._sse_persist_lock:
-            buf = cls._sse_reasoning_stream_buffers.get(key)
-            if not buf:
-                return
-            merged = str(buf.get("delta") or "")
-            buf["delta"] = ""
-            buf["last_flush_at"] = datetime.now()
-        if merged:
-            await cls._persist_sse_event(
-                agent_id=agent_id,
-                session_id=session_id,
-                event="reasoning_stream",
-                data={"agent_id": agent_id, "session_id": session_id, "delta": merged},
-                compressed=True,
-            )
+    async def _emit_event(cls, key: tuple[str, str], event: str, data: dict, *, persist=True) -> bool:
+        """先提交事件再发送通知。通知失败不影响其他实例的定期对账。"""
+        agent_id, session_id = key
+        seq = None
+        if persist:
+            seq = await cls._persist_sse_event(agent_id=agent_id, session_id=session_id, event=event,
+                                               data=data, compressed=event == "stream")
+            if seq is None:
+                return False
+        for queue in list(cls._sse_subscribers.get(key, ())):
+            if queue.replaying:
+                continue
+            if seq is None or type(seq) is not int or seq == queue.last_seq + 1:
+                queue.offer({"event": event, "id": seq, "data": data})
+        if persist:
+            await AnalystEventBus.publish(agent_id=agent_id, session_id=session_id, event=event, data=None, seq=seq)
+        return True
 
     @classmethod
     def _get_memory_backend(cls) -> MongoMemoryBackend:
@@ -393,35 +317,28 @@ class AnalystService:
 
     @classmethod
     async def _load_replay_events(
-        cls,
-        agent_id: str,
-        session_id: str,
-        *,
-        limit: int | None = None,
-        offset: int = 0,
+        cls, agent_id: str, session_id: str, *, limit: int | None = None, offset: int = 0,
+        after_seq: int | None = None, before_seq: int | None = None, through_seq: int | None = None,
     ) -> list[NanobotAgentSseEventModel]:
-        filt = {"agent_id": agent_id, "session_id": session_id}
-        if offset == 0 and limit is None:
-            return await NanobotAgentSseEventModel.find(filt).sort("+seq").to_list()
-
-        total = await NanobotAgentSseEventModel.find(filt).count()
-        if limit is None:
-            take = max(0, total - offset)
-            if take == 0:
-                return []
-            return await NanobotAgentSseEventModel.find(filt).sort("+seq").limit(take).to_list()
-
-        skip = max(0, total - offset - limit)
-        take = max(0, min(limit, total - offset))
-        if take == 0:
-            return []
-        return (
-            await NanobotAgentSseEventModel.find(filt)
-            .sort("+seq")
-            .skip(skip)
-            .limit(take)
-            .to_list()
-        )
+        """先固定回放上界，再按不可变序号取页，旧版仍可从末尾跳过若干条。"""
+        query = {"agent_id": agent_id, "session_id": session_id, "event": {"$nin": list(PRIVATE_EVENTS)}}
+        bounds = {}
+        if after_seq is not None:
+            bounds["$gt"] = after_seq
+        if before_seq is not None:
+            bounds["$lt"] = before_seq
+        if through_seq is not None:
+            bounds["$lte"] = through_seq
+        if bounds:
+            query["seq"] = bounds
+        ascending = after_seq is not None
+        cursor = NanobotAgentSseEventModel.find(query).sort("+seq" if ascending else "-seq")
+        if offset:
+            cursor = cursor.skip(offset)
+        if limit is not None:
+            cursor = cursor.limit(limit)
+        events = await cursor.to_list()
+        return events if ascending else events[::-1]
 
     @classmethod
     async def _latest_persisted_sse_seq(
@@ -432,7 +349,7 @@ class AnalystService:
         """读取 MongoDB 中该会话已持久化的最大事件序号。"""
         rows = (
             await NanobotAgentSseEventModel.find(
-                {"agent_id": agent_id, "session_id": session_id}
+                {"agent_id": agent_id, "session_id": session_id, "event": {"$nin": list(PRIVATE_EVENTS)}}
             )
             .sort("-seq")
             .limit(1)
@@ -450,7 +367,8 @@ class AnalystService:
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         """SSE 事件库为空时，从 NanobotSessionModel 合成可回放事件（如 TTL 过期后的旧会话）。"""
-        session = await NanobotSessionModel.find_one({"_id": session_id})
+        session = await NanobotSessionModel.find_one({"_id": session_id, "agent_id": agent_id,
+                                                       **session_filter(require_read=True)})
         if session is None:
             return []
 
@@ -462,12 +380,9 @@ class AnalystService:
             else str(session.status or "unknown")
         )
         payloads: list[dict[str, Any]] = []
-        seq = 0
 
         def add(event: str, data: dict[str, Any]) -> None:
-            nonlocal seq
-            seq += 1
-            payloads.append({"event": event, "data": data, "id": seq})
+            payloads.append({"event": event, "data": public_event(event, data), "id": None})
 
         prompt = str(session.user_prompt or "").strip()
         if prompt:
@@ -533,67 +448,85 @@ class AnalystService:
 
     @classmethod
     async def subscribe(
-        cls,
-        agent_id: str,
-        session_id: str,
-        *,
-        limit: int | None = None,
-        offset: int = 0,
-    ) -> asyncio.Queue:
-        """前端订阅某次会话的事件流；返回一个 per-subscriber 的 Queue。"""
+        cls, agent_id: str, session_id: str, *, limit: int | None = None, offset: int = 0,
+        after_seq: int | None = None, before_seq: int | None = None, through_seq: int | None = None,
+        cursor_mode: bool = False,
+    ) -> EventQueue:
+        """先检查会话范围，再固定上界，把历史页与实时流在同一序号处交接。
+
+        Args:
+            agent_id: 引擎编号。
+            session_id: 会话编号。
+            limit: 旧分页大小或新游标页大小。
+            offset: 仅供旧版倒序分页。
+            after_seq: 断线前已确认的最后序号。
+            before_seq: 向前翻页的排他起点。
+            through_seq: 首次回放的固定上界。
+            cursor_mode: 发送明确的回放边界和过期快照。
+
+        Returns:
+            消费者独立的有界事件队列。
+        """
         session_id = str(session_id or "").strip()
-        if not session_id:
-            raise AgentServiceError(
-                status_codes.INVALID_ARGUMENT, "订阅 SSE 必须提供 session_id"
-            )
-        session = await NanobotSessionModel.find_one(
-            {"_id": session_id, "agent_id": agent_id}
+        if not session_id or (after_seq is not None and before_seq is not None):
+            raise AgentServiceError(status_codes.INVALID_ARGUMENT, "会话编号或回放游标无效")
+        session = await NanobotSessionModel.find_one({
+            "_id": session_id, "agent_id": agent_id, **session_filter(require_read=True),
+        })
+        if not session or not await can_read_material(session):
+            raise AgentServiceError(status_codes.NOT_FOUND_SESSION, "分析会话不可见")
+        key = (agent_id, session_id)
+        queue = EventQueue()
+        subscription = await AnalystEventBus.prepare_subscription(agent_id, session_id, queue)
+        await cls._flush_stream_buffer(*key)
+        upper = await cls._latest_persisted_sse_seq(*key)
+        if through_seq is not None and before_seq is not None:
+            upper = min(upper, through_seq)
+        expired = False
+        if after_seq:
+            first = await cls._load_replay_events(*key, after_seq=0, through_seq=upper, limit=1)
+            expired = not first or after_seq < first[0].seq - 1 or after_seq > upper
+        if cursor_mode:
+            limit = min(limit or 80, queue.maxsize - 3)
+        events = [] if expired else await cls._load_replay_events(
+            *key, limit=limit + 1 if cursor_mode else limit, offset=offset,
+            after_seq=after_seq, before_seq=before_seq, through_seq=upper,
         )
-        if session is None:
-            raise AgentServiceError(
-                status_codes.NOT_FOUND_SESSION,
-                f"会话不存在或不属于该 Agent: session_id={session_id}",
-            )
-        queue: asyncio.Queue = asyncio.Queue()
-        event_subscription = await AnalystEventBus.prepare_subscription(
-            agent_id, session_id, queue
-        )
-        replay_max_seq = 0
-        persisted_max_seq = 0
-        try:
-            await cls._flush_stream_buffer(agent_id, session_id)
-            await cls._flush_reasoning_stream_buffer(agent_id, session_id)
-            events = await cls._load_replay_events(
-                agent_id, session_id, limit=limit, offset=offset
-            )
-            if events:
-                for ev in events:
-                    queue.put_nowait({"event": ev.event, "data": ev.data, "id": ev.seq})
-                    replay_max_seq = max(replay_max_seq, int(ev.seq or 0))
+        more = bool(cursor_mode and len(events) > limit)
+        if more:
+            events = events[:limit] if after_seq is not None else events[-limit:]
+        items = [{"event": e.event, "data": public_event(e.event, e.data), "id": e.seq} for e in events]
+        if (not upper or expired) and not before_seq and not offset:
+            if cursor_mode:
+                items.append({"event": "snapshot", "data": {
+                    "session_id": session_id, "agent_id": agent_id, "through_seq": upper,
+                    "status": getattr(session.status, "value", session.status),
+                    "run_id": session.active_run_id or session.last_run_id,
+                    "user_prompt": session.user_prompt, "todos": session.todos,
+                    "pending_approval": session.pending_approval, "result": session.result,
+                    "error": session.error_message, "expired": expired,
+                }})
             else:
-                fallback = await cls._build_session_fallback_replay(
-                    agent_id, session_id, limit=limit, offset=offset
-                )
-                for payload in fallback:
-                    queue.put_nowait(payload)
-            persisted_max_seq = await cls._latest_persisted_sse_seq(
-                agent_id,
-                session_id,
-            )
-        except Exception:
-            logger.exception(
-                f"回放 SSE 历史失败（已忽略）: agent_id={agent_id} session_id={session_id}"
-            )
+                items = await cls._build_session_fallback_replay(*key, limit=limit, offset=offset)
+        if cursor_mode:
+            items.append({"event": "replay_end", "data": {
+                "through_seq": upper, "first_seq": events[0].seq if events else None,
+                "has_older": more and after_seq is None, "catching_up": more and after_seq is not None,
+            }})
+        # 重连追赶多页时，由实时对账从本页末尾继续取。历史翻页本身不订阅实时流。
+        queue.last_seq = events[-1].seq if more and after_seq is not None else upper
+        queue.replaying = len(items) > queue.maxsize
+        for item in items[:queue.maxsize]:
+            queue.put_nowait(item)
+        queue.peak = queue.qsize()
+        if cursor_mode and before_seq is not None:
+            return queue
         async with cls._sse_lock:
-            cls._sse_subscribers.setdefault((agent_id, session_id), []).append(queue)
-            if event_subscription is not None:
-                cls._sse_event_subscriptions[queue] = event_subscription
-        if event_subscription is not None:
-            AnalystEventBus.start_subscription(
-                event_subscription,
-                replay_max_seq=replay_max_seq,
-                persisted_max_seq=persisted_max_seq,
-            )
+            cls._sse_subscribers.setdefault(key, []).append(queue)
+            if subscription is not None:
+                cls._sse_event_subscriptions[queue] = subscription
+        if subscription is not None:
+            AnalystEventBus.start_subscription(subscription, items[queue.maxsize:])
         return queue
 
     @classmethod
@@ -618,74 +551,41 @@ class AnalystService:
 
     @classmethod
     async def broadcast_sse(
-        cls, agent_id: str, event: str, data: Any, *, persist: bool = True
-    ) -> None:
-        """把一条事件广播给订阅了该 (agent_id, session_id) 的 SSE 队列。
-
-        persist=False 时仅推送给当前在线订阅者，不写 `nanobot_agent_sse_events`（用于审批
-        已决等对「首条已持久化事件」的就地补丁后的实时刷新）。
-        """
-        current_run = get_current_run_id()
-        if current_run and cls._owned_run_leases.get(current_run) != get_current_run_lease_token():
-            logger.warning(
-                "忽略已失租 Run 的 SSE 事件: run_id={} event={}",
-                current_run,
-                event,
-            )
-            return
-        payload = {"event": event, "data": data}
-        session_key: str | None = None
-        persisted_seq: int | None = None
-        if isinstance(data, dict):
-            sid = str(data.get("session_id") or "").strip()
-            if sid:
-                session_key = sid
-        if persist:
+        cls, agent_id: str, event: str, data: Any, *, persist: bool = True, first_delta: bool = False,
+    ) -> bool:
+        """合并短正文，状态、工具、审批和终态优先发送，不传播内部调试事件。"""
+        if event in PRIVATE_EVENTS or not isinstance(data, dict) or not data.get("session_id"):
+            return False
+        run_id = get_current_run_id()
+        if run_id and cls._owned_run_leases.get(run_id) != get_current_run_lease_token():
+            return False
+        key = (agent_id, data["session_id"])
+        data = public_event(event, {**data, **({"run_id": run_id} if run_id else {})})
+        async with cls._sse_locks.setdefault(key, asyncio.Lock()):
             if event == "stream":
-                if session_key:
-                    persisted_seq = await cls._alloc_sse_seq(agent_id, session_key)
-                await cls._maybe_persist_stream_delta(agent_id, data)
-            elif event == "reasoning_stream":
-                if session_key:
-                    persisted_seq = await cls._alloc_sse_seq(agent_id, session_key)
-                await cls._maybe_persist_reasoning_stream_delta(agent_id, data)
-            else:
-                if isinstance(data, dict) and data.get("session_id"):
-                    persisted_seq = await cls._persist_sse_event(
-                        agent_id=agent_id,
-                        session_id=str(data.get("session_id")),
-                        event=event,
-                        data=data,
-                        compressed=False,
-                    )
-        if not session_key:
-            logger.warning(
-                f"SSE 广播缺少 session_id，已跳过实时推送: agent={agent_id} event={event}"
-            )
-            return
-        payload["id"] = persisted_seq
-        published = await AnalystEventBus.publish(
-            agent_id=agent_id,
-            session_id=session_key,
-            event=event,
-            data=data,
-            seq=persisted_seq,
-        )
-        async with cls._sse_lock:
-            subs = list(cls._sse_subscribers.get((agent_id, session_key), []))
-            if published:
-                subs = [
-                    queue
-                    for queue in subs
-                    if queue not in cls._sse_event_subscriptions
-                ]
-        for queue in subs:
-            try:
-                queue.put_nowait(payload)
-            except asyncio.QueueFull:
-                logger.warning(
-                    f"SSE 队列已满丢弃事件: agent={agent_id} session={session_key} event={event}"
-                )
+                delta = data.get("delta")
+                if not isinstance(delta, str) or not delta:
+                    return False
+                old = cls._sse_stream_buffers.get(key)
+                lease = get_current_run_lease_token()
+                if old and (old["data"].get("run_id") != data.get("run_id") or old.get("lease") != lease):
+                    await cls._emit_buffer(key)
+                    old = None
+                if old:
+                    old["data"]["delta"] += delta
+                else:
+                    old = cls._sse_stream_buffers[key] = {
+                        "data": data, "owner": run_id, "lease": lease,
+                        "timer": asyncio.create_task(
+                            cls._flush_stream_buffer(*key) if first_delta else cls._delayed_flush(key),
+                            name="合并分析正文",
+                        ),
+                    }
+                if len(old["data"]["delta"]) >= settings.NANOBOT_SSE_FLUSH_CHARS:
+                    await cls._emit_buffer(key)
+                return True
+            await cls._emit_buffer(key)
+            return await cls._emit_event(key, event, data, persist=persist)
 
     @classmethod
     async def submit_approval(
@@ -708,7 +608,7 @@ class AnalystService:
         )
 
     # ------------------------------------------------------------------
-    # build_bot：拉配置 + 构造 provider + Nanobot
+    # 在本次运行内解析或恢复配置并装配分析引擎
     # ------------------------------------------------------------------
 
     @classmethod
@@ -716,8 +616,17 @@ class AnalystService:
         cls,
         agent: NanobotAgentModel,
         workspace: NanobotWorkspaceModel,
+        *, run=None, actor: AnalysisScope | None = None,
     ) -> Nanobot:
         """按 Agent/Workspace 配置装配 Nanobot（不创建会话文档）。"""
+        from app.service.analyst.snapshot import digest, freeze_inputs, restore_inputs
+
+        if actor:
+            agent = agent.model_copy(update={
+                "tools": [name for name in agent.tools if can_offer_tool(actor, name)],
+                "mcp_servers": agent.mcp_servers if actor.allows(EXTERNAL) and run.protocol_version == 2 else [],
+            })
+        agent, frozen = await restore_inputs(run, agent, workspace)
         model_cfg = await AgentModelConfigModel.find_one({"_id": agent.model_config_id})
         if model_cfg is None:
             raise AgentServiceError(
@@ -725,10 +634,14 @@ class AnalystService:
                 f"Agent 绑定的模型配置不存在: {agent.model_config_id}",
             )
 
-        prompt_tpl = await AgentPromptTemplateModel.find_one(
+        if frozen:
+            if digest(model_cfg.base_url) != frozen["endpoint_hash"]:
+                raise AnalysisExecutionError("模型接入地址已变化，请显式重新分析")
+            model_cfg = model_cfg.model_copy(update={"model": frozen["model"]})
+        prompt_tpl = None if frozen else await AgentPromptTemplateModel.find_one(
             {"_id": agent.prompt_template_id}
         )
-        if prompt_tpl is None:
+        if not frozen and prompt_tpl is None:
             raise AgentServiceError(
                 status_codes.NOT_FOUND_TEMPLATE,
                 f"Agent 绑定的提示词模板不存在: {agent.prompt_template_id}",
@@ -772,48 +685,70 @@ class AnalystService:
                 ),
             )
 
-        mcp_subset: dict[str, dict] = {}
+        if frozen:
+            provider.generation = GenerationSettings(**frozen["generation"])
+
+        from app.service.nanobot.config.schema import MCPServerConfig
+
+        mcp_subset = {}
         for server_name in agent.mcp_servers:
             if server_name in (workspace.enabled_mcp_servers or {}):
-                mcp_subset[server_name] = workspace.enabled_mcp_servers[server_name]
-
-        always_skills_content = await SkillService.load_always_content(
-            list(agent.skills or []),
-            list(workspace.enabled_skills or []),
-        )
-        metas = await SkillService.list_enabled_for_agent(
-            list(agent.skills or []),
-            list(workspace.enabled_skills or []),
-        )
-        exclude_always = {m.skill_id for m in metas if m.always}
-        skills_summary = await SkillService.build_summary(
-            list(agent.skills or []),
-            list(workspace.enabled_skills or []),
-            exclude_skill_ids=exclude_always,
-        )
+                config = MCPServerConfig.model_validate(workspace.enabled_mcp_servers[server_name])
+                if config.read_only_tools:
+                    mcp_subset[server_name] = config
 
         prompt_repo = AgentPromptRepository()
-        prompt_ids = list(agent.agent_builtin_prompt_ids)
-        if prompt_ids:
-            jinja_ctx = await prompt_repo.resolve_builtin_render_context(
-                prompt_ids,
-                channel="cli",
-                skills_summary=skills_summary,
-                max_iterations=AgentDefaults().max_tool_iterations,
-            )
-            builtin_sections = await prompt_repo.render_many_by_ids(
-                prompt_ids,
-                **jinja_ctx,
-            )
+        if frozen:
+            prompt_repo.frozen = frozen["internal"]
+            always_skills_content = frozen["always"]
+            skills_summary = frozen["summary"]
+            builtin_sections = frozen["builtin"]
         else:
-            builtin_sections = []
+            always_skills_content = await SkillService.load_always_content(
+                list(agent.skills or []),
+                list(workspace.enabled_skills or []),
+            )
+            metas = await SkillService.list_enabled_for_agent(
+                list(agent.skills or []),
+                list(workspace.enabled_skills or []),
+            )
+            exclude_always = {m.skill_id for m in metas if m.always}
+            skills_summary = await SkillService.build_summary(
+                list(agent.skills or []),
+                list(workspace.enabled_skills or []),
+                exclude_skill_ids=exclude_always,
+            )
+
+            prompt_ids = list(agent.agent_builtin_prompt_ids)
+            if prompt_ids:
+                jinja_ctx = await prompt_repo.resolve_builtin_render_context(
+                    prompt_ids,
+                    channel="cli",
+                    skills_summary=skills_summary,
+                    max_iterations=AgentDefaults().max_tool_iterations,
+                )
+                builtin_sections = await prompt_repo.render_many_by_ids(
+                    prompt_ids,
+                    **jinja_ctx,
+                )
+            else:
+                builtin_sections = []
+            if run and run.protocol_version == 2:
+                await prompt_repo.warm_internal_templates()
+                prompt_repo.frozen = dict(prompt_repo._name_cache)
+
+        from app.service.analyst.execution import AnalystToolExecutor
+        from app.service.studio_metrics import record_call
 
         bot = Nanobot.from_components(
+            tool_executor=AnalystToolExecutor(workspace_id=agent.workspace_id),
+            record_call=record_call,
             agent_id=agent.id,
             workspace_id=agent.workspace_id,
             provider=provider,
             memory_backend=cls._get_memory_backend(),
-            session_store=cls._get_session_store(),
+            session_store=MongoSessionStore(run.id, run.lease_token, AnalystRuntimeStore.owns_active_lease)
+            if run else cls._get_session_store(),
             workspace=_agent_sandbox_dir(agent.workspace_id, agent.id),
             model=model_cfg.model,
             dream_config=DreamConfig(),
@@ -825,100 +760,45 @@ class AnalystService:
             skills_summary=skills_summary,
         )
 
-        for tool in build_business_tools(agent.tools):
+        enabled = set(getattr(workspace, "enabled_tools", ()))
+        for tool in build_business_tools([name for name in agent.tools if name in enabled]):
             bot.loop.tools.register(tool)
-        bot.loop.tools.register(SubmitTaskResultTool())
+        if run and (enabled.intersection(agent.tools) or mcp_subset):
+            from app.service.analyst.artifacts import ReadArtifactTool, store_text
+
+            bot.loop.tools.register(ReadArtifactTool())
+            bot.loop.runner.artifact_writer = store_text
+        submit = SubmitTaskResultTool()
+        submit.formal = bool(run and run.task_id)
+        bot.loop.tools.register(submit)
+        if submit.formal:
+            bot.loop.completion_tool_names = frozenset({submit.name})
 
         system_suffix_parts: list[str] = []
-        if prompt_tpl.system_prompt and prompt_tpl.system_prompt.strip():
-            system_suffix_parts.append(prompt_tpl.system_prompt.strip())
-        system_suffix_parts.append(TASK_SUBMIT_GUIDANCE)
+        system_prompt = frozen["template"]["system_prompt"] if frozen else prompt_tpl.system_prompt
+        if system_prompt and system_prompt.strip():
+            system_suffix_parts.append(system_prompt.strip())
+        if submit.formal:
+            from app.service.analyst.reports import FORMAL_GUIDANCE
+
+            system_suffix_parts.append(FORMAL_GUIDANCE)
+        else:
+            system_suffix_parts.append(TASK_SUBMIT_GUIDANCE)
         bot.loop.context.extra_system_suffix = "\n\n".join(system_suffix_parts)
 
+        if run and run.protocol_version == 2:
+            try:
+                files = await freeze_inputs(
+                    run=run, agent=agent, workspace=workspace, model=model_cfg, template=prompt_tpl,
+                    bot=bot, internal=prompt_repo.frozen, summary=skills_summary, mcp=mcp_subset, previous=frozen,
+                )
+                skill = bot.loop.tools.get("use_skill")
+                if skill:
+                    skill.frozen_files = files
+            except BaseException:
+                await bot.close()
+                raise
         return bot
-
-    @classmethod
-    async def build_bot(
-        cls,
-        agent: NanobotAgentModel,
-        workspace: NanobotWorkspaceModel,
-    ) -> tuple[Nanobot, str]:
-        """构造本次 /start 的 Nanobot，并分配新的 session_id。"""
-        session_id = generate_id(f"session:{agent.id}:{datetime.now().isoformat()}")
-        now = datetime.now()
-        await NanobotSessionModel(
-            id=session_id,
-            agent_id=agent.id,
-            workspace_id=agent.workspace_id,
-            metadata={},
-            last_consolidated_seq=0,
-            status=NanobotSessionStatusEnum.IDLE,
-            steps=[],
-            todos=[],
-            pending_approval=None,
-            result=None,
-            user_prompt=None,
-            error_message=None,
-            started_at=None,
-            finished_at=None,
-            created_at=now,
-            updated_at=now,
-        ).insert()
-
-        bot = await cls._assemble_bot(agent, workspace)
-        return bot, session_id
-
-    @classmethod
-    async def _launch_background_run(
-        cls,
-        *,
-        agent_id: str,
-        session_id: str,
-        bot: Nanobot,
-        user_prompt: str,
-        context: dict[str, Any],
-        auto_approve: bool = False,
-    ) -> None:
-        from app.service.analyst.hitl import HitlService
-
-        await HitlService.clear_session(session_id)
-        cls._cancel_reasons.pop(session_id, None)
-
-        async with cls._bots_lock:
-            cls._bots[session_id] = bot
-
-        task = asyncio.create_task(
-            cls.run_analysis(
-                agent_id=agent_id,
-                session_id=session_id,
-                bot=bot,
-                user_prompt=user_prompt,
-                context=context,
-                auto_approve=auto_approve,
-            ),
-            name=f"analyst-run:{agent_id}:{session_id}",
-        )
-        async with cls._task_lock:
-            cls._running_tasks[session_id] = task
-
-        await cls.broadcast_sse(
-            agent_id,
-            "user_message",
-            {
-                "agent_id": agent_id,
-                "session_id": session_id,
-                "content": user_prompt,
-            },
-        )
-        await cls.broadcast_sse(
-            agent_id,
-            "status",
-            {
-                "agent_id": agent_id,
-                "session_id": session_id,
-                "status": NanobotSessionStatusEnum.RUNNING.value,
-            },
-        )
 
     # ------------------------------------------------------------------
     # /agent/start：启动分析任务
@@ -932,23 +812,32 @@ class AnalystService:
         context: dict[str, Any] | None = None,
         auto_approve: bool = False,
         initiator_user_id: str | None = None,
-    ) -> str:
-        """持久化投递首轮 Run 并立即返回 session_id。"""
-        agent = await NanobotAgentModel.find_one({"_id": agent_id})
+        dispatch: dict | None = None,
+    ) -> AnalysisInvocationRef:
+        """创建会话和第一代运行，直接返回本次投递引用。"""
+        agent = await NanobotAgentModel.find_one({"_id": agent_id, **workspace_filter("workspace_id")})
         if agent is None:
             raise AgentServiceError(
                 status_codes.NOT_FOUND_AGENT, f"Agent 不存在: {agent_id}"
             )
-        workspace = await NanobotWorkspaceModel.find_one({"_id": agent.workspace_id})
+        actor = scope.get()
+        if actor:
+            initiator_user_id = actor.user_id
+            auto_approve = bool(auto_approve and actor.allows(AUTO))
+        workspace = await NanobotWorkspaceModel.find_one({"_id": agent.workspace_id, **workspace_filter()})
         if workspace is None:
             raise AgentServiceError(
                 status_codes.NOT_FOUND_WORKSPACE,
                 f"Agent 所属工作区不存在: {agent.workspace_id}",
             )
+        dispatch = dispatch or {}
+        if dispatch.get("workspace_id", workspace.id) != workspace.id:
+            raise AgentServiceError(status_codes.CONFLICT_STATE, "调查工作区已变化")
+        auto_approve = bool(auto_approve and set(workspace.auto_approve_tools).intersection(agent.tools, workspace.enabled_tools))
 
         now = datetime.now()
-        session_id = generate_id(f"session:{agent.id}:{now.isoformat()}")
-        run_id = generate_id(f"run:{session_id}:1:{uuid.uuid4()}")
+        session_id = generate_id(f"session:{agent.id}:{dispatch.get('run_id') or now.isoformat()}")
+        run_id = dispatch.get("run_id") or generate_id(f"run:{session_id}:1:{uuid.uuid4()}")
         session = NanobotSessionModel(
             id=session_id,
             agent_id=agent.id,
@@ -958,6 +847,11 @@ class AnalystService:
             active_run_id=run_id,
             active_run_lease_token=None,
             run_generation=1,
+            owner_user_id=initiator_user_id,
+            task_id=dispatch.get("task_id"), required_permissions=dispatch.get("required_permissions", []),
+            transfer_report_id=(dispatch.get("transfer") or {}).get("report_id"),
+            source_report_ids=dispatch.get("source_report_ids", []),
+            safe_mode=safe_mode.get(),
             initiator_user_id=initiator_user_id,
             status=NanobotSessionStatusEnum.RUNNING,
             steps=[],
@@ -980,7 +874,7 @@ class AnalystService:
                 workspace_id=workspace.id,
                 generation=1,
                 user_prompt=user_prompt,
-                context=context,
+                context=context, dispatch=dispatch,
                 auto_approve=auto_approve,
                 initiator_user_id=initiator_user_id,
             )
@@ -1022,8 +916,13 @@ class AnalystService:
                 "session_id": session_id,
                 "run_id": run_id,
                 "status": NanobotSessionStatusEnum.RUNNING.value,
+                "queued": True,
             },
         )
+        if dispatch.get("task_id"):
+            from app.service.analyst.investigation import project_current_task
+
+            await project_current_task(run_id)
         if not await AnalystRuntimeStore.activate_queued(run_id):
             await AnalystRuntimeStore.abandon_queued(run_id, "Run 投递激活失败")
             await cls.finalize_persistent_run(
@@ -1044,7 +943,11 @@ class AnalystService:
         logger.info(
             f"启动 agent 成功: agent_id={agent_id} session_id={session_id}"
         )
-        return session_id
+        return AnalysisInvocationRef(
+            agent_id=agent_id, session_id=session_id, run_id=run_id,
+            task_id=dispatch.get("task_id"),
+            approval_policy="auto_all" if auto_approve else dispatch.get("approval_policy", "manual"),
+        )
 
     # ------------------------------------------------------------------
     # /agent/message：已结束会话续聊
@@ -1085,7 +988,8 @@ class AnalystService:
         context: dict[str, Any] | None = None,
         auto_approve: bool = False,
         initiator_user_id: str | None = None,
-    ) -> str:
+        dispatch: dict | None = None,
+    ) -> AnalysisInvocationRef:
         """向已结束会话原子投递下一代持久化 Run。"""
         session_id = str(session_id or "").strip()
         if not session_id:
@@ -1093,29 +997,42 @@ class AnalystService:
                 status_codes.INVALID_ARGUMENT, "session_id 不能为空"
             )
 
-        sess = await NanobotSessionModel.find_one({"_id": session_id})
+        sess = await NanobotSessionModel.find_one({"_id": session_id, **session_filter()})
         if sess is None or sess.agent_id != agent_id:
             raise AgentServiceError(
                 status_codes.NOT_FOUND_AGENT,
                 f"会话不存在或不属于该 Agent: session_id={session_id}",
             )
 
+        if getattr(sess, "transfer_report_id", None):
+            raise AgentServiceError(status_codes.CONFLICT_STATE, "独立写入审批不可续聊")
         cls._validate_session_for_message(sess)
 
-        agent = await NanobotAgentModel.find_one({"_id": agent_id})
+        agent = await NanobotAgentModel.find_one({"_id": agent_id, **workspace_filter("workspace_id")})
         if agent is None:
             raise AgentServiceError(
                 status_codes.NOT_FOUND_AGENT, f"Agent 不存在: {agent_id}"
             )
-        workspace = await NanobotWorkspaceModel.find_one({"_id": agent.workspace_id})
+        actor = scope.get()
+        if actor:
+            initiator_user_id = actor.user_id
+            auto_approve = bool(auto_approve and actor.allows(AUTO))
+        workspace = await NanobotWorkspaceModel.find_one({"_id": agent.workspace_id, **workspace_filter()})
         if workspace is None:
             raise AgentServiceError(
                 status_codes.NOT_FOUND_WORKSPACE,
                 f"Agent 所属工作区不存在: {agent.workspace_id}",
             )
+        dispatch = dispatch or {}
+        if dispatch.get("workspace_id", workspace.id) != workspace.id:
+            raise AgentServiceError(status_codes.CONFLICT_STATE, "调查工作区已变化")
+        auto_approve = bool(auto_approve and set(workspace.auto_approve_tools).intersection(agent.tools, workspace.enabled_tools))
 
         generation = int(sess.run_generation or 0) + 1
-        run_id = generate_id(
+        if getattr(sess, "task_id", None) != dispatch.get("task_id"):
+            raise AgentServiceError(status_codes.CONFLICT_STATE, "续聊与原任务不一致")
+        dispatch["previous_run_id"] = getattr(sess, "last_run_id", None)
+        run_id = dispatch.get("run_id") or generate_id(
             f"run:{session_id}:{generation}:{uuid.uuid4()}"
         )
         try:
@@ -1126,7 +1043,7 @@ class AnalystService:
                 workspace_id=workspace.id,
                 generation=generation,
                 user_prompt=user_prompt,
-                context=context,
+                context=context, dispatch=dispatch,
                 auto_approve=auto_approve,
                 initiator_user_id=initiator_user_id,
             )
@@ -1148,7 +1065,7 @@ class AnalystService:
             ) from exc
 
         now = datetime.now()
-        session_filter: dict[str, Any] = {
+        generation_filter: dict[str, Any] = {
                 "_id": session_id,
                 "agent_id": agent_id,
                 "active_run_id": None,
@@ -1156,19 +1073,24 @@ class AnalystService:
         }
         previous_generation = int(sess.run_generation or 0)
         if previous_generation:
-            session_filter["run_generation"] = previous_generation
+            generation_filter["run_generation"] = previous_generation
         else:
-            session_filter["$or"] = [
+            generation_filter["$or"] = [
                 {"run_generation": 0},
                 {"run_generation": {"$exists": False}},
             ]
+        inherited = {key: {"$each": dispatch[key]} for key in ("required_permissions", "source_report_ids")
+                     if dispatch.get(key)}
         update = await NanobotSessionModel.get_motor_collection().update_one(
-            session_filter,
+            generation_filter,
             {
+                **({"$addToSet": inherited} if inherited else {}),
                 "$set": {
                     "active_run_id": run_id,
                     "active_run_lease_token": None,
                     "run_generation": generation,
+                    "projection_seq": 0,
+                    "safe_mode": safe_mode.get() and getattr(sess, "safe_mode", False),
                     "initiator_user_id": initiator_user_id,
                     "status": NanobotSessionStatusEnum.RUNNING.value,
                     "user_prompt": user_prompt,
@@ -1208,8 +1130,13 @@ class AnalystService:
                 "session_id": session_id,
                 "run_id": run_id,
                 "status": NanobotSessionStatusEnum.RUNNING.value,
+                "queued": True,
             },
         )
+        if dispatch.get("task_id"):
+            from app.service.analyst.investigation import project_current_task
+
+            await project_current_task(run_id)
         if not await AnalystRuntimeStore.activate_queued(run_id):
             await AnalystRuntimeStore.abandon_queued(run_id, "Run 投递激活失败")
             await cls.finalize_persistent_run(
@@ -1230,7 +1157,11 @@ class AnalystService:
         logger.info(
             f"续聊消息已提交: agent_id={agent_id} session_id={session_id}"
         )
-        return session_id
+        return AnalysisInvocationRef(
+            agent_id=agent_id, session_id=session_id, run_id=run_id,
+            task_id=dispatch.get("task_id"),
+            approval_policy="auto_all" if auto_approve else dispatch.get("approval_policy", "manual"),
+        )
 
     # ------------------------------------------------------------------
     # run_analysis：后台执行
@@ -1252,9 +1183,14 @@ class AnalystService:
         initiator_user_id: str | None = None,
         persist_result: bool = True,
         raise_cancelled: bool = True,
+        run_safe_mode: bool | None = None,
     ) -> AnalystRunOutcome:
         """后台任务：设 ContextVar → bot.run → 解析结果 → 写回会话 → 广播 SSE。"""
-        token_completion = current_task_completion.set(None)
+        safe_token = safe_mode.set(safe_mode.get() if run_safe_mode is None else run_safe_mode)
+        journal = getattr(getattr(getattr(bot, "loop", None), "runner", None), "journal", None)
+        if not isinstance(journal, RunJournal):
+            journal = None
+        token_completion = current_task_completion.set(journal.state.get("completion") if journal else None)
         token_agent = current_agent_id.set(agent_id)
         token_session = current_session_id.set(session_id)
         token_auto_approve = current_auto_approve_hitl.set(auto_approve)
@@ -1266,36 +1202,6 @@ class AnalystService:
         result_payload: dict | None = None
         error_message: str | None = None
         try:
-            try:
-                await bot.loop.context.refresh_memory_snapshot()
-                system_prompt = bot.loop.context.build_system_prompt(channel="cli")
-                await cls.broadcast_sse(
-                    agent_id,
-                    "debug_prompt",
-                    {
-                        "agent_id": agent_id,
-                        "session_id": session_id,
-                        "model": getattr(bot.loop, "model", None),
-                        "system_prompt": system_prompt,
-                        "extra_system_suffix": getattr(
-                            bot.loop.context, "extra_system_suffix", ""
-                        ),
-                        "user_prompt": user_prompt,
-                        "memory_snapshot": {
-                            "memory": bot.loop.context.snapshot.memory,
-                            "soul": bot.loop.context.snapshot.soul,
-                            "user": bot.loop.context.snapshot.user,
-                            "recent_history_count": len(
-                                bot.loop.context.snapshot.recent_history or []
-                            ),
-                        },
-                    },
-                )
-            except Exception:
-                logger.exception(
-                    f"构造 debug_prompt 失败（已忽略）: agent_id={agent_id} session_id={session_id}"
-                )
-
             # SSE 优化：优先走 loop.process_direct（可开启流式回调）；不支持时回退到 bot.run
             content: str = ""
             tools_used: list[str] = []
@@ -1303,25 +1209,22 @@ class AnalystService:
             loop = getattr(bot, "loop", None)
             process_direct = getattr(loop, "process_direct", None) if loop is not None else None
 
-            if asyncio.iscoroutinefunction(process_direct):
-                async def _on_stream(delta: str) -> None:
-                    await cls.broadcast_sse(
-                        agent_id,
-                        "stream",
-                        {"agent_id": agent_id, "session_id": session_id, "delta": delta},
-                    )
+            if (journal and journal.run.transfer) or asyncio.iscoroutinefunction(process_direct):
+                first_delta = True
 
-                async def _on_reasoning_stream(delta: str) -> None:
-                    await cls.broadcast_sse(
-                        agent_id,
-                        "reasoning_stream",
-                        {"agent_id": agent_id, "session_id": session_id, "delta": delta},
-                    )
+                async def _on_stream(delta: str) -> None:
+                    """首段在下一轮事件循环优先发送，后续增量按时间和字符数合并。"""
+                    nonlocal first_delta
+                    if delta:
+                        await cls.broadcast_sse(
+                            agent_id, "stream", {"agent_id": agent_id, "session_id": session_id, "delta": delta},
+                            first_delta=first_delta,
+                        )
+                        first_delta = False
 
                 async def _on_stream_end(*, resuming: bool = False, **_kw: Any) -> None:
                     # stream_end 到来时把当前缓冲的 stream 合并块先落库（用于回放）
                     await cls._flush_stream_buffer(agent_id, session_id)
-                    await cls._flush_reasoning_stream_buffer(agent_id, session_id)
                     await cls.broadcast_sse(
                         agent_id,
                         "stream_end",
@@ -1344,16 +1247,32 @@ class AnalystService:
                         },
                     )
 
-                response = await process_direct(
-                    user_prompt,
-                    session_id=session_id,
-                    channel="cli",
-                    chat_id="direct",
-                    on_progress=_on_progress,
-                    on_stream=_on_stream,
-                    on_reasoning_stream=_on_reasoning_stream,
-                    on_stream_end=_on_stream_end,
-                )
+                remaining = None
+                if journal and "seconds" in journal.limits:
+                    remaining = journal.limits["seconds"] - journal.prior
+                    if remaining <= 0:
+                        raise BudgetExceeded("本轮执行时间预算不足")
+                deadline = asyncio.timeout(remaining)
+                try:
+                    async with deadline:
+                        if journal and journal.run.transfer:
+                            from app.service.analyst.knowledge import execute_transfer
+
+                            return await execute_transfer(journal, loop.tools)
+                        response = await process_direct(
+                            user_prompt,
+                            session_id=session_id,
+                            channel="cli",
+                            chat_id="direct",
+                            on_progress=_on_progress,
+                            on_stream=_on_stream,
+                            on_reasoning_stream=None,
+                            on_stream_end=_on_stream_end,
+                        )
+                except TimeoutError as exc:
+                    if deadline.expired():
+                        raise BudgetExceeded("本轮执行时间预算已耗尽") from exc
+                    raise
                 content = (getattr(response, "content", None) if response else None) or ""
                 meta = getattr(response, "metadata", None) or {}
                 if isinstance(meta, dict):
@@ -1370,14 +1289,32 @@ class AnalystService:
 
             stop_reason = AgentStopReasonEnum.coerce(stop_reason_meta)
             completion = get_current_task_completion()
+            executor = getattr(getattr(loop, "runner", None), "tool_executor", None)
             final_session_status, result_payload, resolved_error = _resolve_run_outcome(
                 content=content,
                 tools_used=tools_used,
                 stop_reason=stop_reason,
                 completion=completion,
+                write_outcome=getattr(executor, "write_outcome", None),
+                formal=bool(journal and journal.run.task_id),
             )
             if resolved_error:
                 error_message = resolved_error
+        except RunSuspended:
+            raise
+        except BudgetExceeded as exc:
+            error_message = str(exc)
+            final_session_status, result_payload, _ = _resolve_run_outcome(
+                content=error_message, tools_used=[], stop_reason=AgentStopReasonEnum.BUDGET_EXHAUSTED,
+                completion=get_current_task_completion(),
+                write_outcome=journal.executor.write_outcome if journal else None,
+            )
+            result_payload["failure_reason"] = error_message
+            if journal:
+                if journal.reserved:
+                    journal.budget["billing_uncertain"] = True
+                await journal.persist("budget_exhausted")
+                result_payload["budget"] = journal.budget
         except asyncio.CancelledError:
             final_session_status = NanobotSessionStatusEnum.CANCELLED
             error_message = cls._cancel_reasons.get(session_id) or "任务被取消"
@@ -1391,16 +1328,13 @@ class AnalystService:
                 raise
         except Exception as exc:  # noqa: BLE001 - 顶层兜底
             final_session_status = NanobotSessionStatusEnum.FAILED
-            error_message = str(exc)
+            error_message = public_failure(exc)
             result_payload = None
-            logger.exception(
-                f"agent 任务执行异常: agent_id={agent_id} session_id={session_id}"
-            )
+            logger.error("分析任务执行异常，运行编号 {}，异常类型 {}", run_id, type(exc).__name__)
         finally:
             try:
                 # run 结束前冲刷一次 stream 缓冲，保证回放不缺尾巴
                 await cls._flush_stream_buffer(agent_id, session_id)
-                await cls._flush_reasoning_stream_buffer(agent_id, session_id)
                 if persist_result:
                     sess = await NanobotSessionModel.find_one({"_id": session_id})
                     if sess is not None:
@@ -1432,13 +1366,12 @@ class AnalystService:
                     cls._bots.pop(session_id, None)
                 async with cls._task_lock:
                     cls._running_tasks.pop(session_id, None)
-                from app.service.analyst.hitl import HitlService
 
-                await HitlService.clear_session(session_id)
                 cls._cancel_reasons.pop(session_id, None)
 
                 current_session_id.reset(token_session)
                 current_agent_id.reset(token_agent)
+                safe_mode.reset(safe_token)
                 current_task_completion.reset(token_completion)
                 current_auto_approve_hitl.reset(token_auto_approve)
                 current_initiator_user_id.reset(token_initiator)
@@ -1472,6 +1405,7 @@ class AnalystService:
             {
                 "$set": {
                     "active_run_id": None,
+                    "last_run_id": run_id,
                     "active_run_lease_token": None,
                     "status": outcome.status.value,
                     "result": outcome.result or {"error": outcome.error_message},
@@ -1482,14 +1416,23 @@ class AnalystService:
                 }
             },
         )
+        from app.db.mongodb import get_mongodb
+
+        db = get_mongodb()
+        if db is not None:
+            from app.service.analyst.investigation import project_task
+
+            run = await db.nanobot_runs.find_one({"_id": run_id, "task_id": {"$type": "string"}})
+            if run:
+                await project_task(run)
         if update.matched_count != 1:
-            logger.warning(
-                "忽略已过期 Run 的会话终态: run_id={} session_id={}",
-                run_id,
-                session_id,
-            )
-            return False
-        await cls.broadcast_sse(
+            if not await db.nanobot_sessions.find_one(
+                {"_id": session_id, "last_run_id": run_id, "active_run_id": None}, {"_id": 1}
+            ):
+                await db.nanobot_runs.update_one({"_id": run_id, "active": False},
+                                                 {"$set": {"projection_pending": False}})
+                return False
+        delivered = await cls.broadcast_sse(
             agent_id,
             "result",
             {
@@ -1501,6 +1444,8 @@ class AnalystService:
                 "error": outcome.error_message,
             },
         )
+        if delivered is not False:
+            await db.nanobot_runs.update_one({"_id": run_id, "active": False}, {"$set": {"projection_pending": False}})
         return True
 
     # ------------------------------------------------------------------
@@ -1509,14 +1454,16 @@ class AnalystService:
 
     @classmethod
     async def cancel_agent(
-        cls, agent_id: str, session_id: str, *, reason: str = "cancel"
+        cls, agent_id: str, session_id: str, *, reason: str = "cancel", expected_run_id: str | None = None
     ) -> bool:
         """持久化取消意图；任意 API 实例都可取消由其他 Worker 执行的 Run。"""
         session_id = str(session_id or "").strip()
         if not session_id:
             return False
-        sess = await NanobotSessionModel.find_one({"_id": session_id})
+        sess = await NanobotSessionModel.find_one({"_id": session_id, **session_filter()})
         if sess is None or sess.agent_id != agent_id:
+            return False
+        if expected_run_id and sess.active_run_id != expected_run_id:
             return False
         if sess.active_run_id:
             desired_state = (
@@ -1526,6 +1473,7 @@ class AnalystService:
             )
             run = await AnalystRuntimeStore.request_session_stop(
                 agent_id=agent_id,
+                expected_run_id=sess.active_run_id,
                 session_id=session_id,
                 desired_state=desired_state,
                 reason=reason,
@@ -1556,17 +1504,6 @@ class AnalystService:
             task = cls._running_tasks.get(session_id)
         if task is None or task.done():
             return False
-        async with cls._bots_lock:
-            bot = cls._bots.get(session_id)
-        if bot is not None:
-            try:
-                await bot.loop.subagents.cancel_by_session(session_id)
-            except Exception as exc:
-                logger.warning(
-                    "取消会话时清理子代理失败: session_id={} err={}",
-                    session_id,
-                    exc,
-                )
         cls._cancel_reasons[session_id] = reason
         task.cancel()
         return True
@@ -1593,7 +1530,6 @@ class AnalystService:
     @classmethod
     async def shutdown_running_agents(cls, *, timeout: float | None = None) -> None:
         """进程退出时取消所有后台 run_analysis，并在有界时间内等待收尾。"""
-        from app.service.analyst.hitl import HitlService
 
         raw_timeout = (
             settings.NANOBOT_SHUTDOWN_TIMEOUT_S if timeout is None else timeout
@@ -1639,5 +1575,3 @@ class AnalystService:
                     still_running,
                     wait_timeout,
                 )
-
-        await HitlService.clear_all_sessions()

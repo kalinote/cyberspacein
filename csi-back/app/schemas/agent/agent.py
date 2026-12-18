@@ -1,7 +1,9 @@
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
+
+from app.schemas.agent.investigation import RequestMode
 
 if TYPE_CHECKING:
     from app.models.agent.configs import AgentModelConfigModel, AgentPromptTemplateModel
@@ -107,7 +109,7 @@ class AgentCreateRequestSchema(BaseModel):
     tools: list[str] = Field(default_factory=list, description="工具列表")
 
 
-class AgentRuntimeRequestSchema(BaseModel):
+class AgentRuntimeRequestSchema(RequestMode):
     """`/agent/start` 与 `/agent/message` 共用请求体。"""
 
     agent_id: str = Field(description="分析引擎ID")
@@ -125,8 +127,9 @@ class AgentRuntimeRequestSchema(BaseModel):
     )
     auto_approve: bool = Field(
         default=False,
-        description="为 true 时，本轮 run 内工具触发的 HITL 自动批准，不等待 /agent/approve",
+        description="仅申请本轮自动执行，最终由操作权限与工作区策略决定",
     )
+    approval_policy: Literal["manual", "auto_readonly", "auto_all"] | None = None
     merge_user_prompts: bool = Field(
         default=False,
         description=(
@@ -136,14 +139,22 @@ class AgentRuntimeRequestSchema(BaseModel):
     )
 
 
-class StartAgentResponseSchema(BaseModel):
-    agent_id: str = Field(description="分析引擎ID")
-    session_id: str = Field(description="本次启动分配的会话ID")
+class AnalysisInvocationRef(BaseModel):
+    """调用返回的稳定引用，历史会话可以没有 Run 编号。"""
+
+    agent_id: str
+    session_id: str
+    run_id: str | None = None
+    task_id: str | None = None
+    approval_policy: Literal["manual", "auto_readonly", "auto_all"] = "manual"
 
 
-class SendAgentMessageResponseSchema(BaseModel):
-    agent_id: str = Field(description="分析引擎ID")
-    session_id: str = Field(description="续聊使用的会话ID")
+class StartAgentResponseSchema(AnalysisInvocationRef):
+    """首轮分析投递结果。"""
+
+
+class SendAgentMessageResponseSchema(AnalysisInvocationRef):
+    """续聊投递结果。"""
 
 
 class ApproveRequestSchema(BaseModel):
@@ -156,6 +167,7 @@ class ApproveRequestSchema(BaseModel):
 
 
 class CancelAgentRequestSchema(BaseModel):
+    run_id: str | None = None
     agent_id: str = Field(description="分析引擎ID")
     session_id: str = Field(description="会话ID", min_length=1)
     reason: str = Field(default="user cancel", description="取消原因，用于审计与 SSE 日志")

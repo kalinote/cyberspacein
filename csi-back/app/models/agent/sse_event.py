@@ -19,6 +19,7 @@ class NanobotAgentSseEventStateModel(Document):
         name = "nanobot_agent_sse_event_state"
         indexes = [
             "updated_at",
+            IndexModel([("pending.created_at", ASCENDING)], sparse=True),
         ]
 
 
@@ -30,6 +31,7 @@ class NanobotAgentSseEventModel(Document):
     seq: int = Field(description="同一 (agent_id, session_id) 下递增序号")
 
     event: str = Field(description="SSE event 字段")
+    event_id: str | None = None
     data: Any = Field(description="SSE data 字段（JSON 可序列化对象）")
 
     compressed: bool = Field(
@@ -42,6 +44,8 @@ class NanobotAgentSseEventModel(Document):
         name = "nanobot_agent_sse_events"
         indexes = [
             IndexModel([("agent_id", ASCENDING), ("session_id", ASCENDING), ("seq", ASCENDING)], unique=True),
+            IndexModel([("event_id", ASCENDING)], unique=True,
+                       partialFilterExpression={"event_id": {"$type": "string"}}),
             IndexModel([("created_at", ASCENDING)], expireAfterSeconds=60 * 60 * 24),
         ]
 

@@ -2,13 +2,17 @@ import { computed, nextTick, onUnmounted, ref, toValue, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { agentApi } from '@/api/agent'
 import {
-    appendReasoningStreamDelta,
+    prependAgentHistory,
     appendStreamDelta,
     closeStreamInTimeline,
     parseAgentSseData,
     stringifyJsonSafe,
 } from '@/utils/agentSse'
-import { getAgentAutoApproveValue } from '@/composables/useAgentAutoApprove'
+import { getAuthState } from '@/stores/auth'
+import { safeMode } from '@/stores/safeMode'
+import { analysisRequest } from '@/utils/agent/investigation'
+import { hasPerm } from '@/utils/permissionKit'
+import { PERM } from '@/utils/permissions'
 import { getApprovalSourceLabel, isApprovalAwaitingUserAction } from '@/utils/agentApproval'
 import { TODO_ITEM_STATUS } from '@/utils/action'
 import { AgentSseError, openAuthenticatedSse } from '@/utils/agentSseClient'
@@ -22,13 +26,12 @@ import {
 const DEFAULT_REPLAY_PAGE_SIZE = 20
 const AGENT_SSE_TIMELINE_EVENT_TYPES = new Set([
     'notification',
-    'debug_prompt',
     'progress',
     'step',
     'task_submitted',
+    'report',
     'stream',
     'stream_end',
-    'reasoning_stream',
 ])
 
 /**
@@ -50,6 +53,13 @@ export function useAgentSessionStream(options = {}) {
     const userPrompt = ref('')
     const sendLoading = ref(false)
     const cancelLoading = ref(false)
+    const autoApprove = ref(false)
+    let submission
+    let throughSeq = null
+    let firstSeq = null
+    let lastConfirmed = 0
+    let cursorMode = false
+    let catchUpTo = 0
 
     const todos = ref([])
     const timelineItems = ref([])
@@ -170,7 +180,7 @@ export function useAgentSessionStream(options = {}) {
     }
 
     function onApprovalDialogClosed() {
-        pendingApproval.value = null
+        if (!showApprovalDialog.value) pendingApproval.value = null
     }
 
     function closeApprovalDialog() {
@@ -197,16 +207,17 @@ export function useAgentSessionStream(options = {}) {
         const envelope = p.value
         const requestId = envelope?.approval_request_id
 
+        const idx = findTimelineApprovalIndexInItems(timelineItems.value, requestId)
         if (isApprovalAwaitingUserAction(envelope)) {
-            pushParsedTimeline('approval_required', ts, envelope)
-            pendingApproval.value = envelope
-            showRejectReason.value = false
-            approvalReason.value = ''
-            showApprovalDialog.value = true
+            if (idx >= 0 && !isApprovalAwaitingUserAction(timelineItems.value[idx].payload)) return
+            if (idx < 0) pushParsedTimeline('approval_required', ts, envelope)
+            if (pendingApproval.value?.approval_request_id !== requestId) {
+                clearApprovalDialogState()
+                pendingApproval.value = envelope
+            }
+            revealPendingApproval()
             return
         }
-
-        const idx = findTimelineApprovalIndexInItems(timelineItems.value, requestId)
         if (idx >= 0) {
             timelineItems.value[idx].payload = envelope
         } else {
@@ -214,23 +225,23 @@ export function useAgentSessionStream(options = {}) {
         }
 
         if (pendingApproval.value?.approval_request_id === requestId) {
-            closeApprovalDialog()
+            clearApprovalDialogState()
         }
+    }
+
+    function revealPendingApproval() {
+        if (initialReplayPending || catchUpTo > lastConfirmed || !pendingApproval.value) return
+        if (sessionRuntimeStatus.value !== 'awaiting_approval' && cursorMode) return
+        const requestRun = pendingApproval.value.run_id
+        if (requestRun && session.value?.active_run_id && requestRun !== session.value.active_run_id) return
+        showApprovalDialog.value = true
     }
 
     function ingestSseNamedEvent(sseType, raw, ingestOpts = {}) {
         const items = ingestOpts.targetItems ?? timelineItems.value
         const idFn = ingestOpts.nextIdFn ?? nextTimelineId
         const ts = new Date().toISOString()
-        if (sseType === 'reasoning_stream') {
-            const p = parseAgentSseData(raw)
-            if (!p.ok) {
-                pushParseErrorTimeline('reasoning_stream', raw, p.error, ts, ingestOpts)
-                return
-            }
-            appendReasoningStreamDelta(items, p.value?.delta ?? '', ts, idFn)
-            return
-        }
+        if (sseType === 'debug_prompt' || sseType === 'reasoning_stream') return
         if (sseType === 'stream') {
             const p = parseAgentSseData(raw)
             if (!p.ok) {
@@ -326,7 +337,7 @@ export function useAgentSessionStream(options = {}) {
         const el = eventsScrollEl.value
         const prevHeight = el?.scrollHeight ?? 0
         const prevTop = el?.scrollTop ?? 0
-        timelineItems.value = [...batchItems, ...timelineItems.value]
+        timelineItems.value = prependAgentHistory(batchItems, timelineItems.value)
         await nextTick()
         if (el) {
             el.scrollTop = prevTop + el.scrollHeight - prevHeight
@@ -344,14 +355,15 @@ export function useAgentSessionStream(options = {}) {
         }
     }
 
-    function finalizeInitialReplay() {
+    function finalizeInitialReplay(boundary) {
         if (!initialReplayPending) return
         initialReplayPending = false
         if (initialReplayIdleTimer) {
             clearTimeout(initialReplayIdleTimer)
             initialReplayIdleTimer = null
         }
-        hasMoreHistory.value = initialReplayCount >= replayPageSize
+        hasMoreHistory.value = boundary ? boundary.has_older : initialReplayCount >= replayPageSize
+        revealPendingApproval()
         historyOffset.value = replayPageSize
         replayReadyForPagination.value = true
     }
@@ -370,7 +382,7 @@ export function useAgentSessionStream(options = {}) {
     function noteInitialReplayEvent() {
         if (!initialReplayPending) return
         initialReplayCount += 1
-        scheduleInitialReplayFinalize()
+        if (!cursorMode) scheduleInitialReplayFinalize()
     }
 
     async function loadOlderEvents() {
@@ -383,9 +395,11 @@ export function useAgentSessionStream(options = {}) {
         try {
             const url = agentApi.getAgentStatusUrl(resolvedAgentId.value, sessionId.value, {
                 limit: replayPageSize,
-                offset: historyOffset.value,
+                ...(firstSeq && throughSeq != null
+                    ? { cursor: true, beforeSeq: firstSeq, throughSeq }
+                    : { offset: historyOffset.value }),
             })
-            const { events } = await fetchReplayBatch(url, { expectedLimit: replayPageSize })
+            const { events, boundary } = await fetchReplayBatch(url, { expectedLimit: replayPageSize })
             if (generation !== connectionGeneration || requestedSession !== sessionId.value) return
             if (!events.length) {
                 hasMoreHistory.value = false
@@ -395,11 +409,15 @@ export function useAgentSessionStream(options = {}) {
             await prependTimelineBatch(batchItems)
             if (generation !== connectionGeneration || requestedSession !== sessionId.value) return
             historyOffset.value += replayPageSize
-            if (events.length < replayPageSize) {
+            if (boundary) {
+                firstSeq = boundary.first_seq
+                hasMoreHistory.value = boundary.has_older
+            } else if (events.length < replayPageSize) {
                 hasMoreHistory.value = false
             }
         } catch (error) {
             if (generation !== connectionGeneration || requestedSession !== sessionId.value) return
+            if (['unauthorized', 'forbidden'].includes(error?.kind)) return revokeSession()
             ElMessage.error(error?.message || '加载历史事件失败')
         } finally {
             if (generation === connectionGeneration) historyLoading.value = false
@@ -499,6 +517,8 @@ export function useAgentSessionStream(options = {}) {
             Boolean(resolvedAgentId.value) &&
             Boolean(sessionId.value) &&
             isAgentSessionTerminalStatus(statusRaw.value) &&
+            hasPerm(PERM.operations.agent.agent.execute) &&
+            (!session.value?.task_id || hasPerm(PERM.operations.agent.report.create)) &&
             userPrompt.value.trim().length > 0 &&
             !sendLoading.value
     )
@@ -507,9 +527,14 @@ export function useAgentSessionStream(options = {}) {
         () =>
             Boolean(resolvedAgentId.value) &&
             Boolean(sessionId.value) &&
-            (statusRaw.value === 'running' || statusRaw.value === 'awaiting_approval') &&
+            hasPerm(PERM.operations.agent.cancel.execute) &&
+            Boolean(session.value?.active_run_id) &&
+            ['queued', 'running', 'awaiting_approval', 'paused'].includes(statusRaw.value) &&
             !cancelLoading.value
     )
+
+    const canResume = computed(() => statusRaw.value === 'paused' && session.value?.active_run_id
+        && hasPerm(PERM.operations.agent.agent.execute) && !cancelLoading.value)
 
     function todoStatusIcon(s) {
         if (s === TODO_ITEM_STATUS.PENDING || s === 'pending') return 'mdi:circle-outline'
@@ -525,13 +550,20 @@ export function useAgentSessionStream(options = {}) {
         return 'text-gray-400'
     }
 
-    function applySessionRuntimeStatus(nextStatus) {
+    function applySessionRuntimeStatus(nextStatus, data = {}) {
         const s = String(nextStatus ?? '').trim()
         if (!s) return
-        sessionRuntimeStatus.value = s
-        if (session.value && typeof session.value === 'object') {
-            session.value = { ...session.value, status: s }
+        const runId = data.run_id
+        if (runId && session.value?.active_run_id && runId !== session.value.active_run_id) return
+        sessionRuntimeStatus.value = data.queued ? 'queued' : s
+        const terminal = isAgentSessionTerminalStatus(s)
+        session.value = {
+            ...session.value, status: sessionRuntimeStatus.value,
+            ...(runId ? { active_run_id: terminal ? null : runId, last_run_id: runId } : {}),
+            ...(data.result ? { result: data.result } : {}),
         }
+        if (terminal) clearApprovalDialogState()
+        if (s === 'awaiting_approval') revealPendingApproval()
     }
 
     function applyStatusFromSsePayload(raw) {
@@ -542,7 +574,7 @@ export function useAgentSessionStream(options = {}) {
             if (typeof x === 'string') {
                 applySessionRuntimeStatus(x)
             } else if (x && typeof x === 'object' && x.status != null) {
-                applySessionRuntimeStatus(x.status)
+                applySessionRuntimeStatus(x.status, x)
             }
         } catch {
             applySessionRuntimeStatus(text)
@@ -587,10 +619,37 @@ export function useAgentSessionStream(options = {}) {
         }
         const raw = res?.data && typeof res.data === 'object' ? res.data : null
         session.value = raw
+        if (raw?.status === 'awaiting_approval' && raw.pending_approval) {
+            pendingApproval.value = raw.pending_approval
+        } else if (raw?.status && raw.status !== 'awaiting_approval') {
+            clearApprovalDialogState()
+        }
         if (raw?.status) {
-            sessionRuntimeStatus.value = String(raw.status)
+            sessionRuntimeStatus.value = String(raw.run_status || raw.status)
         }
         return true
+    }
+
+    function applySnapshot(data) {
+        timelineItems.value = []
+        clearApprovalDialogState()
+        session.value = { ...session.value, active_run_id: null, result: data.result }
+        lastConfirmed = Number(data.through_seq || 0)
+        throughSeq = lastConfirmed
+        firstSeq = null
+        hasMoreHistory.value = false
+        if (data.expired) pushSystemTimeline('snapshot', '历史片段已过期，已恢复最近一次会话状态')
+        if (data.user_prompt) pushParsedTimeline('user_message', new Date().toISOString(), { content: data.user_prompt })
+        todos.value = normalizeTodosPayload(data.todos)
+        applySessionRuntimeStatus(data.status, data)
+        if (data.pending_approval) handleApprovalRequiredEvent(JSON.stringify(data.pending_approval))
+        if (data.result || data.error) pushParsedTimeline('result', new Date().toISOString(), data)
+    }
+
+    function revokeSession() {
+        disconnectSSE()
+        resetStreamState()
+        sseError.value = '会话访问权限已失效'
     }
 
     async function runSseAttempt(url, generation) {
@@ -599,20 +658,50 @@ export function useAgentSessionStream(options = {}) {
         try {
             await openAuthenticatedSse(url, {
                 signal: controller.signal,
-                onOpen: () => {
+                afterSeq: lastConfirmed,
+                onOpen: (meta) => {
                     if (generation !== connectionGeneration || controller.signal.aborted) return
                     // 连接建立后再判断回放结束，避免将建连等待误判为空历史。
-                    if (initialReplayPending) scheduleInitialReplayFinalize()
+                    cursorMode = Boolean(meta?.cursor)
+                    if (initialReplayPending && !cursorMode) scheduleInitialReplayFinalize()
                     sseConnected.value = true
                     sseError.value = ''
-                    retryCount = 0
-                    pushSystemTimeline('sse_open', '实时通道已建立')
+                    if (!cursorMode) retryCount = 0
                 },
                 onEvent: (event) => {
                     if (generation !== connectionGeneration || controller.signal.aborted) return
                     const type = event?.type || 'message'
                     const raw = event?.data ?? ''
+                    if (type === 'access_revoked') return revokeSession()
+                    if (type === 'resync') {
+                        throw new AgentSseError('事件积压，正在重新同步', { kind: 'network', retryable: true })
+                    }
+                    if (type === 'snapshot') return applySnapshot(JSON.parse(raw))
+                    if (type === 'replay_end') {
+                        const boundary = JSON.parse(raw)
+                        cursorMode = true
+                        retryCount = 0
+                        if (throughSeq == null) {
+                            throughSeq = boundary.through_seq
+                            firstSeq ??= boundary.first_seq
+                            if (boundary.catching_up || (firstSeq && boundary.first_seq !== firstSeq)) {
+                                boundary.has_older = firstSeq > 1
+                            }
+                        }
+                        catchUpTo = boundary.catching_up ? boundary.through_seq : 0
+                        if (!boundary.catching_up) lastConfirmed = Math.max(lastConfirmed, boundary.through_seq)
+                        finalizeInitialReplay(boundary)
+                        revealPendingApproval()
+                        return
+                    }
+                    const seq = Number(event.lastEventId || 0)
+                    if (seq && seq <= lastConfirmed) return
                     if (type === 'user_message') {
+                        const message = parseAgentSseData(raw).value
+                        if (message?.run_id && (!session.value?.active_run_id || !initialReplayPending)) {
+                            session.value = { ...session.value, active_run_id: message.run_id, result: null }
+                            clearApprovalDialogState()
+                        }
                         noteInitialReplayEvent()
                         ingestSseNamedEvent(type, raw)
                     } else if (type === 'status') {
@@ -631,6 +720,14 @@ export function useAgentSessionStream(options = {}) {
                         noteInitialReplayEvent()
                         ingestSseNamedEvent(type, raw)
                     }
+                    if (seq) {
+                        firstSeq ??= seq
+                        lastConfirmed = seq
+                        if (catchUpTo && lastConfirmed >= catchUpTo) {
+                            catchUpTo = 0
+                            revealPendingApproval()
+                        }
+                    }
                 },
             })
             if (generation !== connectionGeneration || controller.signal.aborted) return
@@ -646,10 +743,11 @@ export function useAgentSessionStream(options = {}) {
             ) return
 
             sseConnected.value = false
+            if (['unauthorized', 'forbidden'].includes(error?.kind)) return revokeSession()
             if (error?.retryable && retryCount < maxRetries) {
                 retryCount++
                 const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 10000)
-                pushSystemTimeline('sse_retry', `第 ${retryCount} 次重连，${delay}ms 后执行`)
+                if (!cursorMode) pushSystemTimeline('sse_retry', `第 ${retryCount} 次重连，${delay}ms 后执行`)
                 retryTimer = setTimeout(() => {
                     retryTimer = null
                     if (
@@ -689,6 +787,7 @@ export function useAgentSessionStream(options = {}) {
         const url = agentApi.getAgentStatusUrl(resolvedAgentId.value, sessionId.value, {
             limit: replayPageSize,
             offset: 0,
+            cursor: true,
         })
         startInitialReplayTracking()
         void runSseAttempt(url, connectionGeneration)
@@ -732,52 +831,69 @@ export function useAgentSessionStream(options = {}) {
 
     async function sendMessage() {
         if (!canSendMessage.value) return
+        const generation = connectionGeneration
         const trimmedPrompt = userPrompt.value.trim()
         if (!trimmedPrompt) return
         try {
             sendLoading.value = true
             const injectionParam = buildMessageInjectionParam()
-            const res = await agentApi.sendAgentMessage({
+            submission = analysisRequest({
                 agent_id: resolvedAgentId.value,
                 session_id: sessionId.value,
                 user_prompt: trimmedPrompt,
                 injection_param:
                     Object.keys(injectionParam).length > 0 ? injectionParam : {},
-                auto_approve: getAgentAutoApproveValue(),
-            })
+                auto_approve: autoApprove.value && hasPerm(PERM.operations.agent.autoApproval.execute),
+            }, submission)
+            const res = await agentApi.sendAgentMessage(submission.data)
+            if (generation !== connectionGeneration) return
             if (res?.code !== 0) {
                 ElMessage.error(res?.message || '发送失败')
                 return
             }
-            ElMessage.success('已提交续聊请求')
+            if (res.data?.run_id && session.value?.last_run_id !== res.data.run_id) {
+                session.value = { ...session.value, status: 'queued', active_run_id: res.data.run_id, result: null }
+                sessionRuntimeStatus.value = 'queued'
+            }
+            ElMessage.success(autoApprove.value && res.data?.approval_policy !== 'auto_all'
+                ? '已提交续聊请求，本轮写入仍需审批' : '已提交续聊请求')
+            autoApprove.value = false
+            submission = null
             pushSystemTimeline('client_message', '已提交续聊消息', res?.data || {})
             userPrompt.value = ''
         } catch (e) {
-            ElMessage.error(e?.message || '发送失败，请稍后重试')
+            if (generation === connectionGeneration) ElMessage.error(e?.message || '发送失败，请稍后重试')
         } finally {
-            sendLoading.value = false
+            if (generation === connectionGeneration) sendLoading.value = false
         }
     }
 
-    async function cancel() {
-        if (!canCancel.value) return
+    async function cancel(action = 'cancel') {
+        if (action === 'resume' ? !canResume.value : !canCancel.value || !['cancel', 'pause'].includes(action)) return
+        if (action === 'pause' && statusRaw.value !== 'running') return
+        const generation = connectionGeneration
+        const ref = {
+            agent_id: resolvedAgentId.value,
+            session_id: sessionId.value,
+            run_id: session.value.active_run_id,
+        }
         try {
             cancelLoading.value = true
-            const res = await agentApi.cancelAgent({
-                agent_id: resolvedAgentId.value,
-                session_id: sessionId.value,
-                reason: '用户取消',
-            })
-            if (res?.code !== 0) {
-                ElMessage.error(res?.message || '取消失败')
+            const res = action === 'resume' ? await agentApi.resumeAgent(ref)
+                : action === 'pause' ? await agentApi.pauseAgent(ref)
+                : await agentApi.cancelAgent({ ...ref, reason: '用户取消' })
+            if (generation !== connectionGeneration) return
+            if (res?.code !== 0 || res.data?.cancelled === false) {
+                ElMessage.error(res?.message || '运行状态已变化')
+                await loadSessionDetail()
                 return
             }
-            ElMessage.success(res?.message || '已提交取消请求')
-            pushSystemTimeline('client_cancel', '已提交取消请求', res?.data || {})
+            ElMessage.success(res?.message || '操作已提交')
+            await loadSessionDetail()
         } catch (e) {
-            ElMessage.error(e?.message || '取消失败，请稍后重试')
+            if (generation === connectionGeneration) ElMessage.error(e?.message || '操作失败，请稍后重试')
         } finally {
-            cancelLoading.value = false
+            if (generation === connectionGeneration) cancelLoading.value = false
         }
     }
 
@@ -787,6 +903,10 @@ export function useAgentSessionStream(options = {}) {
     }
 
     async function submitApprovalDecision(action) {
+        if (approvalLoading.value || !hasPerm(PERM.operations.agent.approval.execute)) return
+        const generation = connectionGeneration
+        const requestId = pendingApproval.value?.approval_request_id
+        if (!requestId) return
         if (!sessionId.value) {
             ElMessage.warning('缺少 session_id，无法提交审批')
             return
@@ -803,24 +923,45 @@ export function useAgentSessionStream(options = {}) {
             const res = await agentApi.approveAgent({
                 agent_id: resolvedAgentId.value,
                 session_id: sessionId.value,
-                approval_request_id: pendingApproval.value?.approval_request_id,
+                approval_request_id: requestId,
                 decisions: [decision],
             })
+            if (generation !== connectionGeneration || requestId !== pendingApproval.value?.approval_request_id) return
             if (res?.code !== 0) {
                 ElMessage.error(res?.message || '审批提交失败')
+                await reloadSession()
                 return
             }
             ElMessage.success(res?.message || '审批已提交')
             pushSystemTimeline('client_approve', '审批已提交', { decision })
             closeApprovalDialog()
         } catch (e) {
-            ElMessage.error(e?.message || '审批提交失败，请稍后重试')
+            if (generation !== connectionGeneration) return
+            if (e?.code) {
+                try {
+                    await reloadSession()
+                } catch {
+                    revokeSession()
+                }
+            } else ElMessage.error(e?.message || '审批提交失败，请稍后重试')
         } finally {
-            approvalLoading.value = false
+            if (generation === connectionGeneration) approvalLoading.value = false
         }
     }
 
     function resetStreamState() {
+        lastConfirmed = 0
+        firstSeq = null
+        throughSeq = null
+        catchUpTo = 0
+        cursorMode = false
+        session.value = null
+        submission = null
+        userPrompt.value = ''
+        autoApprove.value = false
+        cancelLoading.value = false
+        sendLoading.value = false
+        approvalLoading.value = false
         timelineItems.value = []
         timelineSeq = 0
         todos.value = []
@@ -870,6 +1011,12 @@ export function useAgentSessionStream(options = {}) {
         }
     }
 
+    watch([safeMode, () => getAuthState().sessionId, () => getAuthState().authorizationVersion], () => {
+        if (!sessionId.value || (!session.value && !streamAbortController)) return
+        if (!getAuthState().accessToken || !hasPerm(PERM.operations.agent.session.read)) return revokeSession()
+        reloadSession().catch(revokeSession)
+    }, { flush: 'sync' })
+
     return {
         session,
         agentId: resolvedAgentId,
@@ -878,6 +1025,7 @@ export function useAgentSessionStream(options = {}) {
         sseConnected,
         sseError,
         userPrompt,
+        autoApprove,
         sendLoading,
         cancelLoading,
         todos,
@@ -900,6 +1048,7 @@ export function useAgentSessionStream(options = {}) {
         statusTagType,
         canSendMessage,
         canCancel,
+        canResume,
         todoStatusIcon,
         todoStatusIconColor,
         entityUuid,

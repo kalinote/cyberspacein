@@ -100,12 +100,48 @@ export const agentApi = {
   cancelAgent(data) {
     return request.post('/agent/cancel', data)
   },
-  getAgentStatusUrl(agentId, sessionId, { limit, offset } = {}) {
+  pauseAgent(data) {
+    return request.post('/agent/pause', data)
+  },
+  resumeAgent(data) {
+    return request.post('/agent/resume', data)
+  },
+  getRun(runId, params) {
+    return request.get(`/agent/runs/${encodeURIComponent(runId)}`, params)
+  },
+  getArtifact(artifactId, params) {
+    return request.get(`/agent/artifacts/${encodeURIComponent(artifactId)}`, params)
+  },
+  getTasks(params) {
+    return request.get('/agent/tasks', params)
+  },
+  getTask(taskId, params) {
+    return request.get(`/agent/tasks/${encodeURIComponent(taskId)}`, params)
+  },
+  getReports(params) {
+    return request.get('/agent/reports', params)
+  },
+  getReport(reportId) {
+    return request.get(`/agent/reports/${encodeURIComponent(reportId)}`)
+  },
+  reviewReport(reportId, data) {
+    return request.post(`/agent/reports/${encodeURIComponent(reportId)}/review`, data)
+  },
+  transferReport(reportId, data) {
+    return request.post(`/agent/reports/${encodeURIComponent(reportId)}/transfers`, data)
+  },
+  getKnowledge(params) {
+    return request.get('/agent/knowledge', params)
+  },
+  getAgentStatusUrl(agentId, sessionId, { limit, offset, cursor, beforeSeq, throughSeq } = {}) {
     const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api/v1'
     const qs = new URLSearchParams({
       agent_id: agentId,
       session_id: sessionId,
     })
+    if (cursor) qs.set('cursor', 'true')
+    if (beforeSeq != null) qs.set('before_seq', String(beforeSeq))
+    if (throughSeq != null) qs.set('through_seq', String(throughSeq))
     if (limit != null) qs.set('limit', String(limit))
     if (offset != null && offset > 0) qs.set('offset', String(offset))
     return `${baseUrl}/agent/status?${qs}`

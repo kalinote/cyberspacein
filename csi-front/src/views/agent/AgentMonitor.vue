@@ -11,6 +11,7 @@
       </dl>
             <p>选择引擎开始分析，或继续已有会话。</p>
             <button v-if="hasPerm(PERM.pages.agent.sessions.visible)" type="button" :disabled="!canViewSessions" @click="canViewSessions && router.push({ name: 'agent-session-list' })"><Icon icon="mdi:message-text-outline" /> 查看分析会话 <Icon icon="mdi:chevron-right" /></button>
+            <router-link v-if="canReadReports" :to="taskLink()" class="block mt-2 rounded-xl bg-blue-600 text-center text-white py-3">调查与报告</router-link>
             <nav class="mt-2 grid grid-cols-2 gap-2 text-center text-sm text-blue-700">
                 <router-link class="rounded-xl bg-blue-50 py-3.5" to="/studio/metrics">统计与用量</router-link>
                 <router-link class="rounded-xl bg-blue-50 py-3.5" to="/studio/resources">系统资源</router-link>
@@ -24,6 +25,7 @@
                     <div class="lg:col-span-2">
                         <h1 class="text-4xl font-bold text-gray-900 mb-4"><span class="text-blue-500">分析引擎</span>配管中心</h1>
                         <p class="text-gray-600 text-lg mb-6">统一管理分析引擎，从资源调配、提示词模板到分析引擎的全流程控制平台。</p>
+                        <router-link v-if="canReadReports" :to="taskLink()" class="inline-flex items-center gap-2 rounded-lg bg-blue-600 text-white px-4 py-3 mb-4">调查与报告 <Icon icon="mdi:arrow-right" /></router-link>
                         <div class="flex flex-wrap gap-4">
                             <div
                                 class="bg-white rounded-xl p-4 shadow-sm border border-blue-100 flex items-center space-x-3">
@@ -196,6 +198,7 @@ import { ref, computed, onMounted, onActivated, onDeactivated } from 'vue'
 import { useRouter } from 'vue-router'
 import Header from '@/components/Header.vue'
 import { Icon } from '@iconify/vue'
+import { taskLink } from '@/utils/agent/investigation'
 import AgentStartButton from '@/components/agent/AgentStartButton.vue'
 import { agentApi } from '@/api/agent'
 import { formatDateTime } from '@/utils/action'
@@ -212,6 +215,8 @@ const { counts } = useOverviewCounts([
   { permission: PERM.operations.agent.promptTemplate.read, fetch: () => agentApi.getPromptTemplateList({ page: 1, page_size: 1 }), fields: { templates: 'total' } }
 ])
 const { isMobile } = useMobileViewport()
+const canReadReports = computed(() => hasPerm(PERM.pages.agent.analysis.access)
+    && hasPerm(PERM.operations.agent.session.read) && hasPerm(PERM.operations.agent.report.read))
 const canViewSessions = computed(() => hasPerm(PERM.pages.agent.sessions.access) && hasPerm(PERM.operations.agent.session.read))
 const agentTotal = ref(null)
 const agentList = ref([])
@@ -292,7 +297,8 @@ async function loadAgentOptions() {
     }
 }
 
-function handleAgentStarted({ agentId, sessionId }) {
+function handleAgentStarted({ agentId, sessionId, taskId }) {
+    if (taskId) return router.push(taskLink(taskId))
     router.push({
         name: 'agent-analysis-detail',
         params: { sessionId: String(sessionId) },

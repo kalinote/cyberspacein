@@ -21,4 +21,6 @@ class EvidenceChainModel(Document, EvidenceGraph):
         indexes = [
             IndexModel([("deleted", ASCENDING), ("updated_at", DESCENDING)]),
             IndexModel([("nodes.chain_id", ASCENDING)]),
+            IndexModel([("last_operation_id", ASCENDING)],
+                       partialFilterExpression={"last_operation_id": {"$type": "string"}}),
         ]

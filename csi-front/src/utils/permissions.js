@@ -165,6 +165,19 @@ export const PERM = Object.freeze({
         execute: 'operation:agent:agent:execute'
       },
       session: { read: 'operation:agent:session:read' },
+      approval: { execute: 'operation:agent:approval:execute' },
+      cancel: { execute: 'operation:agent:cancel:execute' },
+      autoApproval: { execute: 'operation:agent:auto-approval:execute' },
+      entityFields: { update: 'operation:agent:entity-fields:update' },
+      external: { execute: 'operation:agent:external:execute' },
+      pricing: { update: 'operation:agent:pricing:update' },
+      workspaceMembers: { update: 'operation:agent:workspace-members:update' },
+      report: {
+        read: 'operation:agent:report:read',
+        create: 'operation:agent:report:create',
+        update: 'operation:agent:report:update',
+        execute: 'operation:agent:report:execute'
+      },
       modelConfig: {
         listRead: 'operation:agent:model-config-list:read',
         detailRead: 'operation:agent:model-config-detail:read',

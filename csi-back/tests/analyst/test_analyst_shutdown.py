@@ -51,8 +51,6 @@ def _reset_singletons(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:
     service_module.AnalystService._bots_lock = asyncio.Lock()
     service_module.AnalystService._sse_lock = asyncio.Lock()
     service_module.AnalystService._task_lock = asyncio.Lock()
-    hitl_module.HitlService._pending_resumes = {}
-    hitl_module.HitlService._resume_lock = asyncio.Lock()
 
     FakeNanobotSessionModel._docs = {}
     monkeypatch.setattr(hitl_module, "NanobotSessionModel", FakeNanobotSessionModel)
@@ -67,10 +65,16 @@ async def test_shutdown_empty_noop() -> None:
 
 
 @pytest.mark.asyncio
-async def test_shutdown_clears_hitl_queues() -> None:
-    hitl_module.HitlService._pending_resumes["s1"] = asyncio.Queue()
-    await service_module.AnalystService.shutdown_running_agents(timeout=1.0)
-    assert hitl_module.HitlService._pending_resumes == {}
+async def test_shutdown_leaves_durable_approvals_untouched(monkeypatch):
+    """关闭 API 进程不清空其他 Worker 的持久化审批。"""
+    from unittest.mock import AsyncMock
+
+    cancel = AsyncMock()
+    monkeypatch.setattr(service_module.AnalystApprovalStore, "cancel_pending_for_run", cancel)
+    await service_module.AnalystService.shutdown_running_agents()
+    cancel.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_shutdown_cancels_orphan_task_without_session_doc() -> None:
     async def _hang() -> None:

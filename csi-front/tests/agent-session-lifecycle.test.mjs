@@ -7,7 +7,8 @@ import { computed, nextTick, ref, toValue, watch } from 'vue'
 const source = readFileSync(new URL('../src/composables/useAgentSessionStream.js', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?\n/gm, '')
     .replace('export function useAgentSessionStream', 'function useAgentSessionStream')
-const createComposable = new Function('computed', 'nextTick', 'onUnmounted', 'ref', 'toValue', 'watch', 'agentApi', `${source}\nreturn useAgentSessionStream`)
+const createComposable = new Function('computed', 'nextTick', 'onUnmounted', 'ref', 'toValue', 'watch', 'agentApi', `const safeMode = ref(false), getAuthState = () => ({})
+${source}\nreturn useAgentSessionStream`)
 
 test('快速切换会话时，迟到详情不覆盖当前会话或状态', async () => {
     const pending = []

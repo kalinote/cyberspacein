@@ -424,6 +424,10 @@
                                     <ArticleDetailAnalysisPanel
                                         v-show="rightPanel === 'analysis'"
                                         :session-id="activeSessionId"
+                                    :task-id="agentSession?.task_id"
+                                    v-model:auto-approve="autoApprove"
+                                    :can-pause="statusRaw === 'running'"
+                                    :can-resume="Boolean(canResume)"
                                         :timeline-items="timelineItems"
                                         :register-events-scroll-el="registerEventsScrollEl"
                                         :on-events-scroll="onEventsScroll"
@@ -530,11 +534,12 @@
             :width="isMobile ? 'calc(100vw - 24px)' : '760px'"
             :top="isMobile ? '4vh' : '15vh'"
             :close-on-click-modal="false"
-            :show-close="false"
+            :show-close="!canApprove"
             @closed="onApprovalDialogClosed"
         >
             <div v-if="pendingApproval">
                 <p class="text-gray-600 mb-4">Agent 请求执行以下操作，请选择批准或拒绝：</p>
+                <p v-if="!canApprove" class="text-amber-700">当前账号仅可查看，不能审批此请求。</p>
                 <AgentApprovalPanel :approval="pendingApproval" />
                 <div v-if="showRejectReason" class="mt-4 pt-4 border-t border-gray-100">
                     <p class="text-sm text-gray-600 mb-2">拒绝理由（可选）</p>
@@ -548,13 +553,14 @@
                 </div>
             </div>
             <template #footer>
-                <template v-if="showRejectReason">
+                <el-button v-if="!canApprove" @click="showApprovalDialog = false">关闭</el-button>
+                <template v-else-if="showRejectReason">
                     <el-button @click="cancelRejectFlow" :disabled="approvalLoading">返回</el-button>
-                    <el-button type="danger" @click="submitApprovalDecision('reject')" :loading="approvalLoading">确认拒绝</el-button>
+                    <el-button type="danger" :disabled="!canApprove" @click="submitApprovalDecision('reject')" :loading="approvalLoading">确认拒绝</el-button>
                 </template>
                 <template v-else>
-                    <el-button type="danger" @click="showRejectReason = true" :loading="approvalLoading">拒绝</el-button>
-                    <el-button type="primary" @click="submitApprovalDecision('approve')" :loading="approvalLoading">批准</el-button>
+                    <el-button type="danger" :disabled="!canApprove" @click="showRejectReason = true" :loading="approvalLoading">拒绝</el-button>
+                    <el-button type="primary" :disabled="!canApprove" @click="submitApprovalDecision('approve')" :loading="approvalLoading">批准</el-button>
                 </template>
             </template>
         </el-dialog>
@@ -623,8 +629,9 @@ const activeSessionId = ref('')
 const activeAgentId = ref('')
 
 const forumEntityUuid = computed(() => forumData.value?.uuid || '')
-const forumEntityType = computed(() => forumData.value?.entity_type || '')
+const forumEntityType = computed(() => forumData.value?.entity_type || 'forum')
 
+const canApprove = computed(() => hasPerm(PERM.operations.agent.approval.execute))
 const agentStream = useAgentSessionStream({
     sessionId: activeSessionId,
     agentId: activeAgentId,
@@ -634,6 +641,10 @@ const agentStream = useAgentSessionStream({
 
 const {
     userPrompt,
+    autoApprove,
+    session: agentSession,
+    statusRaw,
+    canResume,
     sendLoading,
     cancelLoading,
     todos,
@@ -849,7 +860,7 @@ const analyzeOptions = ref([])
 
 const defaultInjectionParam = computed(() => ({
     entity_uuid: forumData.value?.uuid || '',
-    entity_type: forumData.value?.entity_type || '',
+    entity_type: forumData.value?.entity_type || 'forum',
 }))
 
 const loadAnalyzeOptions = async () => {
@@ -1171,7 +1182,7 @@ function openAnalysisFullscreen() {
             agent_id: activeAgentId.value,
             injection_param: JSON.stringify({
                 entity_uuid: forumData.value?.uuid || '',
-                entity_type: forumData.value?.entity_type || '',
+                entity_type: forumData.value?.entity_type || 'forum',
             }),
         },
     })

@@ -163,9 +163,20 @@ routes:
   - {method: DELETE, path: "/agent/agents/{agent_id}", principal: user, permission: "operation:agent:agent:delete"}
   - {method: POST, path: "/agent/start", principal: user, permission: "operation:agent:agent:execute"}
   - {method: POST, path: "/agent/message", principal: user, permission: "operation:agent:agent:execute"}
-  - {method: GET, path: "/agent/status", principal: user, permission: "operation:agent:agent:execute"}
-  - {method: POST, path: "/agent/approve", principal: user, permission: "operation:agent:agent:execute"}
-  - {method: POST, path: "/agent/cancel", principal: user, permission: "operation:agent:agent:execute"}
+  - {method: GET, path: "/agent/tasks", principal: user, permission: "operation:agent:report:read"}
+  - {method: GET, path: "/agent/tasks/{task_id}", principal: user, permission: "operation:agent:report:read"}
+  - {method: GET, path: "/agent/reports", principal: user, permission: "operation:agent:report:read"}
+  - {method: GET, path: "/agent/reports/{report_id}", principal: user, permission: "operation:agent:report:read"}
+  - {method: POST, path: "/agent/reports/{report_id}/review", principal: user, permission: "operation:agent:report:read"}
+  - {method: POST, path: "/agent/reports/{report_id}/transfers", principal: user, permission: "operation:agent:report:update"}
+  - {method: GET, path: "/agent/knowledge", principal: user, permission: "operation:agent:report:read"}
+  - {method: GET, path: "/agent/artifacts/{artifact_id}", principal: user, permission: "operation:agent:session:read"}
+  - {method: GET, path: "/agent/runs/{run_id}", principal: user, permission: "operation:agent:session:read"}
+  - {method: POST, path: "/agent/pause", principal: user, permission: "operation:agent:cancel:execute"}
+  - {method: POST, path: "/agent/resume", principal: user, permission: "operation:agent:agent:execute"}
+  - {method: GET, path: "/agent/status", principal: user, permission: "operation:agent:session:read"}
+  - {method: POST, path: "/agent/approve", principal: user, permission: "operation:agent:approval:execute"}
+  - {method: POST, path: "/agent/cancel", principal: user, permission: "operation:agent:cancel:execute"}
   - {method: GET, path: "/agent/sessions", principal: user, permission: "operation:agent:session:read"}
   - {method: GET, path: "/agent/sessions/{session_id}", principal: user, permission: "operation:agent:session:read"}
   - {method: POST, path: "/agent/configs/models", principal: user, permission: "operation:agent:model-config:create"}
@@ -256,7 +267,7 @@ routes:
   - {method: POST, path: "/studio/match", principal: public}
   - {method: GET, path: "/studio/catalog", principal: public}
   - {method: GET, path: "/studio/metrics", principal: public}
-  - {method: POST, path: "/studio/pricing", principal: public}
+  - {method: POST, path: "/studio/pricing", principal: user, permission: "operation:agent:pricing:update"}
   - {method: GET, path: "/studio/resources", principal: public}
   - {method: GET, path: "/studio/components", principal: public}
   - {method: POST, path: "/studio/templates", principal: public}

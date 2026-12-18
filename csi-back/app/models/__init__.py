@@ -32,6 +32,7 @@ from app.models.agent.sse_event import (
     NanobotAgentSseEventModel,
     NanobotAgentSseEventStateModel,
 )
+from app.models.agent.investigation import AnalysisArtifact, AnalysisReport, AnalysisTask
 from app.models.agent.runtime import (
     NanobotApprovalModel,
     NanobotRunModel,
@@ -89,6 +90,9 @@ def get_all_models() -> List[Type[Document]]:
         NanobotSkillFileModel,
         NanobotAgentSseEventModel,
         NanobotAgentSseEventStateModel,
+        AnalysisTask,
+        AnalysisReport,
+        AnalysisArtifact,
         NanobotRunModel,
         NanobotApprovalModel,
         NanobotToolExecutionModel,

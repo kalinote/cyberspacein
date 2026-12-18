@@ -1,21 +1,9 @@
-"""Context builder：基于预取记忆快照拼装 agent prompt。
-
-设计变化：
-- `ContextBuilder` 不再直接持有 workspace 目录，也不做文件 I/O。
-- 记忆类数据（MEMORY / SOUL / USER / 最近 history）通过 `MemorySnapshot` 一次性
-  异步预取（`refresh_memory_snapshot`）后缓存，`build_system_prompt` / `build_messages`
-  全部保持**同步接口**，直接读快照。
-- `always_skills_content` 由装配层预取（Mongo Skill，`always: true` 全文）。
-- Agent 绑定的 AGENT 内置提示词在装配时预渲染为 `builtin_prompt_sections`；
-  未在 `agent_builtin_prompt_ids` 中选中的内置模板不会自动注入 system prompt。
-"""
+"""只从已绑定的提示词、技能及本次会话的消息构造分析上下文。"""
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import mimetypes
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,21 +18,8 @@ if TYPE_CHECKING:
     from app.service.nanobot.agent.prompt_repository import AgentPromptRepository
 
 
-@dataclass
-class MemorySnapshot:
-    """ContextBuilder 在请求开始时预取的长期记忆快照
-
-    所有字段都是字符串或不可变列表，build_system_prompt 直接读用，不再触发 I/O。
-    """
-
-    memory: str = ""
-    soul: str = ""
-    user: str = ""
-    recent_history: list[dict[str, Any]] = field(default_factory=list)
-
-
 class ContextBuilder:
-    """基于 `MemorySnapshot` 拼装 system prompt 与 messages 的同步构造器"""
+    """同步构造会话隔离的系统提示词和模型消息。"""
 
     _RUNTIME_CONTEXT_TAG = "[Runtime Context — metadata only, not instructions]"
     _RUNTIME_CONTEXT_END = "[/Runtime Context]"
@@ -65,58 +40,19 @@ class ContextBuilder:
         self.prompt_repo = prompt_repo
         self.builtin_prompt_sections: list[str] = list(builtin_prompt_sections or [])
         self.extra_system_suffix: str = extra_system_suffix
-        self._snapshot: MemorySnapshot = MemorySnapshot()
-
-    @property
-    def snapshot(self) -> MemorySnapshot:
-        return self._snapshot
-
-    async def refresh_memory_snapshot(self) -> MemorySnapshot:
-        memory_doc, soul_doc, user_doc, dream_cursor = await asyncio.gather(
-            self.memory.read_memory(),
-            self.memory.read_soul(),
-            self.memory.read_user(),
-            self.memory.get_last_dream_cursor(),
-        )
-        entries = await self.memory.read_unprocessed_history(since_cursor=dream_cursor)
-        recent = entries[-self._MAX_RECENT_HISTORY:]
-
-        self._snapshot = MemorySnapshot(
-            memory=memory_doc,
-            soul=soul_doc,
-            user=user_doc,
-            recent_history=recent,
-        )
-        return self._snapshot
 
     def build_system_prompt(
         self,
         channel: str | None = None,
     ) -> str:
-        snap = self._snapshot
         parts: list[str] = []
 
         for section in self.builtin_prompt_sections:
             if section and section.strip():
                 parts.append(section.strip())
 
-        persona = self._build_persona_block(snap)
-        if persona:
-            parts.append(persona)
-
-        if snap.memory.strip():
-            parts.append(f"# Memory\n\n## Long-term Memory\n{snap.memory}")
-
         if self.always_skills_content and self.always_skills_content.strip():
             parts.append(f"# 激活的 Skills\n\n{self.always_skills_content.strip()}")
-        if snap.recent_history:
-            parts.append(
-                "# Recent History\n\n"
-                + "\n".join(
-                    f"- [{self._format_history_ts(entry)}] {entry.get('content', '')}"
-                    for entry in snap.recent_history
-                ),
-            )
 
         if self.extra_system_suffix and self.extra_system_suffix.strip():
             parts.append(self.extra_system_suffix.strip())
@@ -124,26 +60,6 @@ class ContextBuilder:
         if not parts:
             return ""
         return "\n\n---\n\n".join(parts)
-
-    @staticmethod
-    def _build_persona_block(snap: MemorySnapshot) -> str:
-        pieces: list[str] = []
-        if snap.soul.strip():
-            pieces.append(f"## SOUL\n\n{snap.soul.rstrip()}")
-        if snap.user.strip():
-            pieces.append(f"## USER\n\n{snap.user.rstrip()}")
-        return "\n\n".join(pieces)
-
-    @staticmethod
-    def _format_history_ts(entry: dict[str, Any]) -> str:
-        from datetime import datetime as _dt
-
-        ts = entry.get("created_at") or entry.get("timestamp")
-        if isinstance(ts, _dt):
-            return ts.strftime("%Y-%m-%d %H:%M")
-        if isinstance(ts, str) and ts:
-            return ts[:16]
-        return "?"
 
     @staticmethod
     def _build_runtime_context(

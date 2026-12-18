@@ -1,10 +1,12 @@
 <template>
-    <div ref="editorContainer" class="monaco-editor-container" :style="containerStyle"></div>
+    <textarea v-if="usePlainText" class="monaco-editor-container p-3 font-mono text-sm"
+        :style="containerStyle" :value="modelValue" :readonly="readOnly" aria-label="纯文本编辑"
+        @input="emit('update:modelValue', $event.target.value)" />
+    <div v-else ref="editorContainer" class="monaco-editor-container" :style="containerStyle"></div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import loader from '@monaco-editor/loader'
 
 const props = defineProps({
     modelValue: {
@@ -32,6 +34,7 @@ const containerStyle = computed(() => ({
 const emit = defineEmits(['update:modelValue', 'ready'])
 
 const editorContainer = ref(null)
+const usePlainText = ref(false)
 let editor = null
 let monaco = null
 
@@ -52,8 +55,15 @@ const formatDocument = async () => {
 }
 
 onMounted(async () => {
-    monaco = await loader.init()
-    
+    try {
+        monaco = await import('@/utils/monaco.js')
+    } catch {
+        // 离线环境仍允许编辑表单，保留原有只读限制。
+        usePlainText.value = true
+        return
+    }
+    if (!editorContainer.value) return
+
     editor = monaco.editor.create(editorContainer.value, {
         value: props.modelValue || '',
         language: props.language,

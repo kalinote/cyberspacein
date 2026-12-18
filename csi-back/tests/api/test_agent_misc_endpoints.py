@@ -199,7 +199,7 @@ def test_post_cancel_with_running_task(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _app()
     called: dict[str, Any] = {}
 
-    async def _cancel(agent_id: str, session_id: str, *, reason: str = "cancel") -> bool:
+    async def _cancel(agent_id: str, session_id: str, *, reason: str = "cancel", expected_run_id=None) -> bool:
         called["agent_id"] = agent_id
         called["session_id"] = session_id
         called["reason"] = reason
@@ -221,7 +221,7 @@ def test_post_cancel_with_running_task(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_post_cancel_without_running_task(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _app()
 
-    async def _cancel(agent_id: str, session_id: str, *, reason: str = "cancel") -> bool:
+    async def _cancel(agent_id: str, session_id: str, *, reason: str = "cancel", expected_run_id=None) -> bool:
         return False
 
     monkeypatch.setattr(runtime_ep.AnalystService, "cancel_agent", _cancel)
@@ -245,7 +245,7 @@ def test_post_cancel_default_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _app()
     called: dict[str, Any] = {}
 
-    async def _cancel(agent_id: str, session_id: str, *, reason: str = "cancel") -> bool:
+    async def _cancel(agent_id: str, session_id: str, *, reason: str = "cancel", expected_run_id=None) -> bool:
         called["reason"] = reason
         return True
 

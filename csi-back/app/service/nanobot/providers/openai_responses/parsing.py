@@ -30,7 +30,7 @@ async def iter_sse(response: httpx.Response) -> AsyncGenerator[dict[str, Any], N
     buffer: list[str] = []
 
     def _flush() -> dict[str, Any] | None:
-        data_lines = [l[5:].strip() for l in buffer if l.startswith("data:")]
+        data_lines = [line[5:].strip() for line in buffer if line.startswith("data:")]
         buffer.clear()
         if not data_lines:
             return None
@@ -40,7 +40,7 @@ async def iter_sse(response: httpx.Response) -> AsyncGenerator[dict[str, Any], N
         try:
             return json.loads(data)
         except Exception:
-            logger.warning("Failed to parse SSE event JSON: {}", data[:200])
+            logger.warning("模型事件格式无效，已忽略")
             return None
 
     async for line in response.aiter_lines():
@@ -106,11 +106,7 @@ async def consume_sse(
                 try:
                     args = json.loads(args_raw)
                 except Exception:
-                    logger.warning(
-                        "Failed to parse tool call arguments for '{}': {}",
-                        buf.get("name") or item.get("name"),
-                        args_raw[:200],
-                    )
+                    logger.warning("工具调用参数解析失败，尝试修复格式")
                     args = json_repair.loads(args_raw)
                     if not isinstance(args, dict):
                         args = {"raw": args_raw}
@@ -169,11 +165,7 @@ def parse_response_output(response: Any) -> LLMResponse:
             try:
                 args = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
             except Exception:
-                logger.warning(
-                    "Failed to parse tool call arguments for '{}': {}",
-                    item.get("name"),
-                    str(args_raw)[:200],
-                )
+                logger.warning("工具调用参数解析失败，尝试修复格式")
                 args = json_repair.loads(args_raw) if isinstance(args_raw, str) else args_raw
                 if not isinstance(args, dict):
                     args = {"raw": args_raw}
@@ -257,11 +249,7 @@ async def consume_sdk_stream(
                 try:
                     args = json.loads(args_raw)
                 except Exception:
-                    logger.warning(
-                        "Failed to parse tool call arguments for '{}': {}",
-                        buf.get("name") or getattr(item, "name", None),
-                        str(args_raw)[:200],
-                    )
+                    logger.warning("工具调用参数解析失败，尝试修复格式")
                     args = json_repair.loads(args_raw)
                     if not isinstance(args, dict):
                         args = {"raw": args_raw}

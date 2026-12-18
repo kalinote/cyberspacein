@@ -12,6 +12,7 @@ from jinja2 import Environment
 from loguru import logger
 
 from app.models.agent.nanobot import NanobotMemoryDocsModel
+from app.service.nanobot.bootstrap.builtin_agent_prompts import effective_seed
 from app.schemas.constants import NANOBOT_BUILTIN_WORKSPACE_ID, NanobotMemoryDocTypeEnum
 
 logger = logger.bind(name=__name__)
@@ -56,6 +57,7 @@ class AgentPromptRepository:
 
     def __init__(self) -> None:
         self._name_cache: dict[str, str] = {}
+        self.frozen: dict[str, str] | None = None
 
     @staticmethod
     def render(template: str, *, strip: bool = False, **kwargs: Any) -> str:
@@ -100,6 +102,7 @@ class AgentPromptRepository:
             raise AgentPromptNotFoundError(
                 f"文档 workspace 不是内置域: id={doc.id} workspace_id={doc.workspace_id}"
             )
+        doc.content = effective_seed(doc.name, doc.content)
         return doc
 
     async def get_content_by_id(self, doc_id: str) -> str:
@@ -107,6 +110,10 @@ class AgentPromptRepository:
         return doc.content
 
     async def get_content_by_name(self, name: str) -> str:
+        if self.frozen is not None:
+            if name not in self.frozen:
+                raise AgentPromptNotFoundError(f"运行快照缺少内部提示词 {name}")
+            return self.frozen[name]
         if name in self._name_cache:
             return self._name_cache[name]
         doc = await self._fetch_agent_doc(name=name)
@@ -123,7 +130,7 @@ class AgentPromptRepository:
             }
         ).to_list()
         for doc in docs:
-            self._name_cache[doc.name] = doc.content
+            self._name_cache[doc.name] = effective_seed(doc.name, doc.content)
 
     def render_cached_name(self, name: str, *, strip: bool = False, **kwargs: Any) -> str:
         """同步渲染已缓存的内部模板（须先 warm_internal_templates）。"""
@@ -174,6 +181,7 @@ class AgentPromptRepository:
             doc = by_id.get(doc_id)
             if doc is None:
                 raise AgentPromptNotFoundError(f"AGENT 提示词不存在: id={doc_id}")
+            doc.content = effective_seed(doc.name, doc.content)
             ordered.append(doc)
         return ordered
 

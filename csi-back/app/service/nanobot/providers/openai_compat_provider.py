@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import hashlib
-import importlib.util
 import os
 import secrets
 import string
@@ -19,7 +18,7 @@ from loguru import logger
 
 from openai import AsyncOpenAI
 
-from app.service.nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
+from app.service.nanobot.providers.base import LLMProvider, LLMResponse, ProviderRequestStopped, ToolCallRequest
 from app.service.nanobot.providers.openai_responses import (
     consume_sdk_stream,
     convert_messages,
@@ -955,12 +954,16 @@ class OpenAICompatProvider(LLMProvider):
                     if not self._should_fallback_from_responses_error(responses_error):
                         raise
                     self._record_responses_failure(model, reasoning_effort)
+                    if self.before_retry:
+                        await self.before_retry()
 
             kwargs = self._build_kwargs(
                 messages, tools, model, max_tokens, temperature,
                 reasoning_effort, tool_choice,
             )
             return self._parse(await self._client.chat.completions.create(**kwargs))
+        except ProviderRequestStopped:
+            raise
         except Exception as e:
             return self._handle_error(e, spec=self._spec, api_base=self.api_base)
 
@@ -1015,6 +1018,8 @@ class OpenAICompatProvider(LLMProvider):
                     if not self._should_fallback_from_responses_error(responses_error):
                         raise
                     self._record_responses_failure(model, reasoning_effort)
+                    if self.before_retry:
+                        await self.before_retry()
 
             kwargs = self._build_kwargs(
                 messages, tools, model, max_tokens, temperature,
@@ -1054,6 +1059,8 @@ class OpenAICompatProvider(LLMProvider):
                 finish_reason="error",
                 error_kind="timeout",
             )
+        except ProviderRequestStopped:
+            raise
         except Exception as e:
             return self._handle_error(e, spec=self._spec, api_base=self.api_base)
 

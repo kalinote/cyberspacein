@@ -5,6 +5,7 @@ import * as Vue from 'vue'
 import { babelParse, compileScript, compileTemplate, parse } from 'vue/compiler-sfc'
 import { PERM } from '../src/utils/permissions.js'
 import { KNOWLEDGE_DESTINATIONS } from '../src/utils/knowledgeNavigation.js'
+import * as investigation from '../src/utils/agent/investigation.js'
 import * as formatters from '../src/utils/action/formatters.js'
 
 /**
@@ -23,7 +24,10 @@ function loadComponent(path, { search, highlight, request, denied = [], mobile =
   const targetContent = new Function('hasAll', 'PERM', `${helpersSource.replace(/^import .*$/gm, '').replace(/export function /g, 'function ')}\nreturn { plainExcerpt, entityDetailPath }`)(permissionKit.hasAll, PERM)
   const imports = {
     vue: { ...Vue, onMounted: callback => hooks.mounted.push(callback), onActivated: callback => hooks.activated.push(callback), onDeactivated: callback => hooks.deactivated.push(callback), onBeforeUnmount: callback => hooks.unmount.push(callback) },
-    'vue-router': { useRouter: () => ({ push() {} }), onBeforeRouteLeave: callback => hooks.leave.push(callback) },
+    '@/utils/agent/investigation': investigation,
+    '@/stores/auth': { getAuthState: () => ({ sessionId: '验收会话' }) },
+    '@/api/agent': { agentApi: { getAgentsConfigList: async () => ({ data: [] }) } },
+    'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push() {} }), onBeforeRouteLeave: callback => hooks.leave.push(callback) },
     '@/utils/request': { request },
     '@/stores/safeMode': { safeMode: Vue.ref(false) },
     'element-plus': { ElMessageBox: { confirm: async () => true }, ElMessage: { warning: text => messages.push(text), success: text => messages.push(text), error: text => messages.push(text) } },

@@ -16,7 +16,8 @@ EXECUTOR = RUNTIME["services"]["csi-component-executor"]
 
 def test_independent_projects():
     """两个项目独立构建和启停，通过宿主机发布端口连接。"""
-    assert set(SERVICES) == {"csi-back-api", "csi-action-scheduler", "csi-alert-worker"}
+    assert set(SERVICES) == {"csi-back-api", "csi-action-scheduler", "csi-alert-worker", "csi-analysis-worker"}
+    assert "container_name" not in SERVICES["csi-analysis-worker"]
     assert set(RUNTIME["services"]) == {"csi-component-review", "csi-component-executor"}
     assert RUNTIME["name"] == "csi-component-runtime"
     for project in (CONFIG, RUNTIME):
@@ -40,6 +41,29 @@ def test_independent_projects():
     for key in collector:
         assert EXECUTOR["environment"][key] == "${" + key + ":-" + runtime[key] + "}"
     assert not runtime["CSI_COLLECTOR_RABBITMQ_PASSWORD"]
+
+
+def test_analysis_worker_and_migration_image():
+    """独立分析进程使用同一套生效配置，镜像包含手动迁移入口。"""
+    api = SERVICES["csi-back-api"]
+    worker = SERVICES["csi-analysis-worker"]
+    assert api["environment"]["CSI_ANALYSIS_WORKER_MODE"] == "separate"
+    assert api["environment"]["NANOBOT_RUNTIME_WORKER_ENABLED"] == "false"
+    assert worker["environment"]["CSI_PROCESS_ROLE"] == "analysis-worker"
+    assert worker["env_file"] == api["env_file"]
+    assert worker["environment"]["CSI_SYSTEM_CONFIG_FILE"] == api["environment"]["CSI_SYSTEM_CONFIG_FILE"]
+    assert "./data:/app/data" in worker["volumes"] and "./data:/app/data" in api["volumes"]
+    assert worker["depends_on"]["csi-back-api"]["condition"] == "service_healthy"
+    assert worker["command"] == ["python", "-m", "app.analysis_worker"]
+    assert worker["healthcheck"]["test"] == ["CMD", *worker["command"], "healthcheck"]
+    backend = ROOT / "csi-back"
+    dockerfile = (backend / "Dockerfile").read_text(encoding="utf8").splitlines()
+    rules = (backend / ".dockerignore").read_text(encoding="utf8").splitlines()
+    scripts = {name for line in dockerfile if line.endswith(" ./scripts/") for name in line.split()[1:-1]}
+    for script in ("scripts/action_exit_audit.py", "scripts/analysis_migration.py"):
+        assert script in scripts and (backend / script).is_file()
+        assert rules.index("!" + script) > rules.index("scripts/**")
+    assert not any("analysis_migration" in line for line in dockerfile if not line.startswith("COPY "))
 
 
 def test_component_image_and_identity():

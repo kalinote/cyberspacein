@@ -249,3 +249,23 @@ def test_storage_coordination_rejects_stale_file_signature(
             resolutions={},
             actor="system",
         )
+
+
+
+def test_analysis_worker_reads_runtime_without_consuming_pending(monkeypatch, tmp_path):
+    """独立进程不确认待重启版本，运行中更新只同步已生效值。"""
+    apply_minimal_settings_env(monkeypatch)
+    path = tmp_path / "shared.json"
+    api, _ = make_manager(monkeypatch, path)
+    api.stage_pending({"NANOBOT_RUNTIME_WORKER_CONCURRENCY": 9}, 0, "system")
+    before = path.read_bytes()
+    monkeypatch.setenv("CSI_PROCESS_ROLE", "analysis-worker")
+    worker, proxy = make_manager(monkeypatch, path)
+    assert path.read_bytes() == before
+    assert proxy.NANOBOT_RUNTIME_WORKER_CONCURRENCY != 9
+    api.apply_runtime({"NANOBOT_SSE_FLUSH_MS": 50, "NANOBOT_ARTIFACT_TTL_HOURS": 3}, 1, "system")
+    before = path.read_bytes()
+    worker.refresh_analysis_runtime()
+    assert proxy.NANOBOT_SSE_FLUSH_MS == 50 and proxy.NANOBOT_ARTIFACT_TTL_HOURS == 3
+    assert proxy.NANOBOT_RUNTIME_WORKER_CONCURRENCY != 9
+    assert path.read_bytes() == before

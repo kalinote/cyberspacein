@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -118,7 +118,7 @@ def test_cap_chunk_size_preserves_user_boundary() -> None:
 
 
 @pytest.mark.asyncio
-async def test_archive_success_appends_history() -> None:
+async def test_archive_success_does_not_share_history() -> None:
     store = FakeMemoryStore()
     provider = MagicMock()
     provider.chat_with_retry = AsyncMock(
@@ -128,11 +128,11 @@ async def test_archive_success_appends_history() -> None:
 
     summary = await c.archive([{"role": "user", "content": "u"}])
     assert summary == "摘要"
-    assert store.appended == ["摘要"]
+    assert store.appended == []
 
 
 @pytest.mark.asyncio
-async def test_archive_failure_raw_dump() -> None:
+async def test_archive_failure_never_dumps_raw_messages() -> None:
     store = FakeMemoryStore()
     provider = MagicMock()
     provider.chat_with_retry = AsyncMock(side_effect=RuntimeError("boom"))
@@ -140,7 +140,7 @@ async def test_archive_failure_raw_dump() -> None:
 
     summary = await c.archive([{"role": "user", "content": "u"}])
     assert summary is None
-    assert store.raw_archived and store.raw_archived[0][0]["content"] == "u"
+    assert not store.raw_archived and not store.appended
 
 
 @pytest.mark.asyncio
@@ -181,8 +181,9 @@ async def test_maybe_consolidate_updates_last_consolidated_and_last_summary(monk
     await c.maybe_consolidate_by_tokens(s)
 
     assert s.last_consolidated == 2
-    # sessions.save 至少调用 2 次：一次推进 last_consolidated、一次写 _last_summary
-    assert len(sessions.saved) >= 2
+    assert len(sessions.saved) == 1
+    assert s.metadata["_last_summary"]["through_seq"] == 2
+    assert s.metadata["_last_summary"]["session_id"] == s.id
     assert s.metadata.get("_last_summary", {}).get("text") == "S1"
 
 

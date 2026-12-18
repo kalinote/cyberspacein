@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { parse } from 'vue/compiler-sfc'
 import { PERM } from '../src/utils/permissions.js'
+import { budgetValues } from '../src/utils/agent/investigation.js'
 import * as reasoning from '../src/utils/agent/reasoningEffort.js'
 import * as skillTree from '../src/utils/skillFileTree.js'
 
@@ -32,7 +33,7 @@ function configHarness(overrides = {}) {
   const defaultApi = async () => ({ code: 0, data: { items: [], total: 0, page: 1, page_size: 10 } })
   const api = new Proxy(overrides, { get: (target, key) => target[key] || defaultApi })
   const dependencies = {
-    ref, computed, nextTick, watch,
+    ref, computed, nextTick, watch, budgetValues,
     onMounted: () => {}, onActivated: fn => { hooks.activate = fn }, onDeactivated: fn => { hooks.deactivate = fn }, onBeforeUnmount: fn => { hooks.unmount = fn },
     defineOptions: () => {}, useMobileViewport: () => ({ isMobile: ref(true) }),
     findNavItemByKey: (items, key) => items.find(item => item.key === key),
@@ -370,4 +371,31 @@ test('技能文件并发和权限变化不覆盖新文件或误清空未保存�
   await revokedWrite
   assert.equal(state.originalContent.value, '准备保存')
   assert.equal(state.isDirty.value, true)
+})
+
+test('工作区只发送获准的策略字段，未选择的外部服务不随编辑提交', async () => {
+  const saved = []
+  const state = configHarness({ updateWorkspace: async (_id, body) => { saved.push(body) } })
+  const workspace = {
+    name: '验收', enabled_tools: ['wiki_edit'], auto_approve_tools: ['wiki_edit', 'modify_entity'],
+    shared: true, member_user_ids: [' U1', 'U1', 'U2'], budget_limits: { tokens: 4000, seconds: null },
+    mcp_read_only_tools: { docs: ['mcp_docs_read'] },
+  }
+  for (const allowed of [true, false]) {
+    if (!allowed) {
+      state.denied.add(PERM.operations.agent.workspaceMembers.update)
+      state.denied.add(PERM.operations.agent.autoApproval.execute)
+      state.denied.add(PERM.operations.agent.external.execute)
+    }
+    state.workspaceFormRef.value = { validate: async () => true }
+    state.editingWorkspaceId.value = '工作区'
+    state.workspaceFormData.value = workspace
+    await state.handleWorkspaceSubmit()
+  }
+  assert.deepEqual(saved[0].member_user_ids, ['U1', 'U2'])
+  assert.deepEqual(saved[0].auto_approve_tools, ['wiki_edit'])
+  assert.deepEqual(saved[0].budget_limits, { tokens: 4000 })
+  assert.deepEqual(saved[0].mcp_read_only_tools, workspace.mcp_read_only_tools)
+  assert.ok(!('enabled_mcp_servers' in saved[0]))
+  for (const field of ['member_user_ids', 'auto_approve_tools', 'mcp_read_only_tools']) assert.ok(!(field in saved[1]))
 })

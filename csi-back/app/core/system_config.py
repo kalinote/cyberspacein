@@ -119,13 +119,18 @@ CONFIG_FIELDS = (
     _f("OUT_SERVICE_PROXY", "外部代理地址", "network", "runtime", "string", sensitive=True, constraints={"format": "url", "optional": True}),
     _f("MAX_LOGO_SIZE", "Logo 最大大小", "network", "runtime", "integer", description="单位：字节", constraints=POSITIVE),
     _f("NANOBOT_AGENT_MAX_PARALLEL_SESSIONS", "Agent 最大并行会话", "agent", "runtime", "integer", description="0 表示不限制", constraints=NON_NEGATIVE),
+    _f("NANOBOT_ARTIFACT_TTL_HOURS", "未引用分析附件的保留时长", "agent", "runtime", "integer", description="单位：小时", constraints=POSITIVE),
+    _f("NANOBOT_ARTIFACT_MAX_BYTES", "单个分析附件的最大字节数", "agent", "runtime", "integer", constraints=POSITIVE),
+    _f("NANOBOT_SSE_QUEUE_CAPACITY", "单个分析订阅的事件队列容量", "agent", "runtime", "integer", constraints={"min": 16, "max": 4096}),
+    _f("NANOBOT_SSE_FLUSH_MS", "正文增量合并间隔", "agent", "runtime", "integer", description="单位：毫秒", constraints={"min": 10, "max": 1000}),
+    _f("NANOBOT_SSE_FLUSH_CHARS", "正文增量合并字符数", "agent", "runtime", "integer", constraints={"min": 16, "max": 8192}),
     _f("NANOBOT_SHUTDOWN_TIMEOUT_S", "Agent 关闭超时", "agent", "runtime", "number", description="单位：秒", constraints={"min": 1}),
-    _f("NANOBOT_RUNTIME_WORKER_ENABLED", "启用分析任务 Worker", "agent", "restart", "boolean"),
+    _f("NANOBOT_RUNTIME_WORKER_ENABLED", "启用 API 内嵌分析 Worker（独立部署时无效）", "agent", "restart", "boolean"),
     _f("NANOBOT_RUNTIME_WORKER_CONCURRENCY", "分析 Worker 并发数", "agent", "restart", "integer", constraints=POSITIVE),
     _f("NANOBOT_RUNTIME_POLL_SECONDS", "分析任务扫描间隔", "agent", "runtime", "number", description="单位：秒", constraints={"min": 0.01}),
     _f("NANOBOT_RUNTIME_LEASE_SECONDS", "分析任务租约时长", "agent", "restart", "integer", description="单位：秒", constraints=POSITIVE),
     _f("NANOBOT_RUNTIME_HEARTBEAT_SECONDS", "分析 Worker 心跳间隔", "agent", "restart", "integer", description="单位：秒，必须小于租约时长", constraints=POSITIVE),
-    _f("NANOBOT_RUNTIME_MAX_ATTEMPTS", "分析任务最大领取次数", "agent", "runtime", "integer", constraints=POSITIVE),
+    _f("NANOBOT_RUNTIME_MAX_ATTEMPTS", "分析任务故障尝试上限", "agent", "runtime", "integer", constraints=POSITIVE),
     _f("NANOBOT_EVENT_STREAM_MAXLEN", "实时事件流最大长度", "agent", "runtime", "integer", constraints={"min": 100}),
     _f("NANOBOT_EVENT_STREAM_TTL_SECONDS", "实时事件流保留时间", "agent", "runtime", "integer", description="单位：秒", constraints={"min": 60}),
     _f("EMBEDDING_MODEL", "Embedding 模型", "integration", "restart", "string"),
@@ -304,6 +309,10 @@ class SystemConfigManager:
         with self.lock:
             state = self._read_unlocked()
             overrides = dict(state.get("active") or {})
+            if os.environ.get("CSI_PROCESS_ROLE") == "analysis-worker":
+                # 独立 Worker 只读取 API 已提交的版本，不消耗待重启配置的尝试次数。
+                self._version = int(state.get("version") or 0)
+                return self._candidate(overrides)
             baseline = self._candidate({})
             baseline_fingerprint = self._checksum(baseline.model_dump())
             if state.get("restart_required"):
@@ -360,6 +369,19 @@ class SystemConfigManager:
 
     def bind_settings(self, settings_ref: Any) -> None:
         self._settings_ref = settings_ref
+
+    def refresh_analysis_runtime(self) -> None:
+        """独立分析进程仅跟随已生效的运行时配置，保留本进程的连接与重启项。"""
+        state = self.state()
+        version = int(state.get("version") or 0)
+        if self._version == version:
+            return
+        candidate = self._candidate(state.get("active") or {})
+        changes = {item.key: getattr(candidate, item.key) for item in CONFIG_FIELDS if item.apply_mode == "runtime"}
+        updated = self._settings_ref.snapshot().model_copy(update=changes)
+        updated.validate_analyst_runtime()
+        self._settings_ref.swap(updated)
+        self._version = version
 
     def _candidate(self, overrides: dict[str, Any]) -> Any:
         if self._settings_cls is None:

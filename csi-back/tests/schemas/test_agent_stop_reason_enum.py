@@ -21,6 +21,7 @@ def test_all_runner_values_are_enum_members() -> None:
         "error",
         "empty_final_response",
         "max_iterations",
+        "budget_exhausted",
         "awaiting_approval",
     }
     assert {m.value for m in AgentStopReasonEnum} == expected

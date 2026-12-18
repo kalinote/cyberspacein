@@ -34,22 +34,22 @@
                 :todo-status-icon-color="todoStatusIconColor"
             />
             <div class="shrink-0 flex justify-end px-3 pt-2 bg-white border-t border-gray-100">
-                <AgentAutoApproveSwitch />
+                <router-link v-if="taskId && hasPerm(PERM.pages.agent.analysis.access)" class="text-sm text-blue-600 mr-auto" :to="taskLink(taskId)">查看调查与报告</router-link>
+                <AgentAutoApproveSwitch v-model="autoApprove" />
             </div>
             <AgentContinueChatBar
                 :user-prompt="userPrompt"
                 :send-loading="sendLoading"
                 :cancel-loading="cancelLoading"
                 :can-send-message="canSendMessage"
-                :can-cancel="canCancel"
+                :can-cancel="canCancel" :can-pause="canPause" :can-resume="canResume"
                 :has-session="true"
                 :sse-connected="sseConnected"
                 :status-label="statusLabel"
                 :status-tag-type="statusTagType"
                 @update:user-prompt="emit('update:userPrompt', $event)"
-                @keydown.ctrl.enter.prevent="emit('send')"
                 @send="emit('send')"
-                @cancel="emit('cancel')"
+                @cancel="emit('cancel', $event)"
             />
         </template>
     </div>
@@ -62,7 +62,16 @@ import AgentContinueChatBar from '@/components/agent/AgentContinueChatBar.vue'
 import AgentTodosPanel from '@/components/agent/AgentTodosPanel.vue'
 import AgentAutoApproveSwitch from '@/components/agent/AgentAutoApproveSwitch.vue'
 
+import { hasPerm } from '@/utils/permissionKit'
+import { PERM } from '@/utils/permissions'
+import { taskLink } from '@/utils/agent/investigation'
+
+const autoApprove = defineModel('autoApprove', { type: Boolean, default: false })
+
 defineProps({
+    taskId: String,
+    canPause: Boolean,
+    canResume: Boolean,
     emptyDescription: { type: String, default: '请先在信息栏通过「分析此实体」启动分析任务' },
     sessionId: {
         type: String,

@@ -22,6 +22,7 @@ export function buildAgentTimelineDisplay(rawItems) {
     for (const rawItem of Array.isArray(rawItems) ? rawItems : []) {
         if (!rawItem || typeof rawItem !== 'object') continue
 
+        if (['debug_prompt', 'reasoning_stream', 'assistant_reasoning_stream'].includes(rawItem.kind)) continue
         const item = {
             ...rawItem,
             displayKey: `event-${rawItem.id}`,
@@ -46,7 +47,6 @@ export function buildAgentTimelineDisplay(rawItems) {
         const isSystemError = item.kind === 'system' && /error|failed/.test(systemSubtype)
         if (
             item.kind === 'status'
-            || item.kind === 'debug_prompt'
             || (item.kind === 'system' && !isSystemError)
         ) {
             technicalItems.push(item)

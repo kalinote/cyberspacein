@@ -1,4 +1,5 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
@@ -56,7 +57,7 @@ async def lifespan(app: FastAPI):
     await ensure_builtin_agent_prompts()
 
     analyst_runtime_worker = None
-    if settings.NANOBOT_RUNTIME_WORKER_ENABLED:
+    if settings.NANOBOT_RUNTIME_WORKER_ENABLED and os.environ.get("CSI_ANALYSIS_WORKER_MODE") != "separate":
         from app.service.analyst.runtime_worker import AnalystRuntimeWorker
 
         analyst_runtime_worker = AnalystRuntimeWorker()
@@ -105,6 +106,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Analysis-Cursor", "X-Authorization-Version"],
 )
 
 app.add_middleware(ResponseMiddleware)

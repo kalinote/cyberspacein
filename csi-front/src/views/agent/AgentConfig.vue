@@ -1192,6 +1192,14 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="Object.keys(agentWorkspaceDetail?.enabled_mcp_servers || {}).length" label="MCP 服务">
+          <el-select v-model="agentFormData.mcp_servers" multiple clearable placeholder="选择已审核的只读服务">
+            <el-option v-for="(server, name) in agentWorkspaceDetail.enabled_mcp_servers" :key="name"
+              :label="name + (server.read_only_tools?.length ? '' : '（未登记只读工具）')" :value="name"
+              :disabled="!server.read_only_tools?.length && !agentFormData.mcp_servers.includes(name)" />
+          </el-select>
+          <small class="text-slate-500">运行时仍须具备外部调用权限，未登记的工具无法使用。</small>
+        </el-form-item>
         <el-form-item label="技能" prop="skills">
           <el-select
             v-model="agentFormData.skills"
@@ -1389,6 +1397,34 @@
           </el-select>
         </el-form-item>
       </AgentConfigFormGroup>
+      <AgentConfigFormGroup title="准入、审批与预算" hint="成员范围、运行上限和只读工具">
+        <el-form-item label="会话范围">
+          <el-radio-group v-model="workspaceFormData.shared" :disabled="!canManageMembers">
+            <el-radio-button :value="false">本人会话</el-radio-button>
+            <el-radio-button :value="true">仅指定成员共享</el-radio-button>
+          </el-radio-group>
+          <p class="text-xs text-gray-500">本人会话模式下沿用工作区原有准入。指定成员后，名单外普通用户不能再进入。</p>
+        </el-form-item>
+        <el-form-item v-if="workspaceFormData.shared" label="成员编号">
+          <el-select v-model="workspaceFormData.member_user_ids" multiple filterable allow-create default-first-option
+            :disabled="!canManageMembers" placeholder="输入账号编号后按回车添加" />
+          <p v-if="!workspaceFormData.member_user_ids.length" class="text-xs text-amber-700">空名单会关闭所有普通用户的访问。</p>
+        </el-form-item>
+        <el-form-item label="自动执行">
+          <el-select v-model="workspaceFormData.auto_approve_tools" multiple clearable
+            :disabled="!hasPerm(PERM.operations.agent.autoApproval.execute)" placeholder="默认逐项审批">
+            <el-option v-for="name in workspaceFormData.enabled_tools.filter(name => automaticTools.includes(name))"
+              :key="name" :value="name" :label="name" />
+          </el-select>
+          <p class="text-xs text-gray-500">仅在发起者明确申请且具有对应权限时生效。删除操作始终需要人工审批。</p>
+        </el-form-item>
+        <el-form-item v-for="(_, name) in workspaceFormData.mcp_read_only_tools" :key="name" :label="'MCP · ' + name">
+          <el-select v-model="workspaceFormData.mcp_read_only_tools[name]" multiple filterable allow-create default-first-option
+            :disabled="!hasPerm(PERM.operations.agent.external.execute)" :placeholder="'如 mcp_' + name + '_lookup'" />
+          <p class="text-xs text-amber-700">只登记已核实可外发参数的只读工具完整名。留空将停用此服务。</p>
+        </el-form-item>
+        <el-form-item label="预算上限"><AnalysisBudgetFields v-model="workspaceFormData.budget_limits" workspace /></el-form-item>
+      </AgentConfigFormGroup>
       </el-form>
       <template #footer="{ close }">
         <el-button @click="close">取消</el-button>
@@ -1516,6 +1552,12 @@
             <el-descriptions-item label="技能白名单">
               {{ formatSkillIdsDetail(workspaceDetail.enabled_skills) }}
             </el-descriptions-item>
+            <el-descriptions-item label="会话范围">{{ workspaceDetail.member_user_ids == null ? '本人会话' : '指定成员 · ' + workspaceDetail.member_user_ids.length + ' 人' }}</el-descriptions-item>
+            <el-descriptions-item label="允许自动执行">{{ workspaceDetail.auto_approve_tools?.join('、') || '无' }}</el-descriptions-item>
+            <el-descriptions-item label="预算限制">{{ Object.keys(workspaceDetail.budget_limits || {}).length ? workspaceDetail.budget_limits : '未指定' }}</el-descriptions-item>
+            <el-descriptions-item v-for="(server, name) in workspaceDetail.enabled_mcp_servers" :key="name" :label="'MCP · ' + name">
+              {{ server.read_only_tools?.join('、') || '未登记只读工具，已停用' }}
+            </el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ workspaceDetail.created_at ? formatModelDate(workspaceDetail.created_at) : '-' }}</el-descriptions-item>
             <el-descriptions-item label="更新时间">{{ workspaceDetail.updated_at ? formatModelDate(workspaceDetail.updated_at) : '-' }}</el-descriptions-item>
           </el-descriptions>
@@ -1642,6 +1684,8 @@ import ConfigCenterLayout from '@/components/layout/ConfigCenterLayout.vue'
 import SkillEditorDialog from '@/components/agent/SkillEditorDialog.vue'
 import { findNavItemByKey } from '@/utils/configCenterNav'
 import AgentConfigPanel from '@/components/agent/AgentConfigPanel.vue'
+import AnalysisBudgetFields from '@/components/agent/AnalysisBudgetFields.vue'
+import { budgetValues } from '@/utils/agent/investigation'
 import AgentConfigFormGroup from '@/components/agent/AgentConfigFormGroup.vue'
 import AgentConfigTextField from '@/components/agent/AgentConfigTextField.vue'
 import AgentConfigJsonField from '@/components/agent/AgentConfigJsonField.vue'
@@ -2226,14 +2270,27 @@ const workspaceDialogVisible = ref(false)
 const workspaceFormRef = ref(null)
 const workspaceSubmitLoading = ref(false)
 const editingWorkspaceId = ref(null)
-const workspaceFormData = ref({
-  name: '',
-  description: '',
-  model_config_ids: [],
-  prompt_template_ids: [],
-  enabled_tools: [],
-  enabled_skills: []
-})
+const canManageMembers = computed(() => hasPerm(PERM.operations.agent.workspaceMembers.update))
+const automaticTools = ['modify_entity', 'wiki_create', 'wiki_edit', 'evidence_create', 'evidence_save']
+
+function workspaceDraft(d = {}) {
+  return {
+    name: d.name ?? '',
+    description: d.description ?? '',
+    model_config_ids: d.model_config_ids || [],
+    prompt_template_ids: d.prompt_template_ids || [],
+    enabled_tools: d.enabled_tools || [],
+    enabled_skills: d.enabled_skills || [],
+    auto_approve_tools: d.auto_approve_tools || [],
+    shared: d.member_user_ids != null,
+    member_user_ids: d.member_user_ids || [],
+    budget_limits: { ...d.budget_limits },
+    mcp_read_only_tools: Object.fromEntries(Object.entries(d.enabled_mcp_servers || {})
+      .map(([name, server]) => [name, server.read_only_tools || []])),
+  }
+}
+
+const workspaceFormData = ref(workspaceDraft())
 const workspaceFormRules = {
   name: [
     { required: true, message: '请输入工作区名称', trigger: 'blur' },
@@ -2309,14 +2366,7 @@ const loadWorkspaceDialogOptions = async () => {
 }
 
 const resetWorkspaceForm = () => {
-  workspaceFormData.value = {
-    name: '',
-    description: '',
-    model_config_ids: [],
-    prompt_template_ids: [],
-    enabled_tools: [],
-    enabled_skills: []
-  }
+  workspaceFormData.value = workspaceDraft()
   workspaceFormRef.value?.resetFields()
 }
 
@@ -2342,6 +2392,7 @@ const agentFormData = ref({
   reasoning_effort: null,
   llm_config: {},
   tools: [],
+  mcp_servers: [],
   skills: []
 })
 
@@ -2581,6 +2632,7 @@ const handleAgentWorkspaceChange = async () => {
   agentFormData.value.prompt_template_id = ''
   agentFormData.value.model_config_id = ''
   agentFormData.value.tools = []
+  agentFormData.value.mcp_servers = []
   agentFormData.value.skills = []
   await loadAgentWorkspaceDetail(workspaceId)
   await loadAgentSkillsOptions(workspaceId)
@@ -2599,6 +2651,7 @@ const resetAgentForm = () => {
     reasoning_effort: null,
     llm_config: {},
     tools: [],
+    mcp_servers: [],
     skills: []
   }
   agentBuiltinPromptPicker.value = ''
@@ -2642,6 +2695,7 @@ const handleAgentSubmit = async () => {
       reasoning_effort: agentFormData.value.reasoning_effort ?? null,
       llm_config: agentFormData.value.llm_config || {},
       tools: agentFormData.value.tools || [],
+      mcp_servers: agentFormData.value.mcp_servers || [],
       skills: agentFormData.value.skills || []
     }
 
@@ -2740,6 +2794,7 @@ const openAgentEdit = async (item) => {
       reasoning_effort: d.reasoning_effort ?? null,
       llm_config: d.llm_config && typeof d.llm_config === 'object' ? d.llm_config : {},
       tools: Array.isArray(d.tools) ? d.tools : [],
+      mcp_servers: Array.isArray(d.mcp_servers) ? d.mcp_servers : [],
       skills: Array.isArray(d.skills) ? d.skills : []
     }
     agentBuiltinPromptPicker.value = ''
@@ -2859,14 +2914,7 @@ const openWorkspaceEdit = async (item) => {
     const d = res?.data
     if (!d) throw new Error('配置详情为空，请重新加载')
     if (d) {
-      workspaceFormData.value = {
-        name: d.name ?? '',
-        description: d.description ?? '',
-        model_config_ids: Array.isArray(d.model_config_ids) ? d.model_config_ids : [],
-        prompt_template_ids: Array.isArray(d.prompt_template_ids) ? d.prompt_template_ids : [],
-        enabled_tools: Array.isArray(d.enabled_tools) ? d.enabled_tools : [],
-        enabled_skills: Array.isArray(d.enabled_skills) ? d.enabled_skills : []
-      }
+      workspaceFormData.value = workspaceDraft(d)
     }
   } catch (e) {
     if (!configPageActive || interaction !== configInteractionGeneration) return
@@ -2894,7 +2942,17 @@ const handleWorkspaceSubmit = async () => {
       model_config_ids: workspaceFormData.value.model_config_ids || [],
       prompt_template_ids: workspaceFormData.value.prompt_template_ids || [],
       enabled_tools: workspaceFormData.value.enabled_tools || [],
-      enabled_skills: workspaceFormData.value.enabled_skills || []
+      enabled_skills: workspaceFormData.value.enabled_skills || [],
+      ...(workspaceFormData.value.budget_limits ? { budget_limits: budgetValues(workspaceFormData.value.budget_limits) } : {}),
+      ...(canManageMembers.value && workspaceFormData.value.member_user_ids ? {
+        member_user_ids: workspaceFormData.value.shared
+          ? [...new Set(workspaceFormData.value.member_user_ids.map(id => id.trim()))] : null,
+      } : {}),
+      ...(hasPerm(PERM.operations.agent.autoApproval.execute) && workspaceFormData.value.auto_approve_tools ? {
+        auto_approve_tools: workspaceFormData.value.auto_approve_tools.filter(name => workspaceFormData.value.enabled_tools.includes(name)),
+      } : {}),
+      ...(editingWorkspaceId.value && hasPerm(PERM.operations.agent.external.execute) && workspaceFormData.value.mcp_read_only_tools
+        ? { mcp_read_only_tools: workspaceFormData.value.mcp_read_only_tools } : {}),
     }
     if (editingWorkspaceId.value) {
       await agentApi.updateWorkspace(editingWorkspaceId.value, payload)

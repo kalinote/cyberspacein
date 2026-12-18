@@ -1,10 +1,16 @@
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
     from app.models.agent.nanobot import NanobotWorkspaceModel
+
+
+BudgetLimits = dict[
+    Literal["tokens", "seconds", "model_calls", "tool_calls", "external_calls", "failures", "cost_micros"],
+    Annotated[int, Field(strict=True, gt=0, le=10**15)],
+]
 
 
 class MCPServerConfigSchema(BaseModel):
@@ -19,6 +25,7 @@ class MCPServerConfigSchema(BaseModel):
     env: dict[str, str] = Field(default_factory=dict, description="stdio 模式额外环境变量")
     url: str = Field(default="", description="sse / streamableHttp 模式下的服务地址")
     headers: dict[str, str] = Field(default_factory=dict, description="http/sse 模式下的自定义请求头")
+    read_only_tools: list[str] = Field(default_factory=list, description="允许外发参数的只读工具完整注册名")
     tool_timeout: int = Field(default=30, ge=1, description="单个工具调用超时秒数")
     enabled_tools: list[str] = Field(
         default_factory=lambda: ["*"],
@@ -31,6 +38,9 @@ class NanobotWorkspaceCreateRequestSchema(BaseModel):
 
     name: str = Field(description="工作区名称", min_length=1, max_length=64)
     description: str | None = Field(default=None, description="工作区描述")
+    auto_approve_tools: list[Literal["modify_entity", "wiki_create", "wiki_edit", "evidence_create", "evidence_save"]] = Field(default_factory=list)
+    budget_limits: BudgetLimits = Field(default_factory=dict)
+    member_user_ids: list[str] | None = Field(default=None, description="为空沿用全局准入，指定成员后仅成员共享会话")
     prompt_template_ids: list[str] = Field(
         default_factory=list,
         description="可选的系统提示词模板ID列表（来自 /agent/configs/prompt-templates），Agent 只能从中选择一个",
@@ -48,10 +58,15 @@ class NanobotWorkspaceCreateRequestSchema(BaseModel):
 
 
 class NanobotWorkspaceUpdateRequestSchema(BaseModel):
-    """更新 Workspace 请求体（全字段覆盖式更新，保持与创建语义一致）。"""
+    """更新工作区，未提交的成员、预算、自动审批和 MCP 策略保持不变。"""
+
+    mcp_read_only_tools: dict[str, list[str]] = Field(default_factory=dict, description="仅调整已绑定服务的只读工具清单")
 
     name: str = Field(description="工作区名称", min_length=1, max_length=64)
     description: str | None = Field(default=None, description="工作区描述")
+    auto_approve_tools: list[Literal["modify_entity", "wiki_create", "wiki_edit", "evidence_create", "evidence_save"]] = Field(default_factory=list)
+    budget_limits: BudgetLimits = Field(default_factory=dict)
+    member_user_ids: list[str] | None = Field(default=None, description="为空沿用全局准入，指定成员后仅成员共享会话")
     prompt_template_ids: list[str] = Field(default_factory=list, description="可选的系统提示词模板ID列表")
     model_config_ids: list[str] = Field(default_factory=list, description="可选的模型配置ID列表")
     enabled_tools: list[str] = Field(default_factory=list, description="工具白名单")
@@ -67,6 +82,9 @@ class NanobotWorkspaceSchema(BaseModel):
     id: str = Field(description="工作区ID")
     name: str = Field(description="工作区名称")
     description: str | None = Field(default=None, description="工作区描述")
+    auto_approve_tools: list[Literal["modify_entity", "wiki_create", "wiki_edit", "evidence_create", "evidence_save"]] = Field(default_factory=list)
+    budget_limits: BudgetLimits = Field(default_factory=dict)
+    member_user_ids: list[str] | None = Field(default=None, description="为空沿用全局准入，指定成员后仅成员共享会话")
     prompt_template_ids: list[str] = Field(default_factory=list, description="可选的系统提示词模板ID列表")
     model_config_ids: list[str] = Field(default_factory=list, description="可选的模型配置ID列表")
     enabled_tools: list[str] = Field(default_factory=list, description="工具白名单")
@@ -85,10 +103,16 @@ class NanobotWorkspaceSchema(BaseModel):
             description=doc.description,
             prompt_template_ids=list(doc.prompt_template_ids),
             model_config_ids=list(doc.model_config_ids),
+            auto_approve_tools=getattr(doc, "auto_approve_tools", []),
+            budget_limits=getattr(doc, "budget_limits", {}),
+            member_user_ids=getattr(doc, "member_user_ids", None),
             enabled_tools=list(doc.enabled_tools),
             enabled_skills=list(doc.enabled_skills),
             enabled_mcp_servers={
-                name: MCPServerConfigSchema.model_validate(payload)
+                name: MCPServerConfigSchema.model_validate({
+                    key: value for key, value in payload.items()
+                    if key in {"type", "enabled_tools", "read_only_tools", "tool_timeout"}
+                })
                 for name, payload in (doc.enabled_mcp_servers or {}).items()
             },
             created_at=doc.created_at,

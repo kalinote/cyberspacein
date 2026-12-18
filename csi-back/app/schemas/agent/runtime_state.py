@@ -50,6 +50,7 @@ ACTIVE_RUN_STATUSES = frozenset(
         NanobotRunStatusEnum.QUEUED,
         NanobotRunStatusEnum.RUNNING,
         NanobotRunStatusEnum.AWAITING_APPROVAL,
+        NanobotRunStatusEnum.PAUSED,
     }
 )
 

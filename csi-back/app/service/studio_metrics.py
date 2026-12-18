@@ -4,12 +4,13 @@ import asyncio
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 from loguru import logger
 
+from app.core.config import settings
 from app.db.mongodb import get_mongodb
 from app.service.analyst.context import get_current_run_id
 
@@ -55,6 +56,25 @@ async def record_call(spec, response, first=None, *, action_run=None):
         )
     except Exception:
         logger.warning("模型用量采集失败，运行编号 {}", run)
+
+
+async def analysis_queue_status(session_filter: dict | None = None) -> dict:
+    """按可见会话统计当前排队情况，无执行端时只报告脱敏的队列告警。"""
+    db = get_mongodb()
+    now = datetime.now()
+    match = {"active": True, "status": "queued", "dispatch_ready": True, **(session_filter or {})}
+    counts = await db.nanobot_runs.aggregate([
+        {"$match": match},
+        {"$group": {"_id": None, "queued": {"$sum": 1}, "oldest": {"$min": "$queued_at"}}},
+    ]).to_list(1)
+    if not counts:
+        return {"queued": 0, "oldest_seconds": 0, "offline": False}
+    cutoff = max(settings.NANOBOT_RUNTIME_LEASE_SECONDS, 3 * settings.NANOBOT_RUNTIME_HEARTBEAT_SECONDS)
+    alive = await db.analysis_workers.find_one(
+        {"heartbeat": {"$gt": now - timedelta(seconds=cutoff)}, "protocol_version": 2}, {"_id": 1}
+    )
+    seconds = max(0, int((now - (counts[0]["oldest"] or now)).total_seconds()))
+    return {"queued": counts[0]["queued"], "oldest_seconds": seconds, "offline": not alive and seconds >= cutoff}
 
 
 async def sample_process(key: str):

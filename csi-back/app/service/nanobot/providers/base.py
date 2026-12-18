@@ -62,6 +62,16 @@ class LLMResponse:
     error_retry_after_s: float | None = None
     error_should_retry: bool | None = None
 
+    def public_error(self) -> str:
+        """只展示受控的错误类别，供应商原文可能含请求正文和接入凭据。"""
+        if self.error_kind == "timeout":
+            return "模型请求超时"
+        if self.error_kind == "connection":
+            return "模型服务连接失败"
+        if isinstance(self.error_status_code, int) and 400 <= self.error_status_code <= 599:
+            return f"模型服务请求失败（HTTP {self.error_status_code}）"
+        return "模型请求失败，请核对模型配置或稍后重试"
+
     @property
     def has_tool_calls(self) -> bool:
         """Check if response contains tool calls."""
@@ -88,9 +98,14 @@ class GenerationSettings:
 _SYNTHETIC_USER_CONTENT = "(conversation continued)"
 
 
+class ProviderRequestStopped(RuntimeError):
+    """调用方主动阻止下一次请求，适配器不得将其包装为可重试的供应商错误。"""
+
+
 class LLMProvider(ABC):
     """Base class for LLM providers."""
 
+    before_retry: Callable[[], Awaitable[None]] | None = None
     _CHAT_RETRY_DELAYS = (1, 2, 4)
     _PERSISTENT_MAX_DELAY = 60
     _PERSISTENT_IDENTICAL_ERROR_LIMIT = 10
@@ -482,7 +497,7 @@ class LLMProvider(ABC):
         """Call chat() and convert unexpected exceptions to error responses."""
         try:
             return await self.chat(**kwargs)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ProviderRequestStopped):
             raise
         except Exception as exc:
             return LLMResponse(content=f"Error calling LLM: {exc}", finish_reason="error")
@@ -511,6 +526,8 @@ class LLMProvider(ABC):
             max_tokens=max_tokens, temperature=temperature,
             reasoning_effort=reasoning_effort, tool_choice=tool_choice,
         )
+        if response.finish_reason == "error":
+            return response
         if on_content_delta and response.content:
             await on_content_delta(response.content)
         if on_reasoning_delta and response.reasoning_content:
@@ -521,7 +538,7 @@ class LLMProvider(ABC):
         """Call chat_stream() and convert unexpected exceptions to error responses."""
         try:
             return await self.chat_stream(**kwargs)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ProviderRequestStopped):
             raise
         except Exception as exc:
             return LLMResponse(content=f"Error calling LLM: {exc}", finish_reason="error")
@@ -717,6 +734,8 @@ class LLMProvider(ABC):
         last_error_key: str | None = None
         identical_error_count = 0
         while True:
+            if attempt and self.before_retry:
+                await self.before_retry()
             attempt += 1
             response = await call(**kw)
             if response.finish_reason != "error":
@@ -737,6 +756,8 @@ class LLMProvider(ABC):
                     )
                     retry_kw = dict(kw)
                     retry_kw["messages"] = stripped
+                    if self.before_retry:
+                        await self.before_retry()
                     result = await call(**retry_kw)
                     # Permanently strip images from the original messages so
                     # subsequent iterations do not repeat the error-retry cycle.
@@ -747,9 +768,9 @@ class LLMProvider(ABC):
 
             if persistent and identical_error_count >= self._PERSISTENT_IDENTICAL_ERROR_LIMIT:
                 logger.warning(
-                    "Stopping persistent retry after {} identical transient errors: {}",
+                    "连续 {} 次相同错误，停止重试，{}",
                     identical_error_count,
-                    (response.content or "")[:120].lower(),
+                    response.public_error(),
                 )
                 if on_retry_wait:
                     await on_retry_wait(
@@ -759,9 +780,9 @@ class LLMProvider(ABC):
 
             if not persistent and attempt > len(delays):
                 logger.warning(
-                    "LLM request failed after {} retries, giving up: {}",
+                    "模型已请求 {} 次，停止重试，{}",
                     attempt,
-                    (response.content or "")[:120].lower(),
+                    response.public_error(),
                 )
                 if on_retry_wait:
                     await on_retry_wait(
@@ -775,11 +796,11 @@ class LLMProvider(ABC):
                 delay = min(delay, self._PERSISTENT_MAX_DELAY)
 
             logger.warning(
-                "LLM transient error (attempt {}{}), retrying in {}s: {}",
+                "模型请求失败（第 {}{} 次），{} 秒后重试，{}",
                 attempt,
                 "+" if persistent and attempt > len(delays) else f"/{len(delays)}",
                 int(round(delay)),
-                (response.content or "")[:120].lower(),
+                response.public_error(),
             )
             await self._sleep_with_heartbeat(
                 delay,

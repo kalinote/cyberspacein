@@ -3,6 +3,7 @@
 !scripts/
 scripts/**
 !scripts/action_exit_audit.py
+!scripts/analysis_migration.py
 !app/
 app/**/__pycache__/
 app/**/*.pyc

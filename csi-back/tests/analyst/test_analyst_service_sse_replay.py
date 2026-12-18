@@ -22,9 +22,13 @@ from app.service.analyst.service import AnalystService
 @pytest_asyncio.fixture
 async def sse_replay_db() -> Any:
     """初始化最小 Beanie 模型集，用于 SSE 回放集成测试。"""
-    url = os.environ.get("MONGODB_URL", "mongodb://127.0.0.1:27017")
-    username = os.environ.get("MONGODB_USERNAME") or None
-    password = os.environ.get("MONGODB_PASSWORD") or None
+    if os.environ.get("CSI_ANALYSIS_ACCEPTANCE") != "1":
+        pytest.skip("需显式开启独立库回放测试")
+    from app.core.config import settings
+
+    url = settings.MONGODB_URL
+    username = settings.MONGODB_USERNAME
+    password = settings.MONGODB_PASSWORD
     db_name = f"pytest_sse_replay_{uuid.uuid4().hex[:16]}"
 
     conn_kw: dict[str, Any] = {"serverSelectionTimeoutMS": 5000}
@@ -51,9 +55,10 @@ async def sse_replay_db() -> Any:
         ],
     )
     try:
-        yield
+        yield db
     finally:
-        await client.drop_database(db_name)
+        if db.name == db_name and db.name.startswith("pytest_sse_replay_"):
+            await client.drop_database(db_name)
         client.close()
 
 
@@ -127,15 +132,15 @@ async def test_subscribe_replays_all_persisted_events(sse_replay_db: Any) -> Non
         assert p2["event"] == "stream"
         assert isinstance((p2.get("data") or {}).get("delta"), str)
 
-        p3 = await q.get()
-        assert p3["event"] == "debug_prompt"
+        assert p2["id"] == p1["id"] + 1
+        assert await NanobotAgentSseEventModel.find({"event": "debug_prompt"}).count() == 0
         assert q.empty()
     finally:
         await AnalystService.unsubscribe(agent_id, session_id, q)
 
 
 @pytest.mark.asyncio
-async def test_approval_required_patch_updates_single_persisted_row(sse_replay_db: Any) -> None:
+async def test_approval_resolution_appends_once_without_replacing_original(sse_replay_db: Any) -> None:
     _ = sse_replay_db
     agent_id, session_id = await _seed_agent_with_session()
     req_id = "test-approval-req-1"
@@ -158,32 +163,16 @@ async def test_approval_required_patch_updates_single_persisted_row(sse_replay_d
     ).count()
     assert n1 == 1
 
-    from app.service.analyst.hitl import HitlService
-
-    await HitlService.patch_persisted_approval_required(
-        agent_id,
-        session_id,
-        req_id,
-        resolution="approved",
-        reject_reasons=None,
-    )
-    n2 = await NanobotAgentSseEventModel.find(
-        {"agent_id": agent_id, "session_id": session_id, "event": "approval_required"}
-    ).count()
-    assert n2 == 1
-
-    row = await NanobotAgentSseEventModel.find_one(
-        {"agent_id": agent_id, "session_id": session_id, "event": "approval_required"}
-    )
-    assert row is not None
-    assert isinstance(row.data, dict)
-    assert row.data.get("resolution") == "approved"
-
+    for _ in range(2):
+        await AnalystService.broadcast_sse(agent_id, "approval_required", {
+            "agent_id": agent_id, "session_id": session_id, "approval_request_id": req_id,
+            "source": "tool:modify_entity", "resolution": "approved", "reject_reasons": None,
+        })
     q = await AnalystService.subscribe(agent_id, session_id)
     try:
-        msg = await q.get()
-        assert msg["event"] == "approval_required"
-        assert (msg.get("data") or {}).get("resolution") == "approved"
+        rows = await _drain_replay(q)
+        assert [row["data"]["resolution"] for row in rows] == [None, "approved"]
+        assert [row["id"] for row in rows] == [1, 2]
     finally:
         await AnalystService.unsubscribe(agent_id, session_id, q)
 

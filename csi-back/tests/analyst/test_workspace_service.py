@@ -31,6 +31,9 @@ class FakeWorkspaceDoc:
     description: str | None = None
     prompt_template_ids: list[str] = field(default_factory=list)
     model_config_ids: list[str] = field(default_factory=list)
+    member_user_ids: list[str] | None = None
+    auto_approve_tools: list[str] = field(default_factory=list)
+    budget_limits: dict = field(default_factory=dict)
     enabled_tools: list[str] = field(default_factory=list)
     enabled_skills: list[str] = field(default_factory=list)
     enabled_mcp_servers: dict[str, dict] = field(default_factory=dict)
@@ -531,3 +534,25 @@ async def test_delete_blocked_by_agents() -> None:
         await workspace_module.WorkspaceService.delete("w1")
     assert e.value.code == status_codes.CONFLICT_STATE
 
+
+
+@pytest.mark.asyncio
+async def test_workspace_mcp_manifest_preserves_private_connection() -> None:
+    """旧版编辑表单和只读策略调整均保留连接，展示接口不返回凭据。"""
+    from app.schemas.agent.workspace import NanobotWorkspaceSchema
+
+    _seed_resources()
+    await FakeWorkspaceDoc(id="w1", name="old", enabled_mcp_servers={
+        "desk": {"url": "https://example.invalid/private", "headers": {"Authorization": "hidden-value"}},
+    }).insert()
+    for extra in ({}, {"mcp_read_only_tools": {"desk": ["mcp_desk_read"]}}):
+        doc = await workspace_module.WorkspaceService.update(
+            "w1", NanobotWorkspaceUpdateRequestSchema(name="new", **extra)
+        )
+        assert doc.enabled_mcp_servers["desk"]["headers"] == {"Authorization": "hidden-value"}
+        assert "hidden-value" not in NanobotWorkspaceSchema.from_doc(doc).model_dump_json()
+    assert doc.enabled_mcp_servers["desk"]["read_only_tools"] == ["mcp_desk_read"]
+    with pytest.raises(WorkspaceServiceError):
+        await workspace_module.WorkspaceService.update(
+            "w1", NanobotWorkspaceUpdateRequestSchema(name="new", mcp_read_only_tools={"desk": ["*"]})
+        )

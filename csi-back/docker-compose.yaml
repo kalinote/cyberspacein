@@ -15,6 +15,8 @@ services:
     environment:
       <<: *settings
       LOCAL_COMPONENT_INBOX: /app/component-inbox
+      CSI_ANALYSIS_WORKER_MODE: separate
+      NANOBOT_RUNTIME_WORKER_ENABLED: "false"
       CSI_SYSTEM_CONFIG_FILE: /app/data/system-config.json
       TZ: Asia/Shanghai
     volumes:
@@ -36,6 +38,27 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+    restart: unless-stopped
+
+  csi-analysis-worker:
+    build: .
+    command: ["python", "-m", "app.analysis_worker"]
+    depends_on:
+      csi-back-api: {condition: service_healthy}
+    env_file: .env
+    environment:
+      CSI_PROCESS_ROLE: analysis-worker
+      CSI_SYSTEM_CONFIG_FILE: /app/data/system-config.json
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.analysis_worker", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 90s
     restart: unless-stopped
 
   csi-action-scheduler:

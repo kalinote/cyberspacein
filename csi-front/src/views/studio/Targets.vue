@@ -45,6 +45,23 @@
         <el-tab-pane v-for="label in ['概览','关联资料','目标关系','时间线','匹配规则','变更记录']" :key="label" :name="label" :label="label" />
       </el-tabs>
       <div v-if="part==='概览'" class="stack">
+        <div v-if="canReadTasks && !current.deleted" class="stack">
+          <div :class="mobile ? 'stack' : 'tools'">
+            <AgentStartButton v-if="canInvestigate" :key="current._id" button-text="发起目标调查" :agent-options="agents"
+              :source="{ kind:'target', id:current._id, title:current.name }" :default-injection-param="{target_id:current._id}"
+              :block="mobile" compact element-primary formal-only @started="({taskId}) => router.push(taskLink(taskId))" />
+            <router-link :to="{name:'Investigation',query:{source_kind:'target',source_id:current._id}}">查看此目标的调查 →</router-link>
+          </div>
+          <details v-if="spaces.length">
+            <summary class="cursor-pointer py-2">已审核目标知识</summary>
+            <el-select v-model="workspaceId" clearable placeholder="按工作区核对已发布事实" @change="readFacts">
+              <el-option v-for="id in spaces" :key="id" :label="id" :value="id" />
+            </el-select>
+            <p v-if="workspaceId && !facts.length" class="hint">{{ factsHint }}</p>
+            <router-link v-for="fact in facts" :key="fact.report_id + ':' + fact.id" class="block my-3 text-sm break-words"
+              :to="taskLink('',fact.report_id)">{{ fact.text }} · 第 {{ fact.revision }} 版 / {{ fact.id }} →</router-link>
+          </details>
+        </div>
         <div v-if="current.parent">上级目标 · <el-button link type="primary" @click="select(current.parent)">{{ names[current.parent] }}</el-button></div>
         <div v-for="(v,k) in current.attributes" :key="k" class="line"><b>{{ k }}</b><span>{{ v }}</span></div>
         <div class="tools"><el-button v-for="t in children" :key="t._id" @click="select(t._id)">下级 · {{ t.name }}</el-button></div>
@@ -72,7 +89,7 @@
           <div class="line">
             <el-button v-if="l.kind==='target'" link type="primary" @click="select(other(l))">{{ names[other(l)] }}</el-button>
             <router-link v-else :to="href(l)">{{ l.label }}</router-link>
-            <el-button v-if="!current.deleted" link type="danger" @click="link(l,'remove')">解除</el-button>
+            <el-button v-if="!current.deleted && linkKinds[l.kind]" link type="danger" @click="link(l,'remove')">解除</el-button>
           </div>
           <p class="hint">{{ l.description }}</p>
         </div>
@@ -179,7 +196,7 @@
   </el-drawer>
   <el-drawer v-model="linking" :size="mobile?'100%':'500px'" title="关联资料" class="sheet">
     <div class="stack">
-      <el-select v-model="form.kind" @change="lookup"><el-option v-for="(v,k) in kinds" :key="k" :label="v" :value="k" /></el-select>
+      <el-select v-model="form.kind" @change="lookup"><el-option v-for="(v,k) in linkKinds" :key="k" :label="v" :value="k" /></el-select>
       <el-input v-model="term" placeholder="按名称、关键词或 ID 检索" @keyup.enter="lookup"><template #append><el-button @click="lookup">查找</el-button></template></el-input>
       <div :class="mobile?'stack':'pair'"><el-input v-model="form.relation" placeholder="关系名称" /><el-select v-if="form.kind==='target'" v-model="form.direction"><el-option label="当前目标指向对方" value="out"/><el-option label="对方指向当前目标" value="in"/><el-option label="双向" value="both"/></el-select></div>
       <el-input v-model="form.description" placeholder="说明" />
@@ -193,13 +210,49 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as echarts from 'echarts'
+import { useRoute, useRouter } from 'vue-router'
+import { hasPerm } from '@/utils/permissionKit'
+import { PERM } from '@/utils/permissions'
+import { agentApi } from '@/api/agent'
+import { getAuthState } from '@/stores/auth'
+import { taskLink } from '@/utils/agent/investigation'
+import AgentStartButton from '@/components/agent/AgentStartButton.vue'
 import { request } from '@/utils/request'
 import { safeMode } from '@/stores/safeMode'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 
 const { isMobile: mobile } = useMobileViewport()
 const data=ref({items:[],links:[],events:[],types:{}})
-const kinds={target:'目标',article:'文章',forum:'论坛',post:'贴文',wiki:'专题 Wiki',evidence:'证据链',blueprint:'行动蓝图',action:'行动',schedule:'定时任务',alert:'告警规则',alarm:'告警记录',analysis:'AI 分析',platform:'平台'}
+const kinds={target:'目标',article:'文章',forum:'论坛',post:'贴文',wiki:'专题 Wiki',evidence:'证据链',blueprint:'行动蓝图',action:'行动',schedule:'定时任务',alert:'告警规则',alarm:'告警记录',analysis:'分析会话',task:'调查任务',report:'已发布报告',platform:'平台'}
+const route = useRoute()
+const router = useRouter()
+const agents = ref([])
+const spaces = ref([])
+const facts = ref([])
+const factsHint = ref('')
+const workspaceId = ref('')
+const canReadTasks = computed(() => hasPerm(PERM.pages.agent.analysis.access) && hasPerm(PERM.operations.agent.session.read) && hasPerm(PERM.operations.agent.report.read))
+const canInvestigate = computed(() => canReadTasks.value && hasPerm(PERM.operations.agent.agent.read)
+  && hasPerm(PERM.operations.agent.agent.execute) && hasPerm(PERM.operations.agent.report.create))
+const linkKinds = computed(() => Object.fromEntries(Object.entries(kinds).filter(([kind]) =>
+  !['task','report'].includes(kind) || (canReadTasks.value && hasPerm(PERM.operations.agent.report.update)))))
+let factsRequest = 0
+
+async function readFacts() {
+  const token = ++factsRequest
+  facts.value = []
+  if (!workspaceId.value || !selected.value) return
+  factsHint.value = '正在核对来源…'
+  try {
+    const res = await agentApi.getKnowledge({ workspace_id: workspaceId.value, target_id: selected.value })
+    if (token !== factsRequest) return
+    facts.value = res.data
+    factsHint.value = '暂无可复用的已审核事实'
+  } catch {
+    if (token === factsRequest) factsHint.value = '读取失败，请重新选择工作区'
+  }
+}
+
 const fields={all:'所有字段',title:'标题',clean_content:'正文',platform:'平台',author_name:'作者',tags:'标签',language:'语言',section:'板块'}
 const tab=ref('目标列表'),part=ref('概览'),selected=ref(''),query=ref(''),detail=ref(false)
 const rulesOnly=ref(false), matchOnCreate=ref(true)
@@ -285,8 +338,13 @@ const time=v=>new Date(v).toLocaleString()
 const clause=()=>({field:'all',value:'',exclude:false})
 const other=l=>l.target===selected.value?l.key:l.target
 const arrow=l=>l.direction==='both'?'↔':(l.direction==='out')===(l.target===selected.value)?'→':'←'
-const href=l=>({evidence:'/evidence/chains/'+l.key,blueprint:'/action/blueprints/'+l.key+'/edit',action:'/action/'+l.key,schedule:'/action/tasks',alert:'/alert',alarm:'/alert',analysis:'/agent/analysis/'+l.key}[l.kind]||'/details/'+l.kind+'/'+encodeURIComponent(l.key))
+const href=l=>({evidence:'/evidence/chains/'+l.key,blueprint:'/action/blueprints/'+l.key+'/edit',action:'/action/'+l.key,schedule:'/action/tasks',alert:'/alert',alarm:'/alert',analysis:'/agent/analysis/'+encodeURIComponent(l.key),task:taskLink(l.key),report:taskLink('',l.key)}[l.kind]||'/details/'+l.kind+'/'+encodeURIComponent(l.key))
 let seq=0,lookupId=0,chart,observer
+watch([selected, safeMode, canReadTasks, () => getAuthState().sessionId], () => {
+  factsRequest++
+  workspaceId.value = ''
+  facts.value = []
+})
 watch(safeMode,()=>{
   ++lookupId
   results.value=[]
@@ -411,7 +469,22 @@ watch([tab,data],async()=>{
   observer=new ResizeObserver(()=>chart.resize())
   observer.observe(graph.value)
 })
-onMounted(reload)
+onMounted(async () => {
+  if (route.query.target) {
+    selected.value = String(route.query.target)
+    detail.value = mobile.value
+  }
+  if (canReadTasks.value && hasPerm(PERM.operations.agent.agent.read)) {
+    agentApi.getAgentsConfigList().then(({ data }) => {
+      agents.value = data.map(item => ({ label: item.name, value: item.id }))
+      spaces.value = [...new Set(data.map(item => item.workspace_id).filter(Boolean))]
+    }).catch(() => { agents.value = [] })
+  }
+  await reload()
+})
+watch(() => route.query.target, id => {
+  if (id && id !== selected.value) select(String(id))
+})
 onBeforeUnmount(()=>{observer?.disconnect();chart?.dispose()})
 </script>
 

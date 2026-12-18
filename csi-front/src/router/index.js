@@ -218,6 +218,12 @@ const router = createRouter({
       meta: { keepAlive: true, requiresAuth: true, pagePermission: PERM.pages.agent.sessions.access }
     },
     {
+      path: '/agent/tasks/:taskId?',
+      name: 'Investigation',
+      component: () => import('@/views/agent/Investigation.vue'),
+      meta: { requiresAuth: true, pagePermission: PERM.pages.agent.analysis.access }
+    },
+    {
       // 分析详情
       path: '/agent/analysis/:sessionId',
       name: 'agent-analysis-detail',
@@ -278,7 +284,17 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   const requiresAuth = Boolean(to.meta?.requiresAuth)
-  if (!requiresAuth) return true
+  if (!requiresAuth) {
+    // 公开工作台保留访客访问，登录用户直接打开调查入口时先刷新权限。
+    if (to.name === 'studio' && ['targets', 'metrics'].includes(to.params.section) && getAuthState().accessToken) {
+      try {
+        await ensureMeInitialized(refreshAuthContext)
+      } catch {
+        return { path: '/login', query: { redirect: to.fullPath } }
+      }
+    }
+    return true
+  }
 
   if (to.path === '/login' || to.path === '/403') return true
 

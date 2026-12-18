@@ -7,6 +7,13 @@ import os
 import socket
 import uuid
 from contextlib import suppress
+
+from app.core.safe_mode import safe_mode
+from app.db.mongodb import get_mongodb
+from app.service.analyst.execution import RunSuspended
+from app.service.analyst.hitl import HitlService
+from app.service.analyst.journal import RunJournal
+from app.service.analyst.access import authorize_run, AUTO
 from datetime import datetime, timedelta
 
 from loguru import logger
@@ -23,7 +30,9 @@ from app.schemas.agent.runtime_state import (
     NanobotRunStatusEnum,
 )
 from app.schemas.constants import NanobotSessionStatusEnum
+from app.schemas.agent.result import RunAnalysisResultPayloadSchema
 from app.service.analyst.approval_store import AnalystApprovalStore
+from app.service.analyst.execution import AnalysisExecutionError, public_failure
 from app.service.analyst.runtime_store import AnalystRuntimeStore
 from app.service.analyst.service import AnalystRunOutcome, AnalystService
 from app.service.analyst.tool_execution_store import AnalystToolExecutionStore
@@ -38,8 +47,10 @@ class AnalystRuntimeWorker:
         suffix = uuid.uuid4().hex[:10]
         self.worker_id = f"{socket.gethostname()}:{os.getpid()}:{suffix}"
         self._poll_task: asyncio.Task | None = None
+        self._maintenance: asyncio.Task | None = None
         self._executions: dict[str, asyncio.Task] = {}
         self._stopping = False
+        self.last_poll = 0.0
 
     async def start(self) -> None:
         """启动领取循环，并先收敛上次崩溃遗留的过期租约。"""
@@ -62,21 +73,43 @@ class AnalystRuntimeWorker:
                 await self._poll_task
             self._poll_task = None
 
+        if self._maintenance is not None:
+            self._maintenance.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._maintenance
+            self._maintenance = None
+
         executions = list(self._executions.values())
+        if executions:
+            await asyncio.wait(executions, timeout=settings.NANOBOT_SHUTDOWN_TIMEOUT_S)
         for task in executions:
             if not task.done():
                 task.cancel()
         if executions:
             await asyncio.gather(*executions, return_exceptions=True)
         self._executions.clear()
+        if get_mongodb() is not None:
+            await get_mongodb().analysis_workers.delete_one({"_id": self.worker_id})
         logger.info("分析 Runtime Worker 已停止: worker_id={}", self.worker_id)
+
+    @staticmethod
+    async def _maintain_reports() -> None:
+        """将附件清理和来源巡检与领取心跳隔离，单实例同一时间只运行一批。"""
+        from app.service.analyst.artifacts import expire_artifacts
+        from app.service.analyst.reports import recheck_reports
+
+        for operation in (expire_artifacts, recheck_reports):
+            try:
+                await operation()
+            except Exception:
+                logger.warning("分析维护任务 {} 失败，下次扫描时重试", operation.__name__)
 
     async def _poll_loop(self) -> None:
         capacity = max(1, settings.NANOBOT_RUNTIME_WORKER_CONCURRENCY)
-        poll_seconds = max(0.1, settings.NANOBOT_RUNTIME_POLL_SECONDS)
         last_reap_at = 0.0
         loop = asyncio.get_running_loop()
         while True:
+            poll_seconds = max(0.1, settings.NANOBOT_RUNTIME_POLL_SECONDS)
             try:
                 self._executions = {
                     run_id: task
@@ -90,7 +123,15 @@ class AnalystRuntimeWorker:
                 ):
                     from app.service.studio_metrics import sample_process
                     await sample_process(self.worker_id)
+                    await get_mongodb().analysis_workers.update_one(
+                        {"_id": self.worker_id},
+                        {"$set": {"heartbeat": datetime.now(), "capacity": capacity,
+                                  "busy": len(self._executions), "protocol_version": 2}},
+                        upsert=True,
+                    )
                     await self._reap_expired_runs()
+                    if self._maintenance is None or self._maintenance.done():
+                        self._maintenance = asyncio.create_task(self._maintain_reports(), name="分析附件与报告维护")
                     last_reap_at = now
 
                 claimed = False
@@ -105,6 +146,7 @@ class AnalystRuntimeWorker:
                     )
                     task.add_done_callback(self._log_execution_result)
                     self._executions[run.id] = task
+                self.last_poll = loop.time()
                 if not claimed:
                     await asyncio.sleep(poll_seconds)
             except asyncio.CancelledError:
@@ -153,31 +195,53 @@ class AnalystRuntimeWorker:
             agent = await NanobotAgentModel.find_one({"_id": run.agent_id})
             workspace = await NanobotWorkspaceModel.find_one({"_id": run.workspace_id})
             if session is None:
-                raise RuntimeError("Run 对应会话不存在或已被新一轮运行替代")
+                raise AnalysisExecutionError("Run 对应会话不存在或已被新一轮运行替代")
             if agent is None:
-                raise RuntimeError(f"Run 对应 Agent 不存在: {run.agent_id}")
+                raise AnalysisExecutionError(f"Run 对应 Agent 不存在: {run.agent_id}")
             if workspace is None or workspace.id != agent.workspace_id:
-                raise RuntimeError(f"Run 对应工作区不存在: {run.workspace_id}")
+                raise AnalysisExecutionError(f"Run 对应工作区不存在: {run.workspace_id}")
+
+            if run.task_id:
+                from app.service.analyst.investigation import project_task
+
+                await project_task(run.model_dump(mode="python", by_alias=True))
+            token = safe_mode.set(run.safe_mode is not False)
+            try:
+                actor = await authorize_run(run.initiator_user_id, run.session_id, run.workspace_id)
+                run.auto_approve = run.auto_approve and actor.allows(AUTO)
+            finally:
+                safe_mode.reset(token)
 
             bound = await NanobotSessionModel.get_motor_collection().update_one(
                 {
                     "_id": run.session_id,
                     "agent_id": run.agent_id,
                     "active_run_id": run.id,
+                    "projection_seq": {"$not": {"$gt": run.resume_count}},
                 },
                 {
                     "$set": {
                         "active_run_lease_token": lease_token,
+                        "status": "running",
+                        "projection_seq": run.resume_count,
+                        "pending_approval": None,
                         "updated_at": datetime.now(),
                     }
                 },
             )
             if bound.matched_count != 1:
-                raise RuntimeError("绑定 Run fencing token 时会话状态已变化")
+                raise AnalysisExecutionError("绑定 Run fencing token 时会话状态已变化")
             AnalystService._owned_run_leases[run.id] = lease_token
+            await AnalystService.broadcast_sse(run.agent_id, "status", {
+                "agent_id": run.agent_id, "session_id": run.session_id, "run_id": run.id,
+                "status": "running", "resume_count": run.resume_count,
+            })
 
-            await AnalystService._get_session_store().invalidate(run.session_id)
-            bot = await AnalystService._assemble_bot(agent, workspace)
+            bot = await AnalystService._assemble_bot(agent, workspace, run=run, actor=actor)
+            if run.protocol_version == 2:
+                runner = bot.loop.runner
+                runner.journal = RunJournal(run, workspace, runner.tool_executor)
+                runner.provider.before_retry = runner.journal.retry_model
             if not await AnalystRuntimeStore.renew_lease(
                 run.id,
                 self.worker_id,
@@ -201,6 +265,7 @@ class AnalystRuntimeWorker:
                     worker_id=self.worker_id,
                     lease_token=lease_token,
                     initiator_user_id=run.initiator_user_id,
+                    run_safe_mode=run.safe_mode is not False,
                     persist_result=False,
                     raise_cancelled=False,
                 ),
@@ -214,6 +279,12 @@ class AnalystRuntimeWorker:
             )
             outcome = await analysis_task
             lost_lease = bool(await monitor_task)
+        except RunSuspended as suspended:
+            waiting = await AnalystRuntimeStore.suspend(run.id, lease_token, suspended.pending)
+            if waiting:
+                await HitlService.project_waiting(waiting)
+                return
+            outcome = AnalystRunOutcome(NanobotSessionStatusEnum.FAILED, None, "审批挂起时运行已失效")
         except asyncio.CancelledError:
             if analysis_task is not None and not analysis_task.done():
                 AnalystService._cancel_reasons[run.session_id] = "shutdown"
@@ -225,11 +296,11 @@ class AnalystRuntimeWorker:
                 error_message="Worker 正在关闭，运行已中断",
             )
         except Exception as exc:
-            logger.exception("执行持久化 Run 失败: run_id={}", run.id)
+            logger.error("执行持久化运行失败，运行编号 {}，异常类型 {}", run.id, type(exc).__name__)
             outcome = AnalystRunOutcome(
                 status=NanobotSessionStatusEnum.FAILED,
                 result=None,
-                error_message=str(exc),
+                error_message=public_failure(exc),
             )
         finally:
             AnalystService._owned_run_leases.pop(run.id, None)
@@ -266,13 +337,32 @@ class AnalystRuntimeWorker:
             return
 
         run_status = self._run_status_for_outcome(outcome.status)
-        if self._stopping:
-            run_status = NanobotRunStatusEnum.INTERRUPTED
-            outcome = AnalystRunOutcome(
-                status=NanobotSessionStatusEnum.FAILED,
-                result=None,
-                error_message="Worker 正在关闭，运行已中断",
+        uncertain = current.protocol_version == 2 and await get_mongodb().nanobot_tool_executions.find_one(
+            {"run_id": current.id, "status": {"$in": ["claimed", "unknown"]}}, {"_id": 1}
+        )
+        if uncertain:
+            changes = await AnalystRuntimeStore.recovery_changes(current)
+            if changes.get("status") == "interrupted":
+                updated = await get_mongodb().nanobot_runs.update_one(
+                    {"_id": current.id, "active": True, "lease_token": lease_token,
+                     "lease_expires_at": {"$gt": datetime.now()}}, {"$set": changes},
+                )
+                if updated.matched_count:
+                    await AnalystToolExecutionStore.mark_unfinished_unknown(current.id, changes["error_message"])
+                    await AnalystApprovalStore.cancel_pending_for_run(current.id, changes["error_message"])
+                    await AnalystService.finalize_persistent_run(
+                        run_id=current.id, agent_id=current.agent_id, session_id=current.session_id,
+                        outcome=AnalystRunOutcome(NanobotSessionStatusEnum.FAILED, changes["result"],
+                                                  changes["error_message"]),
+                    )
+                return
+        if self._stopping and current.protocol_version == 2 and outcome.status != NanobotSessionStatusEnum.COMPLETED:
+            changes = await AnalystRuntimeStore.recovery_changes(current, shutdown=True)
+            await get_mongodb().nanobot_runs.update_one(
+                {"_id": current.id, "active": True, "lease_token": lease_token,
+                 "desired_state": current.desired_state.value}, {"$set": changes},
             )
+            return
         elif current.desired_state == NanobotRunDesiredStateEnum.CANCELLED:
             run_status = NanobotRunStatusEnum.CANCELLED
             outcome = AnalystRunOutcome(
@@ -281,6 +371,10 @@ class AnalystRuntimeWorker:
                 error_message=current.requested_reason or "任务被取消",
             )
         elif current.desired_state == NanobotRunDesiredStateEnum.PAUSED:
+            paused = await AnalystRuntimeStore.suspend(run.id, lease_token)
+            if paused:
+                await HitlService.project_waiting(paused)
+                return
             run_status = NanobotRunStatusEnum.PAUSED
             outcome = AnalystRunOutcome(
                 status=NanobotSessionStatusEnum.PAUSED,
@@ -288,7 +382,13 @@ class AnalystRuntimeWorker:
                 error_message=current.requested_reason or "任务已暂停",
             )
 
+        if current.protocol_version == 2 and run_status == NanobotRunStatusEnum.FAILED and not outcome.result:
+            result = RunAnalysisResultPayloadSchema(
+                success=False, task_outcome="failed", failure_reason=outcome.error_message,
+            ).model_dump()
+            outcome = AnalystRunOutcome(outcome.status, result, outcome.error_message)
         committed = await AnalystRuntimeStore.finish(
+            current=current,
             run_id=run.id,
             worker_id=self.worker_id,
             lease_token=lease_token,
@@ -353,14 +453,6 @@ class AnalystRuntimeWorker:
                         if current.desired_state == NanobotRunDesiredStateEnum.PAUSED
                         else reason
                     )
-                    try:
-                        await bot.loop.subagents.cancel_by_session(run.session_id)
-                    except Exception as exc:
-                        logger.warning(
-                            "取消持久化 Run 时清理子代理失败: run_id={} err={}",
-                            run.id,
-                            exc,
-                        )
                     analysis_task.cancel()
                     return False
                 if loop.time() >= next_heartbeat:
@@ -407,7 +499,7 @@ class AnalystRuntimeWorker:
                 session_id=run.session_id,
                 outcome=AnalystRunOutcome(
                     status=NanobotSessionStatusEnum.FAILED,
-                    result=None,
+                    result=run.result,
                     error_message=run.error_message,
                 ),
             )
@@ -417,45 +509,57 @@ class AnalystRuntimeWorker:
 
     async def _reconcile_terminal_sessions(self) -> None:
         """修复 Run 已终态但 Worker 未完成会话写回的跨文档中断窗口。"""
-        sessions = await NanobotSessionModel.find(
-            {"active_run_id": {"$ne": None}}
-        ).to_list()
-        missing_deadline = datetime.now() - timedelta(
-            seconds=settings.NANOBOT_RUNTIME_LEASE_SECONDS
-        )
-        for session in sessions:
-            run_id = str(session.active_run_id or "")
-            if not run_id:
-                continue
-            run = await AnalystRuntimeStore.get(run_id)
-            if run is not None and run.active:
-                continue
-            if run is None and session.updated_at > missing_deadline:
-                continue
+        from app.service.analyst.events import drain_event
 
-            if run is None:
-                outcome = AnalystRunOutcome(
-                    status=NanobotSessionStatusEnum.FAILED,
-                    result=None,
-                    error_message="会话引用的持久化 Run 不存在",
+        db = get_mongodb()
+        async for state in db.nanobot_agent_sse_event_state.find({
+            "pending.created_at": {"$lt": datetime.now() - timedelta(seconds=3)}
+        }).limit(50):
+            await drain_event(state)
+        async for approval in db.nanobot_approvals.find({"resume_pending": True}).sort("updated_at", 1).limit(50):
+            run = await AnalystRuntimeStore.get(approval["run_id"])
+            if (run and run.active and run.status.value == "awaiting_approval"
+                    and (run.pending_approval or {}).get("approval_request_id") == approval["_id"]):
+                await HitlService.requeue(run, await AnalystApprovalStore.get(approval["_id"]))
+            else:
+                await db.nanobot_approvals.update_one({"_id": approval["_id"]}, {"$set": {"resume_pending": False}})
+        async for row in db.nanobot_approvals.find(
+            {"notification_pending": True}, {"_id": 1}
+        ).sort("updated_at", 1).limit(50):
+            await HitlService.publish_resolution(await AnalystApprovalStore.get(row["_id"]))
+        async for raw in db.nanobot_runs.find({"projection_pending": True}).sort("updated_at", 1).limit(50):
+            run = NanobotRunModel.model_validate(raw)
+            if run.active:
+                if run.status.value in {"awaiting_approval", "paused"}:
+                    await HitlService.project_waiting(run)
+                continue
+            await AnalystToolExecutionStore.mark_unfinished_unknown(run.id, "运行已结束，待人工确认")
+            await AnalystApprovalStore.cancel_pending_for_run(run.id, "运行已结束")
+            status = {
+                NanobotRunStatusEnum.COMPLETED: NanobotSessionStatusEnum.COMPLETED,
+                NanobotRunStatusEnum.CANCELLED: NanobotSessionStatusEnum.CANCELLED,
+                NanobotRunStatusEnum.PAUSED: NanobotSessionStatusEnum.PAUSED,
+            }.get(run.status, NanobotSessionStatusEnum.FAILED)
+            await AnalystService.finalize_persistent_run(
+                run_id=run.id, agent_id=run.agent_id, session_id=run.session_id,
+                outcome=AnalystRunOutcome(status=status, result=run.result, error_message=run.error_message),
+            )
+        deadline = datetime.now() - timedelta(seconds=settings.NANOBOT_RUNTIME_LEASE_SECONDS)
+        async for session in db.nanobot_sessions.aggregate([
+            {"$match": {"active_run_id": {"$type": "string"}, "updated_at": {"$lt": deadline}}},
+            {"$project": {"agent_id": 1, "active_run_id": 1}},
+            {"$lookup": {"from": "nanobot_runs", "localField": "active_run_id", "foreignField": "_id", "as": "run"}},
+            {"$match": {"run.active": {"$ne": True}}}, {"$limit": 50},
+        ]):
+            if session["run"]:
+                await db.nanobot_runs.update_one(
+                    {"_id": session["active_run_id"], "active": False}, {"$set": {"projection_pending": True}}
                 )
             else:
-                status = {
-                    NanobotRunStatusEnum.COMPLETED: NanobotSessionStatusEnum.COMPLETED,
-                    NanobotRunStatusEnum.CANCELLED: NanobotSessionStatusEnum.CANCELLED,
-                    NanobotRunStatusEnum.PAUSED: NanobotSessionStatusEnum.PAUSED,
-                }.get(run.status, NanobotSessionStatusEnum.FAILED)
-                outcome = AnalystRunOutcome(
-                    status=status,
-                    result=run.result,
-                    error_message=run.error_message,
+                await AnalystService.finalize_persistent_run(
+                    run_id=session["active_run_id"], agent_id=session["agent_id"], session_id=session["_id"],
+                    outcome=AnalystRunOutcome(NanobotSessionStatusEnum.FAILED, None, "会话引用的运行不存在"),
                 )
-            await AnalystService.finalize_persistent_run(
-                run_id=run_id,
-                agent_id=session.agent_id,
-                session_id=session.id,
-                outcome=outcome,
-            )
 
     @staticmethod
     def _run_status_for_outcome(

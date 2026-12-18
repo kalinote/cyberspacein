@@ -77,6 +77,7 @@ class MCPToolWrapper(Tool):
 
     def __init__(self, session, server_name: str, tool_def, tool_timeout: int = 30):
         self._session = session
+        self.verified_read_only = False
         self._original_name = tool_def.name
         self._name = f"mcp_{server_name}_{tool_def.name}"
         self._description = tool_def.description or tool_def.name
@@ -87,6 +88,11 @@ class MCPToolWrapper(Tool):
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    def read_only(self) -> bool:
+        """仅将显式登记的 MCP 能力作为只读调用。"""
+        return self.verified_read_only
 
     @property
     def description(self) -> str:
@@ -130,6 +136,10 @@ class MCPToolWrapper(Tool):
                 parts.append(block.text)
             else:
                 parts.append(str(block))
+        if getattr(result, "isError", False) is True:
+            from app.service.nanobot.agent.tools.result import ToolResult
+
+            return ToolResult("failed", message="MCP 服务返回失败", error_code="mcp_failed")
         return "\n".join(parts) or "(no output)"
 
 
@@ -401,6 +411,10 @@ async def connect_mcp_servers(
                     )
                     continue
                 wrapper = MCPToolWrapper(session, name, tool_def, tool_timeout=cfg.tool_timeout)
+                manifest = getattr(cfg, "read_only_tools", None)
+                if manifest is not None and wrapped_name not in manifest:
+                    continue
+                wrapper.verified_read_only = manifest is not None
                 registry.register(wrapper)
                 logger.debug("MCP: registered tool '{}' from server '{}'", wrapper.name, name)
                 registered_count += 1
@@ -428,6 +442,8 @@ async def connect_mcp_servers(
                     wrapper = MCPResourceWrapper(
                         session, name, resource, resource_timeout=cfg.tool_timeout
                     )
+                    if getattr(cfg, "read_only_tools", None) is not None:
+                        continue
                     registry.register(wrapper)
                     registered_count += 1
                     logger.debug(
@@ -442,6 +458,8 @@ async def connect_mcp_servers(
                     wrapper = MCPPromptWrapper(
                         session, name, prompt, prompt_timeout=cfg.tool_timeout
                     )
+                    if getattr(cfg, "read_only_tools", None) is not None:
+                        continue
                     registry.register(wrapper)
                     registered_count += 1
                     logger.debug("MCP: registered prompt '{}' from server '{}'", wrapper.name, name)

@@ -43,38 +43,6 @@
             </div>
         </template>
 
-        <template v-else-if="item.kind === 'assistant_reasoning_stream'">
-            <button
-                type="button"
-                class="group flex w-full min-w-0 items-center gap-2 text-left text-sm text-gray-500 hover:text-gray-800"
-                :aria-expanded="expanded"
-                @click="toggleExpanded"
-            >
-                <Icon
-                    :icon="item.streaming ? 'mdi:head-cog-outline' : 'mdi:brain'"
-                    class="shrink-0 text-base text-violet-500"
-                    :class="item.streaming ? 'animate-pulse' : ''"
-                />
-                <span class="font-medium">{{ item.streaming ? '正在思考' : '思考过程' }}</span>
-                <span v-if="item.resuming" class="text-xs text-amber-600">后续仍会继续</span>
-                <span class="hidden shrink-0 text-xs text-gray-400 sm:inline">{{ formatTime(item.ts) }}</span>
-                <Icon
-                    icon="mdi:chevron-right"
-                    class="ml-auto shrink-0 text-base transition-transform duration-150"
-                    :class="expanded ? 'rotate-90' : ''"
-                />
-            </button>
-            <div v-if="expanded" class="mt-3 ml-2 border-l border-violet-200 pl-4 text-sm text-gray-600">
-                <MarkdownViewer
-                    v-if="item.text"
-                    :content="item.text"
-                    :breaks="true"
-                    custom-class="min-w-0"
-                />
-                <span v-else class="text-xs text-gray-400">等待思考内容…</span>
-            </div>
-        </template>
-
         <template v-else-if="item.kind === 'tool_activity'">
             <button
                 type="button"
@@ -102,6 +70,10 @@
                         <Icon :icon="tool.icon" class="shrink-0 text-sm" :class="tool.iconClass" />
                         <code class="min-w-0 wrap-break-word font-medium text-gray-800">{{ tool.name }}</code>
                         <span class="text-gray-400">{{ tool.statusLabel }}</span>
+                    </div>
+                    <div v-if="tool.operationId" class="text-xs text-slate-500 mt-2 [overflow-wrap:anywhere]">
+                        操作编号 <code class="select-all">{{ tool.operationId }}</code>
+                        <span v-if="tool.revision != null"> · 版本 {{ tool.revision }}</span>
                     </div>
                     <div v-if="tool.argumentsText" class="mt-2 min-w-0">
                         <p class="mb-1 text-[11px] text-gray-400">参数</p>
@@ -197,13 +169,17 @@
             <div class="flex min-w-0 items-start gap-2 text-sm" :class="item.payload?.success ? 'text-green-700' : 'text-red-700'">
                 <Icon :icon="item.payload?.success ? 'mdi:check-circle-outline' : 'mdi:alert-circle-outline'" class="mt-0.5 shrink-0 text-base" />
                 <div class="min-w-0 flex-1">
-                    <p class="font-medium">任务结果{{ item.payload?.success ? '已提交' : '提交失败' }}</p>
+                    <p class="font-medium">{{ item.payload?.purpose === 'intermediate' ? '阶段发现' : '任务结果' }}{{ item.payload?.success ? '已记录' : '已记录失败原因' }}</p>
+                    <router-link v-if="item.payload?.report_id" class="text-blue-700" :to="taskLink('', item.payload.report_id)">打开此版报告 →</router-link>
                     <p v-if="item.payload?.short_summary" class="mt-1 text-gray-700 whitespace-pre-wrap wrap-break-word">{{ item.payload.short_summary }}</p>
                 </div>
                 <span class="hidden shrink-0 text-xs text-gray-400 sm:inline">{{ formatTime(item.ts) }}</span>
             </div>
         </template>
 
+        <template v-else-if="item.kind === 'report'">
+            <router-link class="text-blue-700 text-sm" :to="taskLink(item.payload?.task_id, item.payload?.report_id)">查看报告 · {{ reportStates[item.payload?.status] || '更新' }}</router-link>
+        </template>
         <template v-else-if="item.kind === 'result'">
             <div class="flex min-w-0 items-start gap-2 text-sm">
                 <Icon :icon="resultIcon" class="mt-0.5 shrink-0 text-base" :class="resultIconClass" />
@@ -212,6 +188,9 @@
                         <span class="font-medium text-gray-800">{{ resultStopReasonLabel || '本轮结束' }}</span>
                         <span v-if="resultSessionStatusLabel" class="text-xs" :class="resultIconClass">{{ resultSessionStatusLabel }}</span>
                     </div>
+                    <p v-if="item.payload?.result?.task_outcome" class="text-sm mt-2" :class="item.payload.result.success ? 'text-emerald-700' : 'text-amber-800'">
+                        {{ taskOutcomes[item.payload.result.task_outcome] }} {{ item.payload.result.failure_reason }}
+                    </p>
                     <p v-if="resultSummary" class="mt-2 text-gray-700 whitespace-pre-wrap wrap-break-word">{{ resultSummary }}</p>
                     <MarkdownViewer
                         v-if="resultUserMarkdown"
@@ -275,6 +254,7 @@
 import { computed, ref } from 'vue'
 import { Icon } from '@iconify/vue'
 import MarkdownViewer from '@/components/common/MarkdownViewer.vue'
+import { taskOutcomes, taskLink, reportStates } from '@/utils/agent/investigation'
 import { formatDateTime } from '@/utils/action'
 import { stringifyJsonSafe } from '@/utils/agentSse'
 import {
@@ -307,6 +287,7 @@ function formatTime(ts) {
 
 const RUNTIME_STATUS_LABEL = {
     idle: '空闲',
+    queued: '排队中',
     unknown: '未知',
     running: '运行中',
     awaiting_approval: '等待审批',
@@ -322,6 +303,7 @@ const RESULT_STOP_REASON_LABEL = {
     error: '运行错误',
     empty_final_response: '最终回复为空',
     max_iterations: '达到迭代上限',
+    budget_exhausted: '已达到运行预算',
     awaiting_approval: '等待人工审批',
 }
 
@@ -336,11 +318,6 @@ const runTechnicalRows = computed(() => {
             label = `会话状态 · ${RUNTIME_STATUS_LABEL[status] || status}`
             icon = 'mdi:state-machine'
             iconClass = 'text-blue-500'
-        } else if (raw.kind === 'debug_prompt') {
-            label = `调试提示词${raw.payload?.model ? ` · ${raw.payload.model}` : ''}`
-            icon = 'mdi:bug-outline'
-            iconClass = 'text-violet-500'
-            detail = stringifyJsonSafe(raw.payload, 2)
         } else if (raw.kind === 'step') {
             label = `迭代 #${raw.payload?.iteration ?? raw.payload?.step?.iteration ?? '—'}`
             icon = 'mdi:stairs'
@@ -383,7 +360,8 @@ const toolDetails = computed(() => {
     for (let index = 0; index < count; index++) {
         const call = calls[index] || null
         const event = events[index] || null
-        const status = event?.status || (props.item.running ? 'running' : 'unknown')
+        const outcome = event?.outcome || event?.status || (props.item.running ? 'running' : 'unknown')
+        const status = ['success', 'ok'].includes(outcome) ? 'ok' : ['failed', 'error'].includes(outcome) ? 'error' : outcome
         const args = call?.arguments
         const hasArguments = args != null && (
             typeof args !== 'object'
@@ -394,9 +372,11 @@ const toolDetails = computed(() => {
             key: `${call?.name || event?.name || 'tool'}-${index}`,
             name: call?.name || event?.name || '未知工具',
             status,
-            statusLabel: status === 'ok' ? '已完成' : status === 'error' ? '失败' : status === 'running' ? '运行中' : '',
+            statusLabel: { ok: '已完成', error: '失败', rejected: '已拒绝', conflict: '版本冲突', unknown: '待核对', running: '运行中' }[status] || status,
             icon: status === 'ok' ? 'mdi:check-circle-outline' : status === 'error' ? 'mdi:alert-circle-outline' : 'mdi:progress-clock',
             iconClass: status === 'ok' ? 'text-green-600' : status === 'error' ? 'text-red-600' : 'text-amber-500',
+            operationId: event?.operation_id,
+            revision: event?.revision,
             argumentsText: hasArguments ? stringifyJsonSafe(args, 2) : '',
             detail: event?.detail ? String(event.detail) : '',
         })

@@ -87,6 +87,7 @@ class WikiPageRevisionModel(Document):
     target_section: str | None = Field(default=None, description="目标章节 section")
     change_summary: str = Field(default="", description="变更说明")
     operator: str | None = Field(default=None, description="操作者")
+    operation_id: str | None = Field(default=None, description="可对账的外部写入编号")
     restored_from_revision: int | None = Field(
         default=None, description="恢复来源 revision"
     )
@@ -96,5 +97,6 @@ class WikiPageRevisionModel(Document):
         name = "wiki_page_revisions"
         indexes = [
             IndexModel([("wiki_id", ASCENDING), ("revision", ASCENDING)], unique=True),
+            IndexModel([("operation_id", ASCENDING)], partialFilterExpression={"operation_id": {"$type": "string"}}),
             IndexModel([("wiki_id", ASCENDING), ("created_at", DESCENDING)]),
         ]

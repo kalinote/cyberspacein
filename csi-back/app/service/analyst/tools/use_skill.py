@@ -31,6 +31,8 @@ logger = logger.bind(name=__name__)
     "additionalProperties": False,
 })
 class UseSkillTool(Tool):
+    frozen_files: dict | None = None
+
     @property
     def name(self) -> str:
         return "use_skill"
@@ -63,11 +65,22 @@ class UseSkillTool(Tool):
         if skill_id not in allowed:
             return f"Error: Skill {skill_id} 未在本 Agent/Workspace 白名单内"
 
-        content, err = await SkillService.load_for_tool(skill_id, path)
-        if err:
-            return f"Error: {err}"
-        skill = await SkillService.get_by_id(skill_id)
-        title = skill.name if skill else skill_id
+        if self.frozen_files is not None:
+            entry = self.frozen_files.get(skill_id)
+            skill = await SkillService.get_by_id(skill_id)
+            if not entry or not skill or not SkillService.check_requirements(skill.meta):
+                return "Error: 技能不在快照中或已不可用"
+            title = entry["name"]
+            path = path.replace("\\", "/").lstrip("/")
+            content = next((item["content"] for item in entry["entries"] if item["path"] == path), None)
+            if content is None:
+                return "Error: 技能快照不包含该文件"
+        else:
+            content, err = await SkillService.load_for_tool(skill_id, path)
+            if err:
+                return f"Error: {err}"
+            skill = await SkillService.get_by_id(skill_id)
+            title = skill.name if skill else skill_id
         payload = {
             "skill_id": skill_id,
             "name": title,

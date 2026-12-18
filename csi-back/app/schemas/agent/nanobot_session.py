@@ -17,6 +17,11 @@ class NanobotSessionSchema(BaseModel):
     agent_id: str = Field(description="所属 AgentID")
     agent_name: str | None = Field(default=None, description="所属 Agent 名称")
     workspace_id: str = Field(description="所属工作区ID")
+    task_id: str | None = None
+    active_run_id: str | None = None
+    last_run_id: str | None = None
+    run_generation: int = 0
+    run_status: str | None = Field(default=None, description="当前运行状态，排队与执行分开显示")
     metadata: dict[str, Any] = Field(default_factory=dict, description="会话元数据")
     last_consolidated_seq: int = Field(default=0, description="已合并到 history 的消息 seq 上限")
     status: NanobotSessionStatusEnum = Field(description="本会话运行状态")
@@ -48,16 +53,30 @@ class NanobotSessionSchema(BaseModel):
                         submissions.append(TaskSubmissionRecordSchema.model_validate(raw))
                     except Exception:
                         continue
+        result, pending = doc.result, doc.pending_approval
+        if not include_task_submissions and (getattr(doc, "task_id", None) or getattr(doc, "transfer_report_id", None)):
+            # 列表只用于展示执行情况，正文和预览须通过复核来源的详情接口读取。
+            pending = None
+            if result:
+                result = {key: result[key] for key in ("result_version", "success", "task_outcome", "stop_reason")
+                          if key in result}
         return cls(
             id=doc.id,
             agent_id=doc.agent_id,
             agent_name=agent_name,
             workspace_id=doc.workspace_id,
-            metadata=dict(doc.metadata or {}),
+            task_id=getattr(doc, "task_id", None),
+            active_run_id=getattr(doc, "active_run_id", None),
+            last_run_id=getattr(doc, "last_run_id", None),
+            run_generation=getattr(doc, "run_generation", 0),
+            metadata={
+                key: value for key, value in (doc.metadata or {}).items()
+                if key in {"title", "description"}
+            },
             last_consolidated_seq=doc.last_consolidated_seq,
             status=doc.status,
-            pending_approval=doc.pending_approval,
-            result=doc.result,
+            pending_approval=pending,
+            result=result,
             task_submissions=submissions,
             error_message=doc.error_message,
             started_at=doc.started_at,

@@ -44,7 +44,7 @@
       <small v-if="workspace">{{ workspace }}</small>
       <div class="pair">
         <el-button type="primary" plain @click="filters={period,workspace,source,start:from?local(from).slice(0,16):'',end:to?local(to).slice(0,16):''};filterOpen=true">时间与筛选</el-button>
-        <el-button @click="settings=true">价格与标签</el-button>
+        <el-button v-if="canManagePrices" @click="settings=true">价格与标签</el-button>
       </div>
       <MobileSheet v-model="filterOpen" title="统计范围">
         <div class="grid gap-3">
@@ -54,7 +54,7 @@
             <label>结束<input class="phone-field" type="datetime-local" v-model="filters.end" /></label>
           </template>
           <label>工作区<select class="phone-field" v-model="filters.workspace"><option value="">所有工作区</option><option v-for="w in spaces" :key="w">{{ w }}</option></select></label>
-          <label>来源<select class="phone-field" v-model="filters.source"><option v-for="v in ['全部来源','手动','行动','子 Agent']" :key="v">{{ v }}</option></select></label>
+          <label>来源<select class="phone-field" v-model="filters.source"><option v-for="v in ['全部来源','手动','行动','实体','情报目标','告警','报告写入','来源未核实','子 Agent']" :key="v">{{ v }}</option></select></label>
         </div>
         <template #footer><el-button type="primary" class="w-full" @click="applyFilters">应用筛选</el-button></template>
       </MobileSheet>
@@ -63,12 +63,29 @@
       <div class="tools">
         <el-select v-model="period" @change="load"><el-option v-for="v in ['最近24小时','最近7天','最近30天','本日','本周','本月','自定义']" :key="v" :value="v"/></el-select>
         <el-select v-model="workspace" clearable placeholder="所有工作区"><el-option v-for="w in spaces" :key="w" :value="w"/></el-select>
-        <el-select v-model="source"><el-option v-for="v in ['全部来源','手动','行动','子 Agent']" :key="v" :value="v"/></el-select>
+        <el-select v-model="source"><el-option v-for="v in ['全部来源','手动','行动','实体','情报目标','告警','报告写入','来源未核实','子 Agent']" :key="v" :value="v"/></el-select>
         <el-button :loading="busy" @click="load">刷新</el-button>
-        <el-button @click="settings=true">价格与标签</el-button>
+        <el-button v-if="canManagePrices" @click="settings=true">价格与标签</el-button>
       </div>
       <div v-if="period==='自定义'" class="tools"><el-date-picker v-model="from" type="datetime" placeholder="起始时间"/><el-date-picker v-model="to" type="datetime" placeholder="结束时间"/><el-button @click="load">应用</el-button></div>
-      <p class="hint">按运行创建时间统计。子 Agent 调用计入所属运行，单独筛选时显示对应父运行的状态和耗时。成功率仅统计已结束运行。</p>
+      <p class="hint">按运行创建时间统计。完成率以终态运行为分母，达成率只统计有明确业务结果的终态运行。执行耗时扣除已记录的挂起等待。旧子任务按父运行计数。</p>
+    </section>
+    <el-alert v-if="data.queue?.offline" type="error" show-icon :closable="false"
+      :title="`分析执行端无心跳，仍有 ${data.queue.queued} 个任务排队`"
+      :description="`最长已等待 ${data.queue.oldest_seconds} 秒。请检查分析 Worker 的健康状态，无需重新提交任务。`" />
+    <section class="panel stack" aria-label="分析结果">
+      <div class="line"><h2>分析结果</h2><span>区间内发布 {{ data.published ?? '—' }} 版报告</span></div>
+      <small>发布量按发布时间统计全部可见工作区，独立于运行筛选。以下分类遵循上方筛选。</small>
+      <div v-for="item in modes" :key="item.key" class="item">
+        <b>{{ item.label }} · {{ item.runs }} 次运行</b>
+        <div class="tools text-sm">
+          <span>完成 {{ item.success }}（{{ item.done }}/{{ item.ended }}）</span>
+          <span>达成 {{ item.achievement }}（{{ item.achieved }}/{{ item.assessed }}）</span>
+          <span>待核对 {{ item.needsReview }}</span>
+          <span>待审批 {{ item.awaiting }}</span>
+          <span>计费不完整 {{ item.unmetered }}</span>
+        </div>
+      </div>
     </section>
     <div class="kpis">
       <div v-for="(label,key) in shownLabels" :key="key"><small>{{ label }}</small><strong>{{ summary[key] }}</strong></div>
@@ -88,6 +105,8 @@
       <div class="scroll">
         <details v-for="r in visible" :key="r._id" class="item">
           <summary>{{ r.agent }} · {{ status[r.status]||r.status }} · {{ r.source }} · {{ new Date(r.created_at).toLocaleString() }}</summary>
+          <p class="hint">{{ modeLabels[r.mode] || '历史记录' }} · {{ r.model }}（{{ r.model_inferred ? '当前映射推断' : '运行快照' }}） · {{ taskOutcomes[r.task_outcome] || '未评定' }}</p>
+          <router-link v-if="r.task_id" class="mr-3" :to="taskLink(r.task_id)">打开调查</router-link>
           <router-link v-if="r.session_id" :to="'/agent/analysis/'+r.session_id">打开会话</router-link>
           <router-link v-else :to="'/action/'+r.action_id">打开行动</router-link> · {{ r._id }}
           <p v-if="r.error">{{ r.error }}</p>
@@ -115,16 +134,20 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { request } from '@/utils/request'
+import { hasPerm } from '@/utils/permissionKit'
+import { PERM } from '@/utils/permissions'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
+import { taskLink, taskOutcomes } from '@/utils/agent/investigation'
 import { summarize, groupRuns } from './metrics'
 const props=defineProps({resources:Boolean})
+const canManagePrices=computed(()=>hasPerm(PERM.operations.agent.pricing.update))
 const {isMobile:mobile}=useMobileViewport()
 const data=ref({runs:[],models:[],agents:{},config:{}}),processes=ref([]),busy=ref(false)
 const workspace=ref(''),source=ref('全部来源'),period=ref('最近7天'),from=ref(),to=ref(),dimension=ref('agent'),list=ref('实时任务')
 const settings=ref(false),model=ref(''),agent=ref(''),price=ref({}),tags=ref([])
 const dimensions={agent:'分析引擎',model:'底层模型',tags:'业务标签',date:'每日趋势',source:'触发来源'}
-const labels={runs:'运行',sessions:'会话',children:'子任务',queued:'排队中',running:'运行中',success:'成功率',avg:'平均耗时',wait:'平均排队',first:'平均首字',p95:'P95 耗时',calls:'模型调用',tools:'工具请求',input:'输入 Token',output:'输出 Token',cached:'缓存命中',cost:'估算费用（元）'}
+const labels={runs:'运行',sessions:'会话',children:'子任务',queued:'排队中',running:'运行中',success:'运行完成率',achievement:'任务达成率',needsReview:'待核对',avg:'平均执行耗时',wait:'平均排队',first:'平均首字',p95:'P95 耗时',calls:'模型调用',tools:'工具请求',input:'输入 Token',output:'输出 Token',cached:'缓存命中',cost:'估算费用（元）'}
 const filterOpen=ref(false), filters=ref({}), expanded=ref(false)
 const order=ref('percent'), processId=ref('')
 const sorted=computed(()=>[...processes.value].sort((a,b)=>(b[order.value]??-1)-(a[order.value]??-1)))
@@ -155,6 +178,10 @@ const rows=computed(()=>{
   return runs.filter(r=>source.value==='全部来源'||r.source===source.value)
 })
 const visible=computed(()=>rows.value.filter(r=>list.value==='实时任务'?!r.finished_at:list.value==='失败原因'?['failed','interrupted'].includes(r.status):true))
+const modeLabels={qa:'会话问答',formal:'正式调查',native:'固定内容分析',transfer:'知识变更'}
+const modes=computed(()=>Object.entries(modeLabels).map(([key,label])=>({
+  key,label,...summarize(rows.value.filter(row=>(row.mode||'qa')===key),data.value.config),
+})))
 const summary=computed(()=>summarize(rows.value,data.value.config))
 const groups=computed(()=>groupRuns(rows.value,dimension.value,data.value.config))
 const local=d=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,-1)

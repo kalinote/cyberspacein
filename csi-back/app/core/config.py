@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Optional, Any
 from app.core.system_config import system_config_manager
@@ -86,6 +87,8 @@ class Settings(BaseSettings):
     MAX_LOGO_SIZE: int = 5 * 1024 * 1024
 
     NANOBOT_AGENT_MAX_PARALLEL_SESSIONS: int = 0
+    NANOBOT_ARTIFACT_TTL_HOURS: int = Field(default=24, ge=1)
+    NANOBOT_ARTIFACT_MAX_BYTES: int = Field(default=8 * 1024 * 1024, ge=1)
     NANOBOT_SHUTDOWN_TIMEOUT_S: float = 30.0
     NANOBOT_RUNTIME_WORKER_ENABLED: bool = True
     NANOBOT_RUNTIME_WORKER_CONCURRENCY: int = 4
@@ -93,6 +96,9 @@ class Settings(BaseSettings):
     NANOBOT_RUNTIME_LEASE_SECONDS: int = 30
     NANOBOT_RUNTIME_HEARTBEAT_SECONDS: int = 10
     NANOBOT_RUNTIME_MAX_ATTEMPTS: int = 1
+    NANOBOT_SSE_QUEUE_CAPACITY: int = Field(default=256, ge=16, le=4096)
+    NANOBOT_SSE_FLUSH_MS: int = Field(default=40, ge=10, le=1000)
+    NANOBOT_SSE_FLUSH_CHARS: int = Field(default=1024, ge=16, le=8192)
     NANOBOT_EVENT_STREAM_MAXLEN: int = 10000
     NANOBOT_EVENT_STREAM_TTL_SECONDS: int = 60 * 60 * 24
 

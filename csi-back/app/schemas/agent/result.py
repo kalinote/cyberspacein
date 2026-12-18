@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 import json_repair
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -21,6 +21,7 @@ SUBMIT_TASK_RESULT_TOOL_NAME = "submit_task_result"
 class SubmitTaskResultParams(BaseModel):
     """通过 `submit_task_result` 提交的机读结果。"""
 
+    purpose: Literal["intermediate", "final"] = "final"
     success: bool = Field(description="是否达成任务目标")
     failure_reason: str | None = Field(
         default=None,
@@ -44,6 +45,9 @@ class TaskSubmissionRecordSchema(BaseModel):
     """单次 submit_task_result 的持久化记录。"""
 
     id: str = Field(description="提交记录 ID")
+    run_id: str | None = None
+    report_id: str | None = None
+    purpose: Literal["intermediate", "final"] = "final"
     success: bool = Field(description="是否达成任务目标")
     failure_reason: str | None = Field(default=None, description="失败原因")
     short_summary: str = Field(default="", description="简短摘要")
@@ -63,6 +67,7 @@ class TaskSubmissionRecordSchema(BaseModel):
         ts = submitted_at or datetime.now()
         return cls(
             id=submission_id,
+            purpose=params.purpose,
             success=params.success,
             failure_reason=params.failure_reason,
             short_summary=params.short_summary or "",
@@ -81,7 +86,7 @@ TASK_SUBMIT_GUIDANCE: str = (
     "**不必调用**：寒暄、澄清、任务未完成、仅中间进度、简单问答。\n"
     "同一对话可多次调用，每次对应一个子任务；调用后仍可继续对话或使用其他工具。\n\n"
     "**仅允许调用当前请求里已列出的工具**；禁止编造未列出的工具名。\n"
-    "**禁止滥用 spawn**：仅在任务可分解或并行时使用 spawn；串行或单步任务勿用 spawn 轮询子任务。\n"
+    "请按可用工具逐步调查，涉及修改时等待实际执行回执。未确认的写入不得宣称成功。\n"
 )
 
 TASK_COMPLETION_INSTRUCTION = TASK_SUBMIT_GUIDANCE
@@ -92,7 +97,9 @@ class RunAnalysisResultPayloadSchema(BaseModel):
 
     model_config = ConfigDict(use_enum_values=True)
 
-    success: bool = Field(description="本轮会话结束是否为 COMPLETED（非仅是否调用 submit）")
+    success: bool = Field(description="本轮任务是否达成")
+    task_outcome: Literal["succeeded", "failed", "incomplete", "partial", "needs_review"] | None = None
+    result_version: int = 2
     failure_reason: str | None = Field(default=None, description="失败原因")
     short_summary: str = Field(default="", description="兼容字段：最近 submit 的摘要")
     payload: dict[str, Any] = Field(

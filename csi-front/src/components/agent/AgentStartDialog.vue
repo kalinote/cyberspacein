@@ -82,6 +82,25 @@
         </el-select>
       </el-form-item>
 
+      <el-form-item v-if="canInvestigate && !formalOnly" label="分析方式">
+        <el-radio-group v-model="form.mode">
+          <el-radio-button value="qa">会话问答</el-radio-button>
+          <el-radio-button value="formal">正式调查</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
+      <template v-if="form.mode === 'formal'">
+        <el-form-item label="调查标题" required>
+          <el-input v-model="form.task.title" maxlength="200" placeholder="用于查找任务和区分报告版本" />
+          <small v-if="sourceInfo.source_ref" class="text-gray-500 break-all">关联来源 · {{ sourceInfo.source_ref.id }}</small>
+        </el-form-item>
+        <el-form-item v-for="[field, label, hint] in taskFields" :key="field" :label="label" required>
+          <el-input v-model="form.task[field]" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }"
+            maxlength="8000" :placeholder="hint" :aria-label="label" />
+        </el-form-item>
+        <el-form-item v-if="contextSessionId" label="来源会话">
+          <el-checkbox v-model="form.attachSession">关联原会话，仅作背景参考</el-checkbox>
+        </el-form-item>
+      </template>
       <el-form-item label="执行参数" class="agent-start-form-item-block">
         <TypedDictParamsEditor
           ref="paramsEditorRef"
@@ -117,11 +136,11 @@
         </div>
       </el-form-item>
 
-      <el-form-item label="自动执行">
-        <div class="w-full min-w-0">
-          <AgentAutoApproveSwitch />
-          <p class="text-xs text-gray-400 mt-1">开启后工具调用无需人工审批</p>
-        </div>
+      <el-form-item label="运行限制">
+        <AnalysisBudgetFields v-model="form.budget" />
+      </el-form-item>
+      <el-form-item v-if="hasPerm(PERM.operations.agent.autoApproval.execute)" label="审批策略">
+        <AgentAutoApproveSwitch v-model="form.autoApprove" />
       </el-form-item>
     </el-form>
 
@@ -141,7 +160,10 @@ import { ElMessage } from 'element-plus'
 import TypedDictParamsEditor from '@/components/agent/TypedDictParamsEditor.vue'
 import MarkdownPromptField from '@/components/agent/MarkdownPromptField.vue'
 import AgentAutoApproveSwitch from '@/components/agent/AgentAutoApproveSwitch.vue'
-import { getAgentAutoApproveValue } from '@/composables/useAgentAutoApprove'
+import { hasPerm } from '@/utils/permissionKit'
+import { PERM } from '@/utils/permissions'
+import { analysisRequest, budgetValues } from '@/utils/agent/investigation'
+import AnalysisBudgetFields from '@/components/agent/AnalysisBudgetFields.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import {
   objectToParamRows,
@@ -162,6 +184,9 @@ const props = defineProps({
     type: Object,
     default: () => ({}),
   },
+  contextSessionId: { type: String, default: '' },
+  source: { type: Object, default: null },
+  formalOnly: Boolean,
   preselectedAgentId: {
     type: String,
     default: '',
@@ -187,6 +212,27 @@ const form = reactive({
   paramRows: [],
   userPrompt: '',
   mergeUserPrompts: false,
+  mode: 'qa',
+  autoApprove: false,
+  budget: {},
+  task: {},
+  attachSession: false,
+})
+
+const taskFields = [
+  ['goal', '调查目标', '需要核实的核心问题'],
+  ['scope', '调查范围', '时间区间、可用来源和排除项'],
+  ['expected', '预期成果', '交付内容和判断完成的标准'],
+]
+let submission
+const canInvestigate = computed(() => hasPerm(PERM.operations.agent.report.create)
+  && hasPerm(PERM.operations.agent.report.read) && hasPerm(PERM.operations.agent.session.read))
+const sourceInfo = computed(() => {
+  if (props.source) return { source_kind: props.source.kind, source_ref: { id: props.source.id } }
+  const { entity_type, entity_uuid } = props.defaultInjectionParam || {}
+  return entity_uuid && ['article', 'forum', 'post'].includes(entity_type)
+    ? { source_kind: 'entity', source_ref: { id: entity_uuid, entity_type } }
+    : { source_kind: 'manual' }
 })
 
 const userPromptHint = computed(() =>
@@ -199,7 +245,7 @@ const dialogWidth = computed(() => {
   const hasComplexParam = form.paramRows.some(
     (row) => row.valueType === 'array' || row.valueType === 'object'
   )
-  return hasComplexParam ? 'min(1100px, 96vw)' : '760px'
+  return isMobile.value ? 'calc(100vw - 20px)' : hasComplexParam ? 'min(1100px, 96vw)' : 'min(760px, 96vw)'
 })
 
 function resetForm() {
@@ -207,6 +253,12 @@ function resetForm() {
   form.paramRows = objectToParamRows(props.defaultInjectionParam || {})
   form.userPrompt = ''
   form.mergeUserPrompts = false
+  form.mode = props.formalOnly ? 'formal' : 'qa'
+  form.budget = {}
+  form.autoApprove = false
+  form.attachSession = false
+  form.task = { title: props.source?.title || '', goal: '', scope: '', expected: '' }
+  submission = null
 }
 
 function onOpen() {
@@ -239,7 +291,9 @@ function handleConfirm() {
   const payload = {
     agent_id: form.agentId,
     injection_param: buildObjectFromParamRows(form.paramRows),
-    auto_approve: getAgentAutoApproveValue(),
+    auto_approve: form.autoApprove && hasPerm(PERM.operations.agent.autoApproval.execute),
+    mode: form.mode,
+    budget_limits: budgetValues(form.budget),
   }
 
   if (form.mergeUserPrompts) {
@@ -249,7 +303,15 @@ function handleConfirm() {
     payload.user_prompt = trimmedPrompt
   }
 
-  emit('confirm', payload)
+  if (form.mode === 'formal') {
+    if (!canInvestigate.value) return ElMessage.warning('缺少创建正式调查的权限')
+    if (Object.values(form.task).some(value => !value.trim())) return ElMessage.warning('请补全调查信息')
+    payload.task = { ...form.task, ...sourceInfo.value }
+    if (form.attachSession && props.contextSessionId) payload.task.context_session_id = props.contextSessionId
+    if (!trimmedPrompt) payload.user_prompt = form.task.goal.trim()
+  }
+  submission = analysisRequest(payload, submission)
+  emit('confirm', submission.data)
 }
 </script>
 
@@ -279,6 +341,8 @@ function handleConfirm() {
 
 <style>
 @media (max-width: 767px) {
+  .agent-start-dialog { margin-top: 2dvh; margin-bottom: 2dvh; max-height: 96dvh; display: flex; flex-direction: column; }
+  .agent-start-dialog .el-dialog__body { min-height: 0; overflow-y: auto; padding: 0 3px; }
   .agent-start-dialog .el-dialog__footer { display: flex; gap: 8px; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   .agent-start-dialog .el-dialog__footer .el-button { flex: 1; min-height: 44px; margin-left: 0; }
 }

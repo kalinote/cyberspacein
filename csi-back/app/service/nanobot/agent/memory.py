@@ -175,6 +175,7 @@ class Consolidator:
         prompt_repo: AgentPromptRepository,
         max_completion_tokens: int = 4096,
     ):
+        self.journal = None
         self.store = store
         self.provider = provider
         self.model = model
@@ -264,34 +265,29 @@ class Consolidator:
     # -- 单次归档 --------------------------------------------------------------
 
     async def archive(self, messages: list[dict[str, Any]]) -> str | None:
-        """把一段消息交给 LLM 做摘要并 append 到 history；失败则走 raw_archive"""
+        """仅返回本次会话的摘要，调用失败时不写共享历史。"""
         if not messages:
             return None
         try:
             formatted = MemoryStore._format_messages(messages)
-            response = await self.provider.chat_with_retry(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": await self._prompt_repo.render_by_name(
-                            "_consolidator_archive",
-                            strip=True,
-                        ),
-                    },
-                    {"role": "user", "content": formatted},
-                ],
-                tools=None,
-                tool_choice=None,
-            )
+            prompts = [
+                {"role": "system", "content": await self._prompt_repo.render_by_name(
+                    "_consolidator_archive", strip=True,
+                )},
+                {"role": "user", "content": formatted},
+            ]
+            if self.journal:
+                response = await self.journal.summarize(self.provider, self.model, prompts)
+            else:
+                response = await self.provider.chat_with_retry(
+                    model=self.model, messages=prompts, tools=None, tool_choice=None,
+                )
             if response.finish_reason == "error":
                 raise RuntimeError(f"LLM returned error: {response.content}")
-            summary = response.content or "[no summary]"
-            await self.store.append_history(summary)
-            return summary
+            summary = (response.content or "").strip()
+            return summary if summary and summary != "(nothing)" else None
         except Exception:
-            logger.warning("Consolidation LLM call failed, raw-dumping to history")
-            await self.store.raw_archive(messages)
+            logger.warning("会话摘要未完成，保留原文和已提交游标")
             return None
 
     # -- 主入口 ----------------------------------------------------------------
@@ -340,7 +336,6 @@ class Consolidator:
                 )
                 return
 
-            last_summary: str | None = None
             for round_num in range(self._MAX_CONSOLIDATION_ROUNDS):
                 if estimated <= target:
                     break
@@ -380,13 +375,28 @@ class Consolidator:
                     source,
                     len(chunk),
                 )
+                previous = (session.metadata.get("_last_summary") or {}).get("text")
+                if previous:
+                    chunk = [{"role": "assistant", "content": previous}, *chunk]
                 summary = await self.archive(chunk)
-                if summary:
-                    last_summary = summary
-                else:
+                if not summary:
+                    session.metadata["summary_incomplete"] = True
                     break
+                old_cursor = session.last_consolidated
+                old_summary = session.metadata.get("_last_summary")
+                session.metadata["_last_summary"] = {
+                    "text": summary, "model": self.model, "version": 2,
+                    "session_id": session.id, "through_seq": chunk[-1].get("seq", end_idx),
+                }
+                session.metadata.pop("summary_incomplete", None)
                 session.last_consolidated = end_idx
-                await self.sessions.save(session)
+                try:
+                    await self.sessions.save(session)
+                except Exception:
+                    session.last_consolidated = old_cursor
+                    session.metadata["_last_summary"] = old_summary
+                    raise
+                session_summary = summary
 
                 try:
                     estimated, source = await asyncio.to_thread(
@@ -399,15 +409,6 @@ class Consolidator:
                     estimated, source = 0, "error"
                 if estimated <= 0:
                     break
-
-            # 把最后一次摘要写回 session.metadata，便于下次 prepare_session
-            # 时注入 _last_summary（与 AutoCompact 的注入策略保持一致）
-            if last_summary and last_summary != "(nothing)":
-                session.metadata["_last_summary"] = {
-                    "text": last_summary,
-                    "last_active": session.updated_at.isoformat(),
-                }
-                await self.sessions.save(session)
 
 
 # ---------------------------------------------------------------------------

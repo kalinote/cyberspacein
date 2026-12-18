@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from app.service.studio_metrics import record_call
+from app.service.nanobot.agent.tools.result import ToolResult
 from dataclasses import dataclass, field
-import hashlib
 import inspect
-import json
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +21,6 @@ from app.service.nanobot.utils.helpers import (
     estimate_message_tokens,
     estimate_prompt_tokens_chain,
     find_legal_message_start,
-    maybe_persist_tool_result,
     truncate_text,
 )
 from app.service.nanobot.utils.runtime import (
@@ -104,6 +101,10 @@ class AgentRunner:
     ):
         from app.service.nanobot.agent.prompt_repository import AgentPromptRepository
 
+        self.tool_executor = None
+        self.journal = None
+        self.artifact_writer = None
+        self.record_call = None
         self.provider = provider
         self._prompt_repo = prompt_repo or AgentPromptRepository()
 
@@ -281,16 +282,24 @@ class AgentRunner:
                 except Exception:
                     messages_for_model = messages
             context = AgentHookContext(iteration=iteration, messages=messages)
-            await hook.before_iteration(context)
             no_tools_request = post_submit_phase
-            response = await self._request_model(
-                spec,
-                messages_for_model,
-                hook,
-                context,
-                disable_tools=no_tools_request,
-            )
-            await record_call(spec, response, context.first_content_at)
+            journal = self.journal
+            response = None
+            if journal:
+                response = await journal.model(
+                    f"m{iteration}", spec, messages_for_model, spec.max_tokens or self.provider.generation.max_tokens,
+                    tools=not no_tools_request,
+                )
+            replay = response is not None
+            if not replay:
+                await hook.before_iteration(context)
+                response = await self._request_model(
+                    spec, messages_for_model, hook, context, disable_tools=no_tools_request,
+                )
+                if journal:
+                    await journal.record_model(response)
+                if self.record_call:
+                    await self.record_call(spec, response, context.first_content_at)
             raw_usage = self._usage_dict(response.usage)
             context.response = response
             context.usage = dict(raw_usage)
@@ -298,7 +307,7 @@ class AgentRunner:
             self._accumulate_usage(usage, raw_usage)
 
             if response.should_execute_tools and not no_tools_request:
-                if hook.wants_streaming():
+                if not replay and hook.wants_streaming():
                     await hook.on_stream_end(context, resuming=True)
 
                 assistant_message = build_assistant_message(
@@ -321,7 +330,8 @@ class AgentRunner:
                     },
                 )
 
-                await hook.before_execute_tools(context)
+                if not replay:
+                    await hook.before_execute_tools(context)
 
                 results, new_events, fatal_error = await self._execute_tools(
                     spec,
@@ -383,16 +393,11 @@ class AgentRunner:
                 )
                 if _drained:
                     had_injections = True
-                if any(tc.name in spec.completion_tool_names for tc in response.tool_calls):
-                    n_sub = sum(
-                        1 for tc in response.tool_calls if tc.name in spec.completion_tool_names
-                    )
-                    if n_sub > 1:
-                        logger.warning(
-                            "同一回合多次调用完成工具 {}，以最后一次工具写入为准",
-                            spec.completion_tool_names,
-                        )
-                    post_submit_phase = True
+                post_submit_phase = any(
+                    tc.name in spec.completion_tool_names and tc.arguments.get("purpose", "final") == "final"
+                    and event.get("status") == "ok"
+                    for tc, event in zip(response.tool_calls, new_events)
+                )
                 await hook.after_iteration(context)
                 continue
 
@@ -426,8 +431,16 @@ class AgentRunner:
                 )
                 if hook.wants_streaming():
                     await hook.on_stream_end(context, resuming=False)
-                response = await self._request_finalization_retry(spec, messages_for_model)
-                await record_call(spec, response)
+                response = await journal.model(
+                    f"m{iteration}_final", spec, messages_for_model + [build_finalization_retry_message()],
+                    spec.max_tokens or self.provider.generation.max_tokens, tools=False,
+                ) if journal else None
+                if response is None:
+                    response = await self._request_finalization_retry(spec, messages_for_model)
+                    if journal:
+                        await journal.record_model(response)
+                    if self.record_call:
+                        await self.record_call(spec, response)
                 retry_usage = self._usage_dict(response.usage)
                 self._accumulate_usage(usage, retry_usage)
                 raw_usage = self._merge_usage(raw_usage, retry_usage)
@@ -673,13 +686,22 @@ class AgentRunner:
         tool_results: list[tuple[Any, dict[str, str], BaseException | None]] = []
         for batch in batches:
             if spec.concurrent_tools and len(batch) > 1:
-                tool_results.extend(await asyncio.gather(*(
+                # 预算不足时等待同批已发出的只读操作落账，避免终态后仍有调用写检查点。
+                outcomes = await asyncio.gather(*(
                     self._run_tool(spec, tool_call, external_lookup_counts)
                     for tool_call in batch
-                )))
+                ), return_exceptions=True)
+                for outcome in outcomes:
+                    if isinstance(outcome, BaseException):
+                        raise outcome
+                    tool_results.append(outcome)
             else:
                 for tool_call in batch:
                     tool_results.append(await self._run_tool(spec, tool_call, external_lookup_counts))
+                    if tool_results[-1][2]:
+                        break
+            if any(result[2] for result in tool_results):
+                break
 
         results: list[Any] = []
         events: list[dict[str, str]] = []
@@ -697,6 +719,35 @@ class AgentRunner:
         tool_call: ToolCallRequest,
         external_lookup_counts: dict[str, int],
     ) -> tuple[Any, dict[str, str], BaseException | None]:
+        if self.journal:
+            key, cached = await self.journal.tool(tool_call)
+            if cached:
+                return cached
+        result = await self._invoke_tool(spec, tool_call, external_lookup_counts)
+        value, event, error = result
+        if isinstance(value, str) and len(value) > spec.max_tool_result_chars:
+            clipped = True
+            if self.artifact_writer and tool_call.name != "read_artifact":
+                try:
+                    import json
+
+                    info = await self.artifact_writer(value, tool_call.name)
+                    event["artifact"] = info
+                    value = json.dumps({**info, "summary": value[:500], "read": "read_artifact", "offset": 0},
+                                       ensure_ascii=False)
+                    clipped = False
+                except Exception:
+                    logger.warning("长结果无法保存为私有附件，仅返回截断内容")
+            if clipped:
+                event["truncated"] = True
+                value = truncate_text("内容已截断，完整附件不可用。\n" + value, spec.max_tool_result_chars)
+            result = value, event, error
+        if self.journal:
+            await self.journal.record_tool(key, tool_call, result)
+        return result
+
+    async def _invoke_tool(self, spec, tool_call, external_lookup_counts):
+        """校验调用并将业务回执转换为模型消息和步骤事件。"""
         _HINT = "\n\n[Analyze the error above and try a different approach.]"
         lookup_error = repeated_external_lookup_error(
             tool_call.name,
@@ -715,150 +766,33 @@ class AgentRunner:
         prepare_call = getattr(spec.tools, "prepare_call", None)
         tool, params, prep_error = None, tool_call.arguments, None
         if callable(prepare_call):
-            try:
-                prepared = prepare_call(tool_call.name, tool_call.arguments)
-                if isinstance(prepared, tuple) and len(prepared) == 3:
-                    tool, params, prep_error = prepared
-            except Exception:
-                pass
+            tool, params, prep_error = prepare_call(tool_call.name, params)
         if prep_error:
-            event = {
-                "name": tool_call.name,
-                "status": "error",
-                "detail": prep_error.split(": ", 1)[-1][:120],
-            }
-            return prep_error + _HINT, event, RuntimeError(prep_error) if spec.fail_on_tool_error else None
-
-        execute_tool = True
-        durable_claim = False
-        durable_tool_call_id = str(tool_call.id or "")
-        run_id = lease_token = None
-        result: Any = None
-        if tool is not None and not tool.read_only:
-            from app.service.analyst.context import (
-                get_current_agent_id,
-                get_current_run_id,
-                get_current_run_lease_token,
-                get_current_session_id,
-            )
-            from app.service.analyst.tool_execution_store import (
-                AnalystToolExecutionStore,
-            )
-
-            run_id = get_current_run_id()
-            lease_token = get_current_run_lease_token()
-            if run_id:
-                agent_id = get_current_agent_id()
-                session_id = get_current_session_id()
-                if not agent_id or not session_id or not lease_token:
-                    error = "持久化 Run 缺少写工具幂等上下文"
-                    event = {"name": tool_call.name, "status": "error", "detail": error}
-                    return f"Error: {error}" + _HINT, event, RuntimeError(error)
-                arguments_hash = hashlib.sha256(
-                    json.dumps(
-                        params,
-                        ensure_ascii=False,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        default=str,
-                    ).encode("utf-8")
-                ).hexdigest()
-                durable_tool_call_id = durable_tool_call_id or arguments_hash[:24]
-                try:
-                    action, durable_value = await AnalystToolExecutionStore.claim(
-                        run_id=run_id,
-                        session_id=session_id,
-                        agent_id=agent_id,
-                        tool_call_id=durable_tool_call_id,
-                        tool_name=tool_call.name,
-                        arguments_hash=arguments_hash,
-                        lease_token=lease_token,
-                    )
-                except Exception as exc:
-                    error = f"写工具幂等检查失败: {exc}"
-                    event = {"name": tool_call.name, "status": "error", "detail": error}
-                    return f"Error: {error}" + _HINT, event, RuntimeError(error)
-                if action == "blocked":
-                    error = str(durable_value or "写工具调用被幂等保护阻止")
-                    event = {"name": tool_call.name, "status": "error", "detail": error}
-                    return (
-                        f"Error: {error}" + _HINT,
-                        event,
-                        RuntimeError(error) if spec.fail_on_tool_error else None,
-                    )
-                if action == "cached":
-                    result = durable_value
-                    execute_tool = False
-                else:
-                    durable_claim = True
-        try:
-            if execute_tool:
-                if tool is not None:
-                    result = await tool.execute(**params)
-                else:
-                    result = await spec.tools.execute(tool_call.name, params)
-        except asyncio.CancelledError:
-            raise
-        except BaseException as exc:
-            if durable_claim and run_id and lease_token:
-                try:
-                    await AnalystToolExecutionStore.fail(
-                        run_id=run_id,
-                        tool_call_id=durable_tool_call_id,
-                        lease_token=lease_token,
-                        error_message=str(exc),
-                    )
-                except Exception:
-                    logger.exception(
-                        "持久化写工具失败结果异常: run_id={} tool_call_id={}",
-                        run_id,
-                        durable_tool_call_id,
-                    )
-            event = {
-                "name": tool_call.name,
-                "status": "error",
-                "detail": str(exc),
-            }
-            if spec.fail_on_tool_error:
-                return f"Error: {type(exc).__name__}: {exc}", event, exc
-            return f"Error: {type(exc).__name__}: {exc}", event, None
-
-        if isinstance(result, str) and result.startswith("Error"):
-            if durable_claim and run_id and lease_token:
-                await AnalystToolExecutionStore.fail(
-                    run_id=run_id,
-                    tool_call_id=durable_tool_call_id,
-                    lease_token=lease_token,
-                    error_message=result,
+            record = getattr(self.tool_executor, "record_outcome", None)
+            if record:
+                record(tool_call.name, "failed")
+            receipt = ToolResult("failed", message=prep_error, error_code="invalid_call")
+        elif self.tool_executor is not None and tool is not None:
+            receipt = await self.tool_executor.execute(tool, params, str(tool_call.id or ""))
+        else:
+            try:
+                value = (
+                    await tool.execute(**params)
+                    if tool is not None
+                    else await spec.tools.execute(tool_call.name, params)
                 )
-            event = {
-                "name": tool_call.name,
-                "status": "error",
-                "detail": result.replace("\n", " ").strip()[:120],
-            }
-            if spec.fail_on_tool_error:
-                return result + _HINT, event, RuntimeError(result)
-            return result + _HINT, event, None
+                receipt = value if isinstance(value, ToolResult) else ToolResult("success", value)
+            except Exception as exc:
+                receipt = ToolResult("failed", message=str(exc), error_code="tool_exception")
 
-        if durable_claim and run_id and lease_token:
-            committed = await AnalystToolExecutionStore.succeed(
-                run_id=run_id,
-                tool_call_id=durable_tool_call_id,
-                lease_token=lease_token,
-                result=result,
-            )
-            if not committed:
-                error = "写工具已执行，但幂等结果因租约变化未能提交"
-                event = {"name": tool_call.name, "status": "error", "detail": error}
-                return f"Error: {error}" + _HINT, event, RuntimeError(error)
-
-        detail = "" if result is None else str(result)
-        detail = detail.replace("\n", " ").strip()
-        if not detail:
-            detail = "(empty)"
-        elif len(detail) > 120:
-            detail = detail[:120] + "..."
-        return result, {"name": tool_call.name, "status": "ok", "detail": detail}, None
+        event = receipt.as_event(tool_call.name)
+        if receipt.status == "success":
+            return receipt.data, event, None
+        message = receipt.message or "工具未完成"
+        fatal = spec.fail_on_tool_error or receipt.status == "unknown"
+        if receipt.retryable:
+            message += _HINT
+        return receipt.data or message, event, RuntimeError(message) if fatal else None
 
     async def _emit_checkpoint(
         self,
@@ -897,23 +831,7 @@ class AgentRunner:
         tool_name: str,
         result: Any,
     ) -> Any:
-        result = ensure_nonempty_tool_result(tool_name, result)
-        try:
-            content = maybe_persist_tool_result(
-                spec.workspace,
-                spec.session_key,
-                tool_call_id,
-                result,
-                max_chars=spec.max_tool_result_chars,
-            )
-        except Exception as exc:
-            logger.warning(
-                "Tool result persist failed for {} in {}: {}; using raw result",
-                tool_call_id,
-                spec.session_key or "default",
-                exc,
-            )
-            content = result
+        content = ensure_nonempty_tool_result(tool_name, result)
         if isinstance(content, str) and len(content) > spec.max_tool_result_chars:
             return truncate_text(content, spec.max_tool_result_chars)
         return content

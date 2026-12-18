@@ -30,6 +30,7 @@ from app.schemas.agent.nanobot_agent import (
 )
 from app.schemas.constants import NanobotSessionStatusEnum
 from app.service.analyst.skill_service import SkillService
+from app.service.analyst.access import workspace_filter
 from app.utils.id_lib import generate_id
 
 logger = logger.bind(name=__name__)
@@ -53,7 +54,7 @@ class AgentService:
     @classmethod
     async def get(cls, agent_id: str) -> NanobotAgentModel:
         """按 id 获取 Agent，查不到时抛业务异常。"""
-        doc = await NanobotAgentModel.find_one({"_id": agent_id})
+        doc = await NanobotAgentModel.find_one({"_id": agent_id, **workspace_filter("workspace_id")})
         if doc is None:
             raise AgentServiceError(
                 status_codes.NOT_FOUND_AGENT,
@@ -80,7 +81,7 @@ class AgentService:
                 {"name": {"$regex": pattern}},
                 {"description": {"$regex": pattern}},
             ]
-        query = NanobotAgentModel.find(query_filters)
+        query = NanobotAgentModel.find(workspace_filter("workspace_id", query_filters))
         total = await query.count()
         skip = (page - 1) * page_size
         items = await query.skip(skip).limit(page_size).to_list()
@@ -94,7 +95,7 @@ class AgentService:
         query_filters: dict[str, Any] = {}
         if workspace_id:
             query_filters["workspace_id"] = workspace_id
-        return await NanobotAgentModel.find(query_filters).sort("-created_at").to_list()
+        return await NanobotAgentModel.find(workspace_filter("workspace_id", query_filters)).sort("-created_at").to_list()
 
     @classmethod
     async def _has_active_session(cls, agent_id: str) -> bool:
@@ -183,6 +184,8 @@ class AgentService:
                 )
 
         workspace = await cls._get_workspace(doc.workspace_id)
+        if "mcp_servers" not in data.model_fields_set:
+            data.mcp_servers = list(doc.mcp_servers or [])
         await cls._validate_subset(
             workspace=workspace,
             prompt_template_id=data.prompt_template_id,
@@ -227,7 +230,7 @@ class AgentService:
 
     @staticmethod
     async def _get_workspace(workspace_id: str) -> NanobotWorkspaceModel:
-        workspace = await NanobotWorkspaceModel.find_one({"_id": workspace_id})
+        workspace = await NanobotWorkspaceModel.find_one({"_id": workspace_id, **workspace_filter()})
         if workspace is None:
             raise AgentServiceError(
                 status_codes.NOT_FOUND_WORKSPACE,

@@ -87,6 +87,7 @@ async def get_chain(chain_id: str) -> dict:
         raise NotFoundException("证据链不存在或已删除")
     doc["id"] = str(doc.pop("_id"))
     doc.pop("deleted", None)
+    doc.pop("last_operation_id", None)
     return doc
 
 
@@ -204,6 +205,7 @@ async def write_chain(
     operator: str,
     chain_id: str | None = None,
     expected_revision: int | None = None,
+    *, operation_id: str | None = None,
 ) -> dict:
     """校验并原子保存图，修订冲突时保留服务器已有内容。
 
@@ -212,6 +214,7 @@ async def write_chain(
         operator: 当前操作者标识。
         chain_id: 为空时创建新图。
         expected_revision: 更新时必须匹配的修订号。
+        operation_id: 服务端提供的可核对操作编号。
     """
     creating = chain_id is None
     chain_id = chain_id or uuid4().hex
@@ -228,7 +231,7 @@ async def write_chain(
         await validate_endpoints(graph, previous)
         now = datetime.now(timezone.utc)
         payload = graph.model_dump()
-        payload.update(updated_at=now, updated_by=operator)
+        payload.update(updated_at=now, updated_by=operator, last_operation_id=operation_id)
         if creating:
             await collection.insert_one(
                 {
@@ -250,7 +253,7 @@ async def write_chain(
         return await get_chain(chain_id)
 
 
-async def delete_chain(chain_id: str, expected_revision: int) -> None:
+async def delete_chain(chain_id: str, expected_revision: int, *, operation_id: str | None = None) -> None:
     """仅删除没有被其他证据链引用的图，不删除原始实体。"""
     collection = EvidenceChainModel.get_motor_collection()
     async with graph_write_lock():
@@ -265,7 +268,7 @@ async def delete_chain(chain_id: str, expected_revision: int) -> None:
         result = await collection.update_one(
             {"_id": chain_id, "revision": expected_revision, "deleted": False},
             {
-                "$set": {"deleted": True, "updated_at": datetime.now(timezone.utc)},
+                "$set": {"deleted": True, "updated_at": datetime.now(timezone.utc), "last_operation_id": operation_id},
                 "$inc": {"revision": 1},
             },
         )

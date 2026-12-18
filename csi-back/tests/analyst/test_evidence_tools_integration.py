@@ -51,11 +51,17 @@ async def isolated_tools(monkeypatch):
         await user.insert()
         monkeypatch.setattr(evidence, "get_mongodb", lambda: database)
         monkeypatch.setattr(tool_module, "get_mongodb", lambda: database)
+        # 本组只验收证据链业务层，跨进程审批由独立验收组驱动真实 Run。
+        from unittest.mock import AsyncMock
+        from app.service.analyst.hitl import HitlOutcome
+
+        monkeypatch.setattr(tool_module.HitlService, "request_approval", AsyncMock(
+            return_value=HitlOutcome([{"action": "approve"}], [], "approved", "prepared", {})
+        ))
         for variable, value in [
             (context.current_agent_id, "test-agent"),
             (context.current_session_id, "test-session"),
             (context.current_initiator_user_id, user.id),
-            (context.current_auto_approve_hitl, True),
         ]:
             tokens.append((variable, variable.set(value)))
         names = [

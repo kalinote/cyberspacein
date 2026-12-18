@@ -6,7 +6,7 @@
   与 `Config` schema，整套老式"Workspace 即目录"的假设在新架构下不再成立。
 - 新增 `from_components(...)`：按业务层已经就位的"组件"（LLMProvider、
   MemoryBackend、SessionStore、workspace 沙箱路径等）装配一个 `Nanobot`。
-  通常由 `AnalystService.build_bot` 调用，调用方负责：
+  通常由 `AnalystService._assemble_bot` 调用，调用方负责：
     * 按 `agent_id` / `workspace_id` 查询 Workspace/Agent 配置；
     * 根据 Agent 绑定的 `AgentModelConfigModel` 构建 `LLMProvider`；
     * 提供 Mongo 实现的 `MemoryBackend` / `SessionStore`；
@@ -25,7 +25,6 @@ from app.schemas.constants import AgentStopReasonEnum
 from app.service.nanobot.agent.hook import AgentHook
 from app.service.nanobot.agent.loop import AgentLoop
 from app.service.nanobot.agent.memory import MemoryStore
-from app.service.nanobot.bus.queue import MessageBus
 from app.service.nanobot.session.manager import SessionManager
 
 if TYPE_CHECKING:
@@ -98,6 +97,8 @@ class Nanobot:
         skills_summary: str = "",
         send_progress: bool = True,
         send_tool_hints: bool = False,
+        tool_executor: Any | None = None,
+        record_call: Any | None = None,
         hooks: list[AgentHook] | None = None,
         prompt_repo: Any | None = None,
         builtin_prompt_sections: list[str] | None = None,
@@ -113,11 +114,7 @@ class Nanobot:
         """
         memory = MemoryStore(backend=memory_backend, workspace_id=workspace_id)
         sessions = SessionManager(store=session_store)
-        # MessageBus 暂时保留：AgentLoop._process_message 还需要 bus.publish_outbound
-        # 来发 progress / retry_wait / stream 事件。后续若事件完全改走 hooks 可同步移除。
-        bus = MessageBus()
         loop = AgentLoop(
-            bus=bus,
             provider=provider,
             memory=memory,
             sessions=sessions,
@@ -142,6 +139,8 @@ class Nanobot:
             prompt_repo=prompt_repo,
             builtin_prompt_sections=builtin_prompt_sections,
         )
+        loop.runner.tool_executor = tool_executor
+        loop.runner.record_call = record_call
         return cls(loop)
 
     # ------------------------------------------------------------------
@@ -174,7 +173,7 @@ class Nanobot:
     ) -> RunResult:
         """跑一次 agent，返回结果。
 
-        - `session_id`：会话标识；None 时由 AgentLoop 按 channel/chat_id 派生一个稳定 id。
+        - `session_id`：会话标识；未提供时创建独立新会话。
         - `hooks`：可选，本次运行的额外 hooks（原 extra_hooks 会在运行后恢复）。
         """
         prev = self._loop._extra_hooks

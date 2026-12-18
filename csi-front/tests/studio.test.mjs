@@ -35,3 +35,21 @@ test('排队中的任务不稀释成功率，未知耗时不写成零',()=>{
   assert.equal(summarize([run,row],config).success,'100.0%')
   assert.equal(summarize([row],config).avg,'—')
 })
+
+test('区分运行完成和业务达成，去重运行及费用，排除未评定的旧结果', () => {
+  const row = { ...run, task_outcome: 'needs_review', waiting_seconds: 1 }
+  const result = summarize([row, row,
+    { ...run, _id: 'legacy', task_outcome: 'legacy', groups: [] },
+    { ...run, _id: 'waiting', status: 'awaiting_approval', finished_at: null, groups: [] },
+    { ...run, _id: 'ok', task_outcome: 'succeeded', groups: [] },
+  ], config)
+  assert.equal(result.runs, 4)
+  assert.equal(result.calls, 2)
+  assert.equal(result.ended, 3)
+  assert.equal(result.success, '100.0%')
+  assert.equal(result.assessed, 2)
+  assert.equal(result.achievement, '50.0%')
+  assert.equal(result.needsReview, 1)
+  assert.equal(result.awaiting, 1)
+  assert.equal(result.avg, '2.67 秒')
+})

@@ -64,7 +64,7 @@ class StatusHook(AgentHook):
         if not agent_id:
             return
         tool_calls_summary = [
-            {"name": tc.name, "arguments": tc.arguments}
+            {"name": tc.name, "tool_call_id": getattr(tc, "id", None)}
             for tc in context.tool_calls
         ]
         await AnalystService.broadcast_sse(
@@ -87,9 +87,10 @@ class StatusHook(AgentHook):
 
         step_entry = {
             "iteration": context.iteration,
-            "content": (context.response.content if context.response else None) or "",
+            "run_id": get_current_run_id(),
+            "content": context.final_content or "",
             "tool_calls": [
-                {"name": tc.name, "arguments": tc.arguments}
+                {"name": tc.name, "tool_call_id": getattr(tc, "id", None)}
                 for tc in context.tool_calls
             ],
             "tool_events": list(context.tool_events),
@@ -106,6 +107,7 @@ class StatusHook(AgentHook):
             if run_id:
                 query["active_run_id"] = run_id
                 query["active_run_lease_token"] = get_current_run_lease_token()
+                query["steps"] = {"$not": {"$elemMatch": {"iteration": context.iteration, "run_id": run_id}}}
             update = await NanobotSessionModel.get_motor_collection().update_one(
                 query,
                 {
@@ -219,6 +221,8 @@ class ResultHook(AgentHook):
     def finalize_content(
         self, context: AgentHookContext, content: str | None
     ) -> str | None:
+        if context.response and context.response.finish_reason == "error":
+            return context.response.public_error()
         if content is None:
             return None
         return content.strip()

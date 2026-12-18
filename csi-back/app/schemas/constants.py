@@ -376,6 +376,7 @@ class AgentStopReasonEnum(str, Enum):
     ERROR = "error"
     EMPTY_FINAL_RESPONSE = "empty_final_response"
     MAX_ITERATIONS = "max_iterations"
+    BUDGET_EXHAUSTED = "budget_exhausted"
     AWAITING_APPROVAL = "awaiting_approval"
 
     @classmethod

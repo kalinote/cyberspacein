@@ -1,4 +1,4 @@
-"""AnalystService.build_bot 的 provider 装配。"""
+"""AnalystService._assemble_bot 的 provider 装配。"""
 
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ async def test_build_bot_uses_openai_compat_provider_when_llm_provider_is_openai
 
     agent = FakeAgent()
     ws = FakeWorkspace()
-    await service_module.AnalystService.build_bot(agent, ws)
+    await service_module.AnalystService._assemble_bot(agent, ws)
 
     assert "openai" in called
     assert called["openai"].get("response_format") in (None, {})
@@ -218,7 +218,7 @@ async def test_build_bot_uses_anthropic_provider_when_llm_provider_is_anthropic(
 
     agent = FakeAgent(llm_provider=NanobotLLMProviderEnum.ANTHROPIC_COMPAT)
     ws = FakeWorkspace()
-    await service_module.AnalystService.build_bot(agent, ws)
+    await service_module.AnalystService._assemble_bot(agent, ws)
 
     assert "anthropic" in called
     assert called["anthropic"].get("api_key") == "k"

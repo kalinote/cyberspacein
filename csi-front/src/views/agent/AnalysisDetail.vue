@@ -35,7 +35,7 @@
                     <button type="button" @click="showSessionInfo = true"><Icon icon="mdi:information-outline" /> 资料</button>
                 </header>
                 <div v-if="!sseConnected" class="mobile-session-reconnect">
-                    <span>进度连接未就绪，可重新获取最新会话。</span>
+                    <span>{{ sseError || '进度连接未就绪，可重新获取最新会话。' }}</span>
                     <button type="button" @click="reload">重新连接</button>
                 </div>
                 <AgentRealtimeEventsPanel
@@ -54,7 +54,7 @@
                     :send-loading="sendLoading"
                     :cancel-loading="cancelLoading"
                     :can-send-message="canSendMessage"
-                    :can-cancel="canCancel"
+                    :can-cancel="canCancel" :can-pause="statusRaw === 'running'" :can-resume="Boolean(canResume)"
                     :has-session="Boolean(sessionId)"
                     placeholder="继续提问或补充分析要求"
                     @update:user-prompt="userPrompt = $event"
@@ -71,7 +71,13 @@
                         <div v-if="entityType"><dt>材料类型</dt><dd>{{ entityType }}</dd></div>
                         <div v-if="entityUuid"><dt>材料标识</dt><dd>{{ entityUuid }}</dd></div>
                     </dl>
-                    <div class="mt-5 border-t border-gray-100 pt-4"><AgentAutoApproveSwitch /></div>
+                    <AnalysisOperations :run-id="session?.active_run_id || session?.last_run_id" :agent-id="agentId"
+                        :session-id="sessionId" :needs-review="session?.result?.task_outcome === 'needs_review'" />
+                    <router-link v-if="session?.task_id && canSeeReport" class="inline-flex items-center text-sm text-blue-600 min-h-11" :to="taskLink(session.task_id)">查看调查与报告 →</router-link>
+                    <AgentStartButton v-else-if="canConvert && agentId && session" button-text="转为正式调查" compact formal-only
+                        :agent-options="[{ label: pageTitle, value: agentId }]" :context-session-id="sessionId"
+                        :default-injection-param="injectionParamPreview || {}" @started="openTask" />
+                    <div class="mt-5 border-t border-gray-100 pt-4"><AgentAutoApproveSwitch v-model="autoApprove" /></div>
                 </MobileSheet>
             </section>
             <template v-else>
@@ -82,9 +88,14 @@
                         }}</el-tag>
                     <el-tag v-if="sseConnected" type="success" size="default">实时连接</el-tag>
                     <el-tag v-else type="warning" size="default">未连接</el-tag>
+                    <router-link v-if="session?.task_id && canSeeReport" class="inline-flex items-center text-sm text-blue-600 min-h-11" :to="taskLink(session.task_id)">查看调查与报告 →</router-link>
+                    <AgentStartButton v-else-if="canConvert && agentId && session" button-text="转为正式调查" compact formal-only
+                        :agent-options="[{ label: pageTitle, value: agentId }]" :context-session-id="sessionId"
+                        :default-injection-param="injectionParamPreview || {}" @started="openTask" />
                 </template>
             </DetailPageHeader>
 
+            <div v-if="sseError" class="text-center text-amber-800 bg-amber-50 p-3">{{ sseError }} <button type="button" @click="reload">重新加载</button></div>
             <section class="py-6 bg-white">
                 <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                     <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -99,7 +110,7 @@
                                                 class="font-mono">/agent/status</span> 实时展示进度
                                         </p>
                                     </div>
-                                    <AgentAutoApproveSwitch />
+                                    <AgentAutoApproveSwitch v-model="autoApprove" />
                                 </div>
                                 <AgentContinueChatBar
                                     class="mt-4"
@@ -109,7 +120,7 @@
                                     :send-loading="sendLoading"
                                     :cancel-loading="cancelLoading"
                                     :can-send-message="canSendMessage"
-                                    :can-cancel="canCancel"
+                                    :can-cancel="canCancel" :can-pause="statusRaw === 'running'" :can-resume="Boolean(canResume)"
                                     :has-session="Boolean(sessionId)"
                                     @update:user-prompt="userPrompt = $event"
                                     @send="sendMessage"
@@ -128,6 +139,8 @@
                             <div
                                 class="bg-linear-to-br from-gray-50 to-white rounded-xl p-5 shadow-sm border border-gray-100">
                                 <p class="text-sm text-gray-500">基础信息</p>
+                                <AnalysisOperations :run-id="session?.active_run_id || session?.last_run_id" :agent-id="agentId"
+                                    :session-id="sessionId" :needs-review="session?.result?.task_outcome === 'needs_review'" />
                                 <div class="mt-3 space-y-2 text-sm">
                                     <div class="flex justify-between gap-3">
                                         <span class="text-gray-500">agent_id</span>
@@ -217,7 +230,7 @@
                 :append-to-body="isMobile"
                 :close-on-press-escape="!isMobile"
                 :close-on-click-modal="false"
-                :show-close="false"
+                :show-close="!canOperate"
                 @closed="onApprovalDialogClosed"
             >
                 <template v-if="isMobile" #header="{ titleId, titleClass }">
@@ -227,8 +240,8 @@
                     </div>
                 </template>
                 <div v-if="pendingApproval">
-                    <p v-if="isMobile && !canOperate" class="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">当前账号没有执行审批的权限，可查看请求详情。</p>
-                    <p class="text-gray-600 mb-4">Agent 请求执行以下操作，请选择批准或拒绝：</p>
+                    <p v-if="!canOperate" class="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">当前账号没有执行审批的权限，可查看请求详情。</p>
+                    <p v-if="canOperate" class="text-gray-600 mb-4">请核对以下操作，再批准或拒绝。</p>
                     <AgentApprovalPanel :approval="pendingApproval" />
                     <div v-if="showRejectReason" class="mt-4 pt-4 border-t border-gray-100">
                         <p class="text-sm text-gray-600 mb-2">拒绝理由（可选）</p>
@@ -244,7 +257,8 @@
                     </div>
                 </div>
                 <template #footer>
-                    <template v-if="showRejectReason">
+                    <el-button v-if="!canOperate" @click="showApprovalDialog = false">关闭</el-button>
+                    <template v-else-if="showRejectReason">
                         <el-button @click="cancelRejectFlow" :disabled="approvalLoading">返回</el-button>
                         <el-button type="danger" :disabled="!canOperate" @click="canOperate && submitApprovalDecision('reject')" :loading="approvalLoading">确认拒绝</el-button>
                     </template>
@@ -267,6 +281,9 @@ import DetailPageHeader from '@/components/page-header/DetailPageHeader.vue'
 import AgentRealtimeEventsPanel from '@/components/agent/AgentRealtimeEventsPanel.vue'
 import AgentContinueChatBar from '@/components/agent/AgentContinueChatBar.vue'
 import AgentApprovalPanel from '@/components/agent/approval/AgentApprovalPanel.vue'
+import { taskLink } from '@/utils/agent/investigation'
+import AgentStartButton from '@/components/agent/AgentStartButton.vue'
+import AnalysisOperations from '@/components/agent/AnalysisOperations.vue'
 import AgentAutoApproveSwitch from '@/components/agent/AgentAutoApproveSwitch.vue'
 import AgentTodosPanel from '@/components/agent/AgentTodosPanel.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
@@ -282,7 +299,15 @@ const route = useRoute()
 const router = useRouter()
 const { isMobile, keyboardOpen } = useMobileViewport()
 const showSessionInfo = ref(false)
-const canOperate = computed(() => !isMobile.value || hasPerm(PERM.operations.agent.agent.execute))
+const canOperate = computed(() => hasPerm(PERM.operations.agent.approval.execute))
+const canSeeReport = computed(() => hasPerm(PERM.operations.agent.report.read))
+const canConvert = computed(() => canSeeReport.value && hasPerm(PERM.operations.agent.report.create)
+    && hasPerm(PERM.operations.agent.agent.execute))
+
+function openTask({ taskId }) {
+    showSessionInfo.value = false
+    router.push(taskLink(taskId))
+}
 const approvalReasonInput = ref(null)
 const approvalExit = computed(() => {
     if (hasPerm(PERM.pages.agent.sessions.visible) && hasPerm(PERM.pages.agent.sessions.access)
@@ -339,6 +364,9 @@ const {
     session,
     agentId,
     userPrompt,
+    autoApprove,
+    statusRaw,
+    canResume,
     sendLoading,
     cancelLoading,
     todos,
@@ -347,6 +375,7 @@ const {
     historyLoading,
     loadOlderEvents,
     sseConnected,
+    sseError,
     showApprovalDialog,
     pendingApproval,
     approvalReason,

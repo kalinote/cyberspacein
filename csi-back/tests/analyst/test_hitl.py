@@ -1,16 +1,13 @@
 """HITL 模块（hitl.py）单元测试。"""
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Iterable
-from unittest.mock import AsyncMock
 
 import pytest
 
 import app.service.analyst.hitl as hitl_module
-import app.service.analyst.service as service_module
 from app.service.analyst.context import current_auto_approve_hitl
 from app.schemas.agent.hitl import HitlSource, validate_source
 from app.schemas.agent.nanobot_agent import AgentServiceError
@@ -49,7 +46,6 @@ def _patch_session_model(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:
     FakeNanobotSessionModel._docs = {}
     monkeypatch.setattr(hitl_module, "NanobotSessionModel", FakeNanobotSessionModel)
     yield
-    HitlService._pending_resumes.clear()
 
 
 def test_validate_source_ok() -> None:
@@ -77,17 +73,11 @@ def test_approval_resolution_label_mixed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_submit_decisions_puts_queue() -> None:
-    FakeNanobotSessionModel._docs["s1"] = FakeSessionDoc(
-        id="s1",
-        agent_id="a1",
-        status=NanobotSessionStatusEnum.AWAITING_APPROVAL,
-        pending_approval={"approval_request_id": "req-1"},
-    )
-    decisions = [{"action": "approve"}]
-    await HitlService.submit_decisions("a1", "s1", "req-1", decisions)
-    payload = await HitlService._await_decisions("s1")
-    assert payload["decisions"] == decisions
+async def test_empty_decisions_cannot_authorize():
+    """空决策不得产生可消费的授权。"""
+    FakeNanobotSessionModel._docs["s1"] = FakeSessionDoc(id="s1")
+    with pytest.raises(AgentServiceError):
+        await HitlService.submit_decisions("a1", "s1", "req-1", [], "reviewer")
 
 
 @pytest.mark.asyncio
@@ -98,115 +88,12 @@ async def test_submit_decisions_not_found() -> None:
 
 
 @pytest.mark.asyncio
-async def test_request_approval_full_handshake(monkeypatch: pytest.MonkeyPatch) -> None:
-    FakeNanobotSessionModel._docs["s1"] = FakeSessionDoc(id="s1", agent_id="a1")
-    calls: list[tuple[str, str, Any, bool]] = []
-
-    async def _broadcast(
-        agent_id: str, event: str, data: Any, *, persist: bool = True
-    ) -> None:
-        calls.append((agent_id, event, data, persist))
-
-    async def _await(_session_id: str) -> dict:
-        return {"decisions": [{"action": "approve"}]}
-
-    monkeypatch.setattr(service_module.AnalystService, "broadcast_sse", _broadcast)
-    monkeypatch.setattr(HitlService, "_await_decisions", _await)
-    monkeypatch.setattr(HitlService, "patch_persisted_approval_required", AsyncMock())
-
-    payload = {
-        "entity_type": "article",
-        "entity_uuid": "u1",
-        "modifications": [],
-        "reason": "r",
-    }
-    outcome = await HitlService.request_approval(
-        "a1", "s1", HitlSource.TOOL_MODIFY_ENTITY, payload
-    )
-
-    assert outcome.resolution == "approved"
-    assert outcome.approval_request_id
-    doc = FakeNanobotSessionModel._docs["s1"]
-    assert doc.status == NanobotSessionStatusEnum.RUNNING
-    assert doc.pending_approval is None
-
-    ar = [c for c in calls if c[1] == "approval_required"]
-    assert len(ar) == 2
-    assert ar[0][2]["source"] == HitlSource.TOOL_MODIFY_ENTITY
-    assert ar[0][2]["resolution"] is None
-    assert ar[0][2]["payload"] == payload
-    assert ar[0][3] is True
-    assert ar[1][2]["resolution"] == "approved"
-    assert ar[1][3] is False
-
-    pending = doc.pending_approval
-    assert pending is None
-
-
-@pytest.mark.asyncio
-async def test_request_approval_pending_record_on_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    FakeNanobotSessionModel._docs["s1"] = FakeSessionDoc(id="s1", agent_id="a1")
-    gate = asyncio.Event()
-
-    async def _broadcast(
-        _agent_id: str, event: str, data: Any, *, persist: bool = True
-    ) -> None:
-        if event == "approval_required" and (data or {}).get("resolution") is None:
-            doc = FakeNanobotSessionModel._docs["s1"]
-            assert doc.pending_approval is not None
-            assert doc.pending_approval["source"] == HitlSource.TOOL_MODIFY_ENTITY
-            assert doc.pending_approval["payload"]["entity_uuid"] == "u1"
-            gate.set()
-
-    async def _await(_session_id: str) -> dict:
-        await gate.wait()
-        return {"decisions": [{"action": "approve"}]}
-
-    monkeypatch.setattr(service_module.AnalystService, "broadcast_sse", _broadcast)
-    monkeypatch.setattr(HitlService, "_await_decisions", _await)
-    monkeypatch.setattr(HitlService, "patch_persisted_approval_required", AsyncMock())
-
-    await HitlService.request_approval(
-        "a1",
-        "s1",
-        HitlSource.TOOL_MODIFY_ENTITY,
-        {"entity_type": "article", "entity_uuid": "u1", "modifications": [], "reason": "r"},
-    )
-
-
-@pytest.mark.asyncio
-async def test_request_approval_auto_approve_silent(monkeypatch: pytest.MonkeyPatch) -> None:
-    FakeNanobotSessionModel._docs["s1"] = FakeSessionDoc(
-        id="s1",
-        agent_id="a1",
-        status=NanobotSessionStatusEnum.RUNNING,
-    )
-    calls: list[tuple[str, str, Any, bool]] = []
-
-    async def _broadcast(
-        agent_id: str, event: str, data: Any, *, persist: bool = True
-    ) -> None:
-        calls.append((agent_id, event, data, persist))
-
-    monkeypatch.setattr(service_module.AnalystService, "broadcast_sse", _broadcast)
-
-    token = current_auto_approve_hitl.set(True)
+@pytest.mark.parametrize("auto", [False, True])
+async def test_request_approval_requires_persistent_identity(auto):
+    """仅设置布尔值永远不能越过持久化审批。"""
+    token = current_auto_approve_hitl.set(auto)
     try:
-        outcome = await HitlService.request_approval(
-            "a1",
-            "s1",
-            HitlSource.TOOL_MODIFY_ENTITY,
-            {"entity_type": "article", "entity_uuid": "u1", "modifications": [], "reason": "r"},
-        )
+        with pytest.raises(RuntimeError, match="持久化执行身份"):
+            await HitlService.request_approval("a1", "s1", HitlSource.TOOL_MODIFY_ENTITY, {})
     finally:
         current_auto_approve_hitl.reset(token)
-
-    assert outcome.resolution == "approved"
-    assert outcome.approved == [{"action": "approve", "auto": True}]
-    assert outcome.rejections == []
-    assert outcome.raw == {"auto_approve": True}
-
-    doc = FakeNanobotSessionModel._docs["s1"]
-    assert doc.status == NanobotSessionStatusEnum.RUNNING
-    assert doc.pending_approval is None
-    assert not [c for c in calls if c[1] == "approval_required"]

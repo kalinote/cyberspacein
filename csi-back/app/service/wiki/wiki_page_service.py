@@ -6,7 +6,6 @@ from typing import Any
 from uuid import uuid4
 
 from app.models.wiki import (
-    WikiContentNodeModel,
     WikiFootnoteModel,
     WikiPageModel,
     WikiReferenceModel,
@@ -83,13 +82,20 @@ class WikiPageService:
         change_summary: str = "",
         restored_from_revision: int | None = None,
         operator: str | None = None,
+        operation_id: str | None = None,
     ) -> WikiPageModel:
         page.search_blob = build_search_blob(page.title, page.content_tree)
         page.revision += 1
         now = datetime.now()
         page.last_modified = now
         page.updated_at = now
-        await page.save()
+        collection = WikiPageModel.get_motor_collection()
+        previous = await collection.find_one_and_update(
+            {"_id": page.id, "revision": page.revision - 1},
+            {"$set": page.model_dump(by_alias=True, exclude={"id"})},
+        )
+        if not previous:
+            raise WikiRevisionConflictError("修订号冲突，请重新读取 Wiki 页面")
         try:
             await WikiRevisionService.append_snapshot(
                 page,
@@ -98,11 +104,17 @@ class WikiPageService:
                 change_summary=change_summary,
                 restored_from_revision=restored_from_revision,
                 operator=operator,
+                operation_id=operation_id,
             )
         except WikiSnapshotFailedError:
-            page.revision -= 1
-            page.updated_at = datetime.now()
-            await page.save()
+            # 写入超时可能已提交快照，仅在确认不存在且页面未被后续修改时回退。
+            from app.models.wiki import WikiPageRevisionModel
+
+            snapshot = await WikiPageRevisionModel.get_motor_collection().find_one(
+                {"wiki_id": page.id, "revision": page.revision}, {"_id": 1}
+            )
+            if not snapshot:
+                await collection.replace_one({"_id": page.id, "revision": page.revision}, previous)
             raise
         return page
 
@@ -114,6 +126,7 @@ class WikiPageService:
         source_note: str | None = None,
         categories: list[str] | None = None,
         operator: str | None = None,
+        operation_id: str | None = None,
     ) -> WikiPageDetailSchema:
         now = datetime.now()
         wiki_id = generate_id(f"wiki_page:{uuid4()}")
@@ -139,6 +152,7 @@ class WikiPageService:
             page,
             change_type=WikiRevisionChangeTypeEnum.CREATE,
             operator=operator,
+            operation_id=operation_id,
         )
         return cls._to_detail(page)
 
@@ -231,6 +245,7 @@ class WikiPageService:
         categories: list[str] | None = None,
         status: WikiPageStatusEnum | None = None,
         operator: str | None = None,
+        operation_id: str | None = None,
     ) -> WikiPageDetailSchema:
         page = await cls._get_page_or_404(wiki_id)
         cls._check_revision(page, expected_revision)
@@ -247,6 +262,7 @@ class WikiPageService:
             change_type=WikiRevisionChangeTypeEnum.META,
             change_summary=change_summary,
             operator=operator,
+            operation_id=operation_id,
         )
         return cls._to_detail(page)
 
@@ -261,6 +277,7 @@ class WikiPageService:
         infobox: Any = None,
         infobox_set: bool = False,
         operator: str | None = None,
+        operation_id: str | None = None,
     ) -> WikiPageDetailSchema:
         page = await cls._get_page_or_404(wiki_id)
         cls._check_revision(page, expected_revision)
@@ -274,6 +291,7 @@ class WikiPageService:
             target_section="main",
             change_summary=change_summary,
             operator=operator,
+            operation_id=operation_id,
         )
         return cls._to_detail(page)
 
@@ -285,9 +303,11 @@ class WikiPageService:
         expected_revision: int,
         parent_section: str,
         title: str,
+        content: str = "",
         after_section: str | None = None,
         change_summary: str = "",
         operator: str | None = None,
+        operation_id: str | None = None,
     ) -> tuple[WikiPageDetailSchema, str]:
         page = await cls._get_page_or_404(wiki_id)
         cls._check_revision(page, expected_revision)
@@ -298,12 +318,14 @@ class WikiPageService:
             title,
             after_section=after_section,
         )
+        node.content = content
         page = await cls._save_with_revision(
             page,
             change_type=WikiRevisionChangeTypeEnum.STRUCTURE,
             target_section=node.section,
             change_summary=change_summary,
             operator=operator,
+            operation_id=operation_id,
         )
         return cls._to_detail(page), node.section
 
@@ -320,6 +342,7 @@ class WikiPageService:
         infobox: Any = None,
         infobox_set: bool = False,
         operator: str | None = None,
+        operation_id: str | None = None,
     ) -> WikiPageDetailSchema:
         page = await cls._get_page_or_404(wiki_id)
         cls._check_revision(page, expected_revision)
@@ -337,6 +360,7 @@ class WikiPageService:
             target_section=section_id,
             change_summary=change_summary,
             operator=operator,
+            operation_id=operation_id,
         )
         return cls._to_detail(page)
 
@@ -351,6 +375,7 @@ class WikiPageService:
         after_section: str | None = None,
         change_summary: str = "",
         operator: str | None = None,
+        operation_id: str | None = None,
     ) -> WikiPageDetailSchema:
         page = await cls._get_page_or_404(wiki_id)
         cls._check_revision(page, expected_revision)
@@ -366,6 +391,7 @@ class WikiPageService:
             target_section=section_id,
             change_summary=change_summary,
             operator=operator,
+            operation_id=operation_id,
         )
         return cls._to_detail(page)
 
@@ -398,6 +424,7 @@ class WikiPageService:
         items: list[WikiFootnoteModel] | list[dict[str, Any]],
         change_summary: str = "",
         operator: str | None = None,
+        operation_id: str | None = None,
     ) -> WikiPageDetailSchema:
         page = await cls._get_page_or_404(wiki_id)
         cls._check_revision(page, expected_revision)
@@ -410,6 +437,7 @@ class WikiPageService:
             change_type=WikiRevisionChangeTypeEnum.FOOTNOTES,
             change_summary=change_summary,
             operator=operator,
+            operation_id=operation_id,
         )
         return cls._to_detail(page)
 
@@ -422,6 +450,7 @@ class WikiPageService:
         items: list[WikiReferenceModel] | list[dict[str, Any]],
         change_summary: str = "",
         operator: str | None = None,
+        operation_id: str | None = None,
     ) -> WikiPageDetailSchema:
         page = await cls._get_page_or_404(wiki_id)
         cls._check_revision(page, expected_revision)
@@ -434,6 +463,7 @@ class WikiPageService:
             change_type=WikiRevisionChangeTypeEnum.REFERENCES,
             change_summary=change_summary,
             operator=operator,
+            operation_id=operation_id,
         )
         return cls._to_detail(page)
 

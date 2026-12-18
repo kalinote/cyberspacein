@@ -16,9 +16,9 @@ export class AgentSseError extends Error {
 /**
  * 使用 Bearer Token 建立 SSE 连接并逐条派发事件。
  * @param {string} url
- * @param {{ signal?: AbortSignal, onOpen?: () => void, onEvent?: (event: { type: string, data: string, lastEventId: string }) => void }} options
+ * @param {{ signal?: AbortSignal, afterSeq?: number, onOpen?: (meta: {cursor: boolean}) => void, onEvent?: (event: { type: string, data: string, lastEventId: string }) => void }} options
  */
-export async function openAuthenticatedSse(url, { signal, onOpen, onEvent } = {}) {
+export async function openAuthenticatedSse(url, { signal, afterSeq, onOpen, onEvent } = {}) {
     const token = getAuthState().accessToken
     if (!token) {
         const message = '未登录或登录状态无效'
@@ -35,6 +35,7 @@ export async function openAuthenticatedSse(url, { signal, onOpen, onEvent } = {}
         response = await fetch(url, {
             method: 'GET',
             headers: {
+                ...(afterSeq > 0 ? { 'Last-Event-ID': String(afterSeq) } : {}),
                 Accept: 'text/event-stream',
                 ...(safeMode.value ? { 'X-Safe-Mode': '1' } : {}),
                 Authorization: `Bearer ${token}`,
@@ -85,7 +86,8 @@ export async function openAuthenticatedSse(url, { signal, onOpen, onEvent } = {}
         throw new AgentSseError('实时事件响应不支持流式读取')
     }
 
-    onOpen?.()
+    const cursor = response.headers.get('X-Analysis-Cursor') === '1'
+    onOpen?.({ cursor })
 
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
@@ -104,6 +106,7 @@ export async function openAuthenticatedSse(url, { signal, onOpen, onEvent } = {}
         }
         eventType = ''
         dataLines = []
+        lastEventId = ''
     }
 
     function consumeLine(rawLine) {
@@ -149,7 +152,12 @@ export async function openAuthenticatedSse(url, { signal, onOpen, onEvent } = {}
         }
         buffer += decoder.decode()
         drainBuffer(true)
-        dispatchEvent()
+        // 新协议以空行确认一条完整事件。断流截断的尾部必须在续传时重读。
+        if (!cursor) dispatchEvent()
+    } catch (error) {
+        if (!signal?.aborted) await reader.cancel().catch(() => {})
+        if (signal?.aborted || error?.name === 'AbortError' || error instanceof AgentSseError) throw error
+        throw new AgentSseError('读取实时事件中断', { kind: 'network', retryable: true })
     } finally {
         reader.releaseLock()
     }

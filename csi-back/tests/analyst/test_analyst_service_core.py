@@ -57,8 +57,6 @@ def _reset_singletons(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:
     service_module.AnalystService._bots_lock = asyncio.Lock()
     service_module.AnalystService._sse_lock = asyncio.Lock()
     service_module.AnalystService._task_lock = asyncio.Lock()
-    hitl_module.HitlService._pending_resumes = {}
-    hitl_module.HitlService._resume_lock = asyncio.Lock()
 
     FakeNanobotSessionModel._docs = {}
     monkeypatch.setattr(hitl_module, "NanobotSessionModel", FakeNanobotSessionModel)
@@ -68,7 +66,6 @@ def _reset_singletons(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:
     monkeypatch.setattr(service_module.AnalystService, "_build_session_fallback_replay", AsyncMock(return_value=[]))
     monkeypatch.setattr(service_module.AnalystService, "_latest_persisted_sse_seq", AsyncMock(return_value=0))
     monkeypatch.setattr(service_module.AnalystService, "_flush_stream_buffer", AsyncMock())
-    monkeypatch.setattr(service_module.AnalystService, "_flush_reasoning_stream_buffer", AsyncMock())
     monkeypatch.setattr(service_module.AnalystEventBus, "prepare_subscription", AsyncMock(return_value=None))
     monkeypatch.setattr(service_module.AnalystEventBus, "publish", AsyncMock(return_value=False))
     yield
@@ -146,23 +143,16 @@ async def test_sse_unsubscribe_cleans_subs_map() -> None:
 
 
 @pytest.mark.asyncio
-async def test_submit_approval_puts_queue() -> None:
-    from app.service.analyst.hitl import HitlService
+async def test_submit_approval_passes_resolver_to_persistent_store(monkeypatch):
+    """审批人取自认证上下文并传递给持久化决策服务。"""
+    from unittest.mock import AsyncMock
 
-    await HitlService.clear_session("s1")
-    FakeNanobotSessionModel._docs["s1"] = FakeSessionDoc(
-        id="s1",
-        agent_id="a1",
-        status=NanobotSessionStatusEnum.AWAITING_APPROVAL,
-        pending_approval={"approval_request_id": "req-1"},
-    )
-    decisions = [{"id": "x", "approve": True}]
-    await service_module.AnalystService.submit_approval(
-        "a1", "s1", "req-1", decisions
-    )
-    payload = await HitlService._await_decisions("s1")
-    assert payload["decisions"] == decisions
-    assert "submitted_at" in payload
+    resolve = AsyncMock()
+    monkeypatch.setattr(hitl_module.HitlService, "submit_decisions", resolve)
+    decisions = [{"action": "approve"}]
+    await service_module.AnalystService.submit_approval("a1", "s1", "req-1", decisions, resolver_user_id="u")
+    resolve.assert_awaited_once()
+    assert resolve.call_args.kwargs["resolver_user_id"] == "u"
 
 
 @pytest.mark.asyncio
@@ -342,43 +332,24 @@ async def test_run_analysis_cancelled_pause_sets_paused(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-async def test_cancel_agent_calls_subagent_cancel_by_session() -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_cancel_legacy_session_without_subagent_dependency(legacy: bool) -> None:
+    """无 Run 的历史任务仍可取消，旧子代理管理器存在时也不能被调用。"""
     FakeNanobotSessionModel._docs["s1"] = FakeSessionDoc(id="s1", agent_id="a1")
     bot = MagicMock()
-    bot.loop.subagents.cancel_by_session = AsyncMock(return_value=0)
-
-    async def _hang() -> None:
-        await asyncio.sleep(3600)
-
-    task = asyncio.create_task(_hang())
+    if legacy:
+        bot.loop.subagents.cancel_by_session = AsyncMock(side_effect=AssertionError("不应调用旧子代理"))
+    else:
+        del bot.loop.subagents
+    task = asyncio.create_task(asyncio.sleep(3600))
     async with service_module.AnalystService._bots_lock:
         service_module.AnalystService._bots["s1"] = bot
     async with service_module.AnalystService._task_lock:
         service_module.AnalystService._running_tasks["s1"] = task
 
-    ok = await service_module.AnalystService.cancel_agent("a1", "s1")
-    assert ok is True
-    bot.loop.subagents.cancel_by_session.assert_awaited_once_with("s1")
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-
-@pytest.mark.asyncio
-async def test_cancel_agent_subagent_cleanup_error_still_cancels_task() -> None:
-    FakeNanobotSessionModel._docs["s1"] = FakeSessionDoc(id="s1", agent_id="a1")
-    bot = MagicMock()
-    bot.loop.subagents.cancel_by_session = AsyncMock(side_effect=RuntimeError("boom"))
-
-    async def _hang() -> None:
-        await asyncio.sleep(3600)
-
-    task = asyncio.create_task(_hang())
-    async with service_module.AnalystService._bots_lock:
-        service_module.AnalystService._bots["s1"] = bot
-    async with service_module.AnalystService._task_lock:
-        service_module.AnalystService._running_tasks["s1"] = task
-
-    ok = await service_module.AnalystService.cancel_agent("a1", "s1")
-    assert ok is True
+    assert await service_module.AnalystService.cancel_agent("a1", "s1", reason="cancel")
+    assert service_module.AnalystService._cancel_reasons["s1"] == "cancel"
+    if legacy:
+        bot.loop.subagents.cancel_by_session.assert_not_awaited()
     with pytest.raises(asyncio.CancelledError):
         await task

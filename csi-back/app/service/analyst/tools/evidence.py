@@ -5,6 +5,8 @@ import json
 from datetime import datetime, timezone
 
 from loguru import logger
+
+from app.service.analyst.execution import ReceiptReady, RunSuspended, current_invocation
 from pydantic import ValidationError
 from pymongo.errors import DuplicateKeyError
 
@@ -44,7 +46,7 @@ async def prepare_edit(data, user) -> tuple:
             "证据链修订已变化，请重新读取后合并",
             {"current_revision": previous["revision"]},
         )
-    graph, ids = apply_operations(previous, data.operations)
+    graph, ids = apply_operations(previous, data.operations, operation_id=getattr(data, "request_id", None))
     validation = await access.validate_graph(data.chain_id, graph, previous, user)
     return previous, graph, ids, validation
 
@@ -84,6 +86,8 @@ class EvidenceTool(Tool):
             data = self.input_model.model_validate(kwargs)
             user = await access.require_evidence_user(self.action)
             result = await self.run(data, user)
+        except (RunSuspended, ReceiptReady):
+            raise
         except ValidationError as exc:
             result = {
                 "ok": False,
@@ -263,8 +267,12 @@ class EvidenceWriteTool(EvidenceTool):
                 "reasons": outcome.rejections,
             },
         }
+        invocation = current_invocation.get()
+        operation_id = invocation.operation_id if invocation else None
         record = {
             "_id": key,
+            "operation_id": operation_id,
+            "id_map": ids,
             "request_id": data.request_id,
             "args_hash": args_hash,
             "tool": self.name,
@@ -288,7 +296,7 @@ class EvidenceWriteTool(EvidenceTool):
             return rejected
         try:
             if self.action == "delete":
-                await evidence.delete_chain(data.chain_id, data.expected_revision)
+                await evidence.delete_chain(data.chain_id, data.expected_revision, operation_id=operation_id)
                 result = {
                     "ok": True,
                     "chain_id": data.chain_id,
@@ -301,6 +309,7 @@ class EvidenceWriteTool(EvidenceTool):
                     f"agent:{agent_id}/user:{user.id}",
                     chain_id=getattr(data, "chain_id", None),
                     expected_revision=getattr(data, "expected_revision", None),
+                    operation_id=operation_id,
                 )
                 result = {
                     "ok": True,
@@ -350,7 +359,7 @@ class EvidenceCreateTool(EvidenceWriteTool):
 
     async def prepare(self, data, user) -> tuple:
         """生成完整模板供审批，不提前创建空链。"""
-        graph = create_graph(data)
+        graph = create_graph(data, operation_id=data.request_id)
         ids = {f"node_{index + 1}": node.id for index, node in enumerate(graph.nodes)}
         ids.update(
             {f"edge_{index + 1}": edge.id for index, edge in enumerate(graph.edges)}

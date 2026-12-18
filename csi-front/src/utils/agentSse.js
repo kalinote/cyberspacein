@@ -106,3 +106,21 @@ export function stringifyJsonSafe(value, space = 2) {
         return String(value)
     }
 }
+
+// 接缝可能位于同一段正文中间，也可能跨越一次审批的请求与决议。
+export function prependAgentHistory(older, current) {
+    const newerApprovals = new Set(current.filter(item => item.kind === 'approval_required')
+        .map(item => item.payload?.approval_request_id).filter(Boolean))
+    const batch = older.filter(item => item.kind !== 'approval_required'
+        || !newerApprovals.has(item.payload?.approval_request_id))
+    const last = batch.at(-1)
+    const first = current[0]
+    if (last?.kind === 'assistant_stream' && last.streaming && first?.kind === 'assistant_stream') {
+        first.text = last.text + first.text
+        batch.pop()
+    } else if (last?.kind === 'assistant_stream' && first?.systemSubtype === 'stream_end_orphan') {
+        closeStreamInTimeline(batch, first.payload, first.ts)
+        return [...batch, ...current.slice(1)]
+    }
+    return [...batch, ...current]
+}

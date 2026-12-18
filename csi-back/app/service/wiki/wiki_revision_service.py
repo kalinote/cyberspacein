@@ -36,6 +36,7 @@ class WikiRevisionService:
         target_section: str | None = None,
         change_summary: str = "",
         operator: str | None = None,
+        operation_id: str | None = None,
         restored_from_revision: int | None = None,
     ) -> WikiPageRevisionModel:
         rev = WikiPageRevisionModel(
@@ -47,6 +48,7 @@ class WikiRevisionService:
             target_section=target_section,
             change_summary=change_summary or "",
             operator=operator,
+            operation_id=operation_id,
             restored_from_revision=restored_from_revision,
             created_at=datetime.now(),
         )

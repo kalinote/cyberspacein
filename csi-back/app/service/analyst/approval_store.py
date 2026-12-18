@@ -23,11 +23,13 @@ class AnalystApprovalStore:
         agent_id: str,
         source: str,
         payload: dict[str, Any],
+        binding: dict[str, Any] | None = None,
     ) -> NanobotApprovalModel:
         """创建待决议审批记录。"""
         now = datetime.now()
         doc = NanobotApprovalModel(
             id=approval_request_id,
+            **(binding or {}),
             run_id=run_id,
             session_id=session_id,
             agent_id=agent_id,
@@ -73,8 +75,11 @@ class AnalystApprovalStore:
         session_id: str,
         decisions: list[dict[str, Any]],
         resolution: str,
-        reject_reasons: list[str] | None,
+        reject_reasons: list[str] | None = None,
         resolver_user_id: str | None = None,
+        run_id: str | None = None,
+        generation: int | None = None,
+        automatic: bool = False,
     ) -> NanobotApprovalModel | None:
         """仅将匹配会话的 pending 审批原子决议一次。"""
         try:
@@ -85,6 +90,7 @@ class AnalystApprovalStore:
         raw = await NanobotApprovalModel.get_motor_collection().find_one_and_update(
             {
                 "_id": approval_request_id,
+                **({"run_id": run_id, "generation": generation} if run_id else {}),
                 "agent_id": agent_id,
                 "session_id": session_id,
                 "status": NanobotApprovalStatusEnum.PENDING.value,
@@ -94,6 +100,8 @@ class AnalystApprovalStore:
                     "status": status.value,
                     "decisions": list(decisions),
                     "resolution": resolution,
+                    "resume_pending": bool(run_id and not automatic),
+                    "notification_pending": bool(run_id and not automatic),
                     "reject_reasons": reject_reasons,
                     "resolver_user_id": resolver_user_id,
                     "resolved_at": now,
@@ -118,6 +126,7 @@ class AnalystApprovalStore:
                     "status": NanobotApprovalStatusEnum.CANCELLED.value,
                     "resolution": NanobotApprovalStatusEnum.CANCELLED.value,
                     "reject_reasons": [reason],
+                    "notification_pending": True,
                     "resolved_at": now,
                     "updated_at": now,
                 }

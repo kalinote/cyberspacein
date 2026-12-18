@@ -1,4 +1,4 @@
-"""MIGRATION_PLAN §12.15：AnalystService.build_bot 装配（hooks + tools + suffix）。"""
+"""MIGRATION_PLAN §12.15：AnalystService._assemble_bot 装配（hooks + tools + suffix）。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 
 import app.service.analyst.service as service_module
 from app.schemas.constants import NanobotLLMProviderEnum, ReasoningEffortEnum
-from app.service.nanobot.providers.base import GenerationSettings, LLMProvider
+from app.service.nanobot.providers.base import LLMProvider
 
 
 @dataclass
@@ -35,6 +35,7 @@ class FakeAgent:
 
 @dataclass
 class FakeWorkspace:
+    enabled_tools: list[str] = field(default_factory=lambda: ["notify_user", "write_todos"])
     id: str = "w1"
     enabled_skills: list[str] = field(default_factory=list)
     enabled_mcp_servers: dict[str, dict] = field(default_factory=lambda: {"srv1": {"command": "npx"}, "srv2": {"command": "node"}})
@@ -164,9 +165,8 @@ def _patch_deps(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:
 async def test_build_bot_injects_hooks_and_tools() -> None:
     agent = FakeAgent()
     ws = FakeWorkspace()
-    bot, session_id = await service_module.AnalystService.build_bot(agent, ws)
+    bot = await service_module.AnalystService._assemble_bot(agent, ws)
 
-    assert session_id == "sess1"
     assert len(bot.loop._extra_hooks) == 4
     assert set(bot.loop.tools._tools.keys()) == {"notify_user", "write_todos", "submit_task_result"}
     assert "SYS" in bot.loop.context.extra_system_suffix
@@ -177,7 +177,7 @@ async def test_build_bot_injects_hooks_and_tools() -> None:
 async def test_build_bot_applies_reasoning_effort_to_provider_generation() -> None:
     agent = FakeAgent(reasoning_effort=ReasoningEffortEnum.HIGH)
     ws = FakeWorkspace()
-    bot, _ = await service_module.AnalystService.build_bot(agent, ws)
+    bot = await service_module.AnalystService._assemble_bot(agent, ws)
     assert bot.loop.provider.generation.reasoning_effort == "high"
 
 
@@ -185,7 +185,7 @@ async def test_build_bot_applies_reasoning_effort_to_provider_generation() -> No
 async def test_build_bot_applies_llm_config_to_openai_compat_extra_body() -> None:
     agent = FakeAgent(llm_config={"seed": 42, "top_p": 0.9})
     ws = FakeWorkspace()
-    bot, _ = await service_module.AnalystService.build_bot(agent, ws)
+    bot = await service_module.AnalystService._assemble_bot(agent, ws)
     assert getattr(bot.loop.provider, "extra_body", None) == {"seed": 42, "top_p": 0.9}
 
 
@@ -193,6 +193,6 @@ async def test_build_bot_applies_llm_config_to_openai_compat_extra_body() -> Non
 async def test_build_bot_builtin_prompt_sections() -> None:
     agent = FakeAgent(agent_builtin_prompt_ids=["id1", "id2"])
     ws = FakeWorkspace()
-    bot, _ = await service_module.AnalystService.build_bot(agent, ws)
+    bot = await service_module.AnalystService._assemble_bot(agent, ws)
     assert bot.loop.context.builtin_prompt_sections == ["builtin:id1", "builtin:id2"]
 

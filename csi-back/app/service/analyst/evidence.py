@@ -16,6 +16,7 @@ from app.core.safe_mode import content_blocked, visibility_fields
 from app.models.auth.user import UserModel
 from app.schemas.evidence import EvidenceEntityRef, EvidenceGraph, EvidenceNode
 from app.service import evidence
+from app.service.analyst.access import remember_sources
 from app.service.analyst.context import get_current_initiator_user_id
 from app.service.auth.service import has_backend_permissions
 from app.service.evidence_graph import graph_diff
@@ -42,8 +43,8 @@ async def require_evidence_user(action: str):
     return user
 
 
-async def require_graph_content_access(graph: dict, user) -> None:
-    """读取引用、摘录前检查其源数据类型的权限。"""
+def graph_source_types(graph: dict) -> set[str]:
+    """取得图中实体、集合、版本和关系锚点引用的全部来源类型。"""
     types = set()
     for node in graph.get("nodes", []):
         for ref in [
@@ -57,8 +58,15 @@ async def require_graph_content_access(graph: dict, user) -> None:
         types.update(
             anchor["entity"]["entity_type"] for anchor in edge.get("anchors", [])
         )
+    return types
+
+
+async def require_graph_content_access(graph: dict, user) -> None:
+    """读取引用、摘录前检查其源数据类型的权限。"""
+    types = graph_source_types(graph)
     for entity_type in types:
         await evidence.require_content_access(user, entity_type)
+    await remember_sources({evidence.CONTENT_PERMISSIONS[kind] for kind in types})
 
 
 def read_graph_page(chain: dict, scope: str, page: int, page_size: int) -> dict:

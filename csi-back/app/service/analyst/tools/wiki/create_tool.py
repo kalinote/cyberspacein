@@ -6,6 +6,8 @@ from typing import Any
 
 from loguru import logger
 
+from app.service.analyst.execution import ReceiptReady, RunSuspended
+
 from app.service.analyst.context import get_current_session_id
 from app.service.analyst.tools._context import require_agent_id
 from app.service.analyst.utils.wiki_apply import apply_wiki_create
@@ -69,6 +71,8 @@ class WikiCreateTool(Tool):
                 HitlSource.TOOL_WIKI_CREATE,
                 payload,
             )
+        except (RunSuspended, ReceiptReady):
+            raise
         except RuntimeError as exc:
             return f"[错误] {exc}"
         except Exception as exc:

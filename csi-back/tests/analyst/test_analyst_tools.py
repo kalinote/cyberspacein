@@ -20,6 +20,7 @@ import app.service.analyst.tools.write_todos as write_todos_module
 from app.schemas.agent.hitl import HitlSource
 from app.schemas.constants import EntityType, NanobotSessionStatusEnum
 from app.service.analyst.hitl import HitlOutcome
+from app.service.analyst.reports import report_summary
 
 
 @dataclass
@@ -76,6 +77,21 @@ def _reset_agent_ctx(tokens: tuple[Any, Any]) -> None:
     t1, t2 = tokens
     ctx.current_session_id.reset(t2)
     ctx.current_agent_id.reset(t1)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("节点与原文未变，报告待人工审核。", "节点与原文未变。"),
+    ("初版已作废，待人工审核。", "初版已作废。"),
+    ("本报告已送审。开放日为五月十九日。", "开放日为五月十九日。"),
+    ("日期有变。报告状态：已发布", "日期有变。"),
+    ("报告待人工审核。", ""),
+    ("公告已发布，申请仍待人工审核。", "公告已发布，申请仍待人工审核。"),
+    ("原文为“已提交，报告待人工审核。”", "原文为“已提交，报告待人工审核。”"),
+    ("审计报告已发布。该报告待人工审核。", "审计报告已发布。该报告待人工审核。"),
+])
+def test_report_summary(raw, expected):
+    """只清理独立的报告流程短句，重复读取时结果稳定。"""
+    assert report_summary(raw) == report_summary(expected) == expected
 
 
 def test_tool_schemas_valid() -> None:
@@ -340,143 +356,51 @@ def _hitl_outcome(
 
 
 @pytest.mark.asyncio
-async def test_modify_entity_calls_hitl_with_source_and_payload(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize("decision", ["approve", "reject", "empty", "failed", "mixed", "conflict"])
+async def test_modify_entity_preview_and_outcome(monkeypatch, decision):
+    """仅整批批准后才提交与预览完全相同的内容，保留业务失败。"""
+    from app.service.analyst.execution import Invocation, current_invocation
+    from app.service.analyst.utils import entity_modify
+    from app.service.nanobot.agent.tools.result import ToolResult
+
     tokens = _set_agent_ctx()
-    captured: dict[str, Any] = {}
-
-    async def _request(
-        agent_id: str,
-        session_id: str,
-        source: str,
-        payload: dict[str, Any],
-    ) -> HitlOutcome:
-        captured.update(
-            agent_id=agent_id,
-            session_id=session_id,
-            source=source,
-            payload=payload,
-        )
-        return _hitl_outcome()
-
-    apply_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr(hitl_module.HitlService, "request_approval", _request)
-    monkeypatch.setattr(
-        "app.service.analyst.utils.entity_modify.apply_entity_modifications_to_es",
-        apply_mock,
-    )
+    invocation = Invocation("modify_entity", {}, "call", "run", "lease", "op", "digest")
+    execution = current_invocation.set(invocation)
+    actor = ctx.current_initiator_user_id.set("user")
+    params = dict(entity_type="article", entity_uuid="u1", reason="修订",
+                  modifications=[{"field": "tags", "action": "set", "value": ["甲"]}])
+    preview = {**params, "seq_no": 3, "primary_term": 1, "diff": [{"before": [], "after": ["甲"]}]}
+    monkeypatch.setattr(entity_modify, "preview_entity", AsyncMock(return_value=preview))
+    approved = [] if decision in {"reject", "empty"} else [{"action": "approve"}]
+    rejections = ["依据不足"] if decision in {"reject", "mixed"} else []
+    approve = AsyncMock(return_value=_hitl_outcome(
+        approved=approved, rejections=rejections, resolution=decision
+    ))
+    monkeypatch.setattr(hitl_module.HitlService, "request_approval", approve)
+    receipt = ToolResult(decision if decision in {"failed", "conflict"} else "success")
+    commit = AsyncMock(return_value=receipt)
+    monkeypatch.setattr(entity_modify, "commit_entity", commit)
     try:
-        out = await tools_module.ModifyEntityTool().execute(
-            entity_type=EntityType.ARTICLE.value,
-            entity_uuid="u1",
-            modifications=[{"field": "x", "action": "set", "value": 1}],
-            reason="r",
-        )
+        out = await tools_module.ModifyEntityTool().execute(**params)
     finally:
+        ctx.current_initiator_user_id.reset(actor)
+        current_invocation.reset(execution)
         _reset_agent_ctx(tokens)
-
-    assert "修改已获批准" in out
-    assert "写入 Elasticsearch" in out
-    apply_mock.assert_awaited_once_with(
-        EntityType.ARTICLE.value,
-        "u1",
-        [{"field": "x", "action": "set", "value": 1}],
-    )
-    assert captured["source"] == HitlSource.TOOL_MODIFY_ENTITY
-    assert captured["payload"]["entity_uuid"] == "u1"
-    assert captured["payload"]["reason"] == "r"
-    assert "approval_request_id" not in captured["payload"]
+    approve.assert_awaited_once_with("a1", "s1", HitlSource.TOOL_MODIFY_ENTITY, preview)
+    if decision in {"reject", "empty", "mixed"}:
+        assert out.status == "rejected"
+        commit.assert_not_awaited()
+    else:
+        assert out == receipt
+        commit.assert_awaited_once_with(preview, "user", "op")
 
 
 @pytest.mark.asyncio
-async def test_modify_entity_handshake_reject(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_modify_entity_missing_trusted_context():
+    """禁止在没有运行上下文时直接调用实体写工具。"""
     tokens = _set_agent_ctx()
-    monkeypatch.setattr(
-        hitl_module.HitlService,
-        "request_approval",
-        AsyncMock(
-            return_value=_hitl_outcome(
-                approved=[],
-                rejections=["bad"],
-                resolution="rejected",
-            )
-        ),
-    )
     try:
-        out = await tools_module.ModifyEntityTool().execute(
-            entity_type=EntityType.ARTICLE.value,
-            entity_uuid="u1",
-            modifications=[{"field": "x", "action": "set"}],
-            reason="r",
-        )
+        result = await tools_module.ModifyEntityTool().execute()
+        assert result.error_code == "no_context"
     finally:
         _reset_agent_ctx(tokens)
-    assert out == "修改被拒绝：bad"
-
-
-@pytest.mark.asyncio
-async def test_modify_entity_empty_decisions(monkeypatch: pytest.MonkeyPatch) -> None:
-    tokens = _set_agent_ctx()
-    monkeypatch.setattr(
-        hitl_module.HitlService,
-        "request_approval",
-        AsyncMock(
-            return_value=_hitl_outcome(approved=[], rejections=[], resolution="rejected")
-        ),
-    )
-    try:
-        out = await tools_module.ModifyEntityTool().execute(
-            entity_type=EntityType.ARTICLE.value,
-            entity_uuid="u1",
-            modifications=[{"field": "x", "action": "set"}],
-            reason="r",
-        )
-    finally:
-        _reset_agent_ctx(tokens)
-    assert out == "修改未获得任何批准，未执行。"
-
-
-@pytest.mark.asyncio
-async def test_modify_entity_await_exception_returns(monkeypatch: pytest.MonkeyPatch) -> None:
-    tokens = _set_agent_ctx()
-
-    async def _boom(*_a: Any, **_k: Any) -> HitlOutcome:
-        raise RuntimeError("x")
-
-    monkeypatch.setattr(hitl_module.HitlService, "request_approval", _boom)
-    try:
-        out = await tools_module.ModifyEntityTool().execute(
-            entity_type=EntityType.ARTICLE.value,
-            entity_uuid="u1",
-            modifications=[{"field": "x", "action": "set"}],
-            reason="r",
-        )
-    finally:
-        _reset_agent_ctx(tokens)
-    assert out == "[错误] x"
-
-
-@pytest.mark.asyncio
-async def test_modify_entity_write_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    tokens = _set_agent_ctx()
-    monkeypatch.setattr(
-        hitl_module.HitlService,
-        "request_approval",
-        AsyncMock(return_value=_hitl_outcome()),
-    )
-    monkeypatch.setattr(
-        "app.service.analyst.utils.entity_modify.apply_entity_modifications_to_es",
-        AsyncMock(return_value="实体不存在"),
-    )
-    try:
-        out = await tools_module.ModifyEntityTool().execute(
-            entity_type=EntityType.ARTICLE.value,
-            entity_uuid="u1",
-            modifications=[{"field": "title", "action": "set", "value": "x"}],
-            reason="r",
-        )
-    finally:
-        _reset_agent_ctx(tokens)
-    assert out == "[错误] 应用修改失败: 实体不存在"
-

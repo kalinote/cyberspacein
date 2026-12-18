@@ -2,7 +2,7 @@
 
 from collections import deque
 from copy import deepcopy
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.schemas.agent.evidence import EvidenceCreateInput, EvidenceOperation
 from app.schemas.evidence import EvidenceEdge, EvidenceGraph, EvidenceNode
@@ -28,12 +28,12 @@ TEMPLATES = {
 }
 
 
-def create_graph(data: EvidenceCreateInput) -> EvidenceGraph:
+def create_graph(data: EvidenceCreateInput, *, operation_id: str | None = None) -> EvidenceGraph:
     """按与画布一致的场景模板初始化草稿。"""
     labels, links, relations = TEMPLATES[data.template]
     nodes = [
         EvidenceNode(
-            id=uuid4().hex,
+            id=uuid5(NAMESPACE_URL, f"{operation_id}:node:{i}").hex if operation_id else uuid4().hex,
             kind="note",
             label=label,
             position={"x": 80 + i * 340, "y": 160},
@@ -46,7 +46,8 @@ def create_graph(data: EvidenceCreateInput) -> EvidenceGraph:
         nodes=nodes,
         edges=[
             EvidenceEdge(
-                id=uuid4().hex, source=nodes[a].id, target=nodes[b].id, label=label
+                id=uuid5(NAMESPACE_URL, f"{operation_id}:edge:{a}:{b}").hex if operation_id else uuid4().hex,
+                source=nodes[a].id, target=nodes[b].id, label=label
             )
             for a, b, label in links
         ],
@@ -54,12 +55,13 @@ def create_graph(data: EvidenceCreateInput) -> EvidenceGraph:
 
 
 def apply_operations(
-    previous: dict, operations: list[EvidenceOperation]
+    previous: dict, operations: list[EvidenceOperation], *, operation_id: str | None = None
 ) -> tuple[EvidenceGraph, dict]:
     """在副本上顺序执行整批操作，任一错误均不产生写入。
 
     Args:
         previous: 当前图定义及其元数据。
+        operation_id: 恢复同一次预演时保持新增节点及关系的编号稳定。
         operations: 严格校验后的操作；新增对象通过 $client_key 引用。
 
     Returns:
@@ -75,7 +77,8 @@ def apply_operations(
         if operation.client_key:
             if operation.client_key in ids:
                 raise ValueError(f"临时名称重复：{operation.client_key}")
-            ids[operation.client_key] = uuid4().hex
+            ids[operation.client_key] = (uuid5(NAMESPACE_URL, f"{operation_id}:{operation.client_key}").hex
+                                         if operation_id else uuid4().hex)
     for operation in operations:
         op = operation.op
         node_id = (

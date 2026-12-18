@@ -19,6 +19,8 @@ from app.core.config import settings
 from app.core.safe_mode import platform_filter, safe_mode, visible_query
 from app.db.elasticsearch import get_es
 from app.db.mongodb import get_mongodb
+from app.service.analyst.access import session_filter, scope
+from app.service.analyst.investigation import REPORT_READ, REPORT_UPDATE
 from app.schemas.response import ApiResponseSchema as R
 
 router = APIRouter(prefix="/studio", tags=["情报管理"])
@@ -34,6 +36,8 @@ CATALOG = {
     "alert": "alert_rules",
     "alarm": "alert_instances",
     "analysis": "nanobot_sessions",
+    "task": "analysis_tasks",
+    "report": "analysis_reports",
     "action": "action_instances",
 }
 FIELDS = (
@@ -174,9 +178,9 @@ async def targets(id: str = ""):
                 event["detail"] = ""
     activity = []
     if id:
-        attached = [l for l in links if l["target"] == id and l["state"] == "linked"]
+        attached = [link for link in links if link["target"] == id and link["state"] == "linked"]
         ids = {
-            kind: [l["key"] for l in attached if l["kind"] == kind] for kind in CATALOG
+            kind: [link["key"] for link in attached if link["kind"] == kind] for kind in CATALOG
         }
         for collection, query, label, title in (
             (
@@ -382,6 +386,23 @@ async def target_links(query, *, check_visibility=False):
     """
     db = get_mongodb()
     rows = await db.intel_links.find(query).sort("at", -1).to_list(None)
+    actor = scope.get()
+    if actor:
+        for kind in ("task", "report"):
+            keys = [row["key"] for row in rows if row["kind"] == kind]
+            if not keys:
+                continue
+            filter_ = {"_id": {"$in": keys}, **session_filter(require_read=True)}
+            if kind == "report":
+                filter_["status"] = "published"
+            visible_keys = set(await db[CATALOG[kind]].distinct("_id", filter_)) if actor.allows(REPORT_READ) else set()
+            rows = [row for row in rows if row["kind"] != kind or row["key"] in visible_keys]
+    analysis_ids = [row["key"] for row in rows if row["kind"] == "analysis"]
+    if analysis_ids and scope.get():
+        permitted = set(await db.nanobot_sessions.distinct(
+            "_id", {"_id": {"$in": analysis_ids}, **session_filter(require_read=True)}
+        ))
+        rows = [row for row in rows if row["kind"] != "analysis" or row["key"] in permitted]
     records_by_kind = defaultdict(lambda: defaultdict(list))
     visible = set()
     for row in rows:
@@ -507,6 +528,12 @@ async def catalog(kind: str, q: str = Query("", max_length=160)):
         return R.error(240409, "未知资源类型")
     fields = ["name", "title", "summary", "agent_id", "blueprint_snapshot.name", "_id"]
     filters = {"deleted": {"$ne": True}, "is_deleted": {"$ne": True}}
+    if kind in {"analysis", "report", "task"}:
+        filters.update(session_filter(require_read=True))
+        if kind != "analysis" and (not scope.get() or not scope.get().allows(REPORT_READ)):
+            return R.success([])
+        if kind == "report":
+            filters["status"] = "published"
     if kind == "platform":
         filters.update(platform_filter())
     if q:
@@ -525,6 +552,25 @@ async def save_link(data: Link):
     db = get_mongodb()
     if not await db.intel_targets.find_one({"_id": data.target, "deleted": False}):
         return R.error(240409, "目标不存在")
+    if data.kind in {"task", "report"}:
+        actor = scope.get()
+        if not actor or not actor.allows(REPORT_UPDATE, REPORT_READ):
+            return R.error(240403, "无权管理目标调查关联")
+        criteria = {"_id": data.key, **session_filter(require_read=True)}
+        if data.kind == "report":
+            criteria["status"] = "published"
+        if not await db[CATALOG[data.kind]].find_one(criteria, {"_id": 1}):
+            return R.error(240409, "关联资源不存在")
+        if data.kind == "report" and data.state == "linked":
+            from app.service.analyst.reports import inspect_report
+
+            report = await inspect_report(data.key)
+            if report.get("restricted") or report["checks"]:
+                return R.error(240409, "报告存在待核对引用")
+    if data.kind == "analysis" and not await db.nanobot_sessions.find_one(
+        {"_id": data.key, **session_filter(require_read=True)}, {"_id": 1}
+    ):
+        return R.error(240409, "关联资源不存在")
     key = f"{data.target}:{data.kind}:{data.key}"
     old = await db.intel_links.find_one(
         {"target": data.target, "kind": data.kind, "key": data.key}
@@ -533,7 +579,8 @@ async def save_link(data: Link):
         key = old["_id"]
     if data.state == "remove":
         await db.intel_links.delete_one({"_id": key})
-        await audit("target", data.target, "移除关联", data.key)
+        await audit("target", data.target, "移除关联",
+                    "分析关联" if data.kind in {"analysis", "task", "report"} else data.key)
         return R.success()
     if old:
         item = old
@@ -558,7 +605,7 @@ async def save_link(data: Link):
         "target",
         data.target,
         "拒绝推荐" if data.state == "rejected" else data.relation,
-        item["label"],
+        "分析关联" if data.kind in {"analysis", "task", "report"} else item["label"],
     )
     return R.success()
 
@@ -568,7 +615,8 @@ async def review_links(data: Review):
     """仅处理提交时仍处于待确认状态的指定版本，跳过并发审核或更新的条目。"""
     db = get_mongodb()
     rows = db.intel_links.find(
-        {"_id": {"$in": list(data.rows)}, "state": "pending"}, {"target": 1, "key": 1}
+        {"_id": {"$in": list(data.rows)}, "state": "pending", "kind": {"$nin": ["analysis", "report", "task"]}},
+        {"target": 1, "key": 1}
     )
     groups = defaultdict(list)
     async for row in rows:
@@ -722,11 +770,18 @@ async def match(data: Scan):
 async def maintain_studio():
     """按数据库租约执行规则匹配、汇总与过期清理，避免多个 API 进程重复调度。"""
     from app.api.v1.endpoints.metrics import compact_metrics
+    from app.service.studio_metrics import analysis_queue_status
 
     while True:
         try:
             db = get_mongodb()
             now = datetime.now()
+            try:
+                queue = await analysis_queue_status()
+                if queue["offline"]:
+                    logger.error("分析队列无可用 Worker，等待 {} 项，最久 {} 秒", queue["queued"], queue["oldest_seconds"])
+            except Exception:
+                logger.warning("分析队列告警检查失败，下轮重试")
             try:
                 await db.studio_jobs.update_one(
                     {"_id": "maintenance", "next": {"$lte": now}},

@@ -1,32 +1,23 @@
-"""AgentLoop.close_mcp 在关闭时取消后台任务。"""
+"""直接调用不留后台整理任务，关闭时释放所有 MCP 客户端。"""
 
-from __future__ import annotations
-
-import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.service.nanobot.agent.loop import AgentLoop
 
 
-class _MinimalLoop:
-    def __init__(self) -> None:
-        self._background_tasks: list[asyncio.Task] = []
-        self._mcp_stacks: dict = {}
-
-
-_MinimalLoop._schedule_background = AgentLoop._schedule_background
-_MinimalLoop.close_mcp = AgentLoop.close_mcp
-
-
 @pytest.mark.asyncio
-async def test_close_mcp_cancels_background_tasks() -> None:
-    loop = _MinimalLoop()
-    loop._schedule_background(asyncio.sleep(3600))
-    assert len(loop._background_tasks) == 1
-    bg_task = loop._background_tasks[0]
-
-    await asyncio.wait_for(loop.close_mcp(), timeout=1.0)
-
-    assert bg_task.cancelled() or bg_task.done()
-    assert loop._background_tasks == []
+async def test_close_mcp_drains_each_connection():
+    """一个连接关闭失败时仍应释放其他连接，重复关闭无副作用。"""
+    loop = object.__new__(AgentLoop)
+    first = AsyncMock()
+    first.aclose.side_effect = RuntimeError("连接已失效")
+    second = AsyncMock()
+    loop._mcp_stacks = {"first": first, "second": second}
+    await loop.close_mcp()
+    await loop.close_mcp()
+    first.aclose.assert_awaited_once()
+    second.aclose.assert_awaited_once()
+    assert not loop._mcp_stacks
+    assert not hasattr(loop, "_schedule_background")

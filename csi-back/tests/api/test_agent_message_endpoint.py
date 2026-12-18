@@ -38,7 +38,9 @@ def test_route_message_success(monkeypatch: pytest.MonkeyPatch) -> None:
         assert context == {"k": "v"}
         assert auto_approve is False
         assert initiator_user_id is None
-        return "s1"
+        from app.schemas.agent.agent import AnalysisInvocationRef
+
+        return AnalysisInvocationRef(agent_id=agent_id, session_id="s1", run_id="run1")
 
     monkeypatch.setattr(runtime_ep.AnalystService, "send_message", _send_message)
     r = client.post(

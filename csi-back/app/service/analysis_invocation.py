@@ -3,18 +3,22 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
-from beanie.exceptions import CollectionWasNotInitialized
+from app.schemas.agent.agent import AnalysisInvocationRef
+from app.schemas.agent.investigation import RequestMode
+from app.service.analyst.investigation import filter_task_links, find_dispatch, prepare_investigation
+from pymongo.errors import DuplicateKeyError
 
 from app.models.agent.configs import AgentPromptTemplateModel
 from app.models.agent.nanobot import NanobotAgentModel, NanobotSessionModel
 from app.models.agent.runtime import NanobotRunModel
 from app.schemas.agent.nanobot_agent import AgentServiceError
+from app.service.analyst.access import can_read_material, session_filter, workspace_filter
 from app.service.analyst.service import AnalystService
 from app.utils.jinja_injection import merge_rendered_user_prompts, render_user_prompt
 import app.utils.status_codes as status_codes
 
 
-class AnalysisInvocationRequest(BaseModel):
+class AnalysisInvocationRequest(RequestMode):
     """分析调用门面请求。"""
 
     agent_id: str
@@ -22,16 +26,9 @@ class AnalysisInvocationRequest(BaseModel):
     injection_param: dict[str, Any] = Field(default_factory=dict)
     merge_user_prompts: bool = False
     auto_approve: bool = False
-    approval_policy: Literal["manual", "auto_readonly", "auto_all"] = "manual"
+    approval_policy: Literal["manual", "auto_readonly", "auto_all"] | None = None
     initiator_user_id: str | None = None
-
-
-class AnalysisInvocationRef(BaseModel):
-    """分析运行稳定引用。"""
-
-    agent_id: str
-    session_id: str
-    run_id: str | None = None
+    session_id: str | None = None
 
 
 class AnalysisInvocationOutcome(BaseModel):
@@ -47,6 +44,11 @@ class AnalysisInvocationOutcome(BaseModel):
         "paused",
         "interrupted",
     ]
+    task_id: str | None = None
+    generation: int = 0
+    previous_run_id: str | None = None
+    snapshot: dict = Field(default_factory=dict)
+    budget: dict = Field(default_factory=dict)
     result: dict[str, Any] | None = None
     error_message: str | None = None
     pending_approval: dict[str, Any] | None = None
@@ -60,7 +62,15 @@ class AnalysisInvocationService:
         request: AnalysisInvocationRequest,
     ) -> AnalysisInvocationRef:
         """准备提示词并持久化投递分析Run。"""
-        injection_param = dict(request.injection_param)
+        injection_param = {
+            key: value for key, value in request.injection_param.items()
+            if key not in {"user_id", "initiator_user_id", "workspace_id", "permissions", "safe_mode",
+                           "run_id", "session_id", "task_id", "approval_policy", "auto_approve", "source"}
+        }
+        if request.session_id is not None and (
+            not request.session_id.strip() or not (request.user_prompt or "").strip()
+        ):
+            raise AgentServiceError(status_codes.INVALID_ARGUMENT, "续聊需要会话编号和非空用户消息")
         request_user_prompt = str(request.user_prompt or "").strip()
         if request.merge_user_prompts:
             if not request_user_prompt:
@@ -112,43 +122,61 @@ class AnalysisInvocationService:
             "user_prompt": final_user_prompt,
             "context": injection_param,
             "auto_approve": (
-                request.auto_approve or request.approval_policy == "auto_all"
+                request.approval_policy == "auto_all" if request.approval_policy else request.auto_approve
             ),
             "initiator_user_id": request.initiator_user_id,
         }
-        session_id = await AnalystService.start_agent(**start_kwargs)
+        from app.service.analyst.access import scope
+
+        if (request.mode == "formal" or request.task_id or request.task or request.previous_run_id
+                or request.request_id or request.budget_limits or scope.get()):
+            previous = await prepare_investigation(request, start_kwargs)
+            if previous:
+                return previous
+        if request.approval_policy == "auto_readonly":
+            start_kwargs.setdefault("dispatch", {})["approval_policy"] = "auto_readonly"
         try:
-            session = await NanobotSessionModel.find_one({"_id": session_id})
-        except CollectionWasNotInitialized:
-            session = None
-        return AnalysisInvocationRef(
-            agent_id=request.agent_id,
-            session_id=session_id,
-            run_id=session.active_run_id if session else None,
-        )
+            if request.session_id:
+                ref = await AnalystService.send_message(session_id=request.session_id, **start_kwargs)
+            else:
+                ref = await AnalystService.start_agent(**start_kwargs)
+        except (DuplicateKeyError, AgentServiceError):
+            previous = await find_dispatch(start_kwargs.get("dispatch", {}), wait=True)
+            if previous:
+                return previous
+            raise
+        return ref
 
     @staticmethod
     async def get_outcome(
         ref: AnalysisInvocationRef,
     ) -> AnalysisInvocationOutcome | None:
         """读取持久化Run状态用于事件漏失后的对账。"""
-        run = None
+        session = await NanobotSessionModel.find_one(
+            {"_id": ref.session_id, "agent_id": ref.agent_id, **session_filter(require_read=True)}
+        )
+        if session is None or not await can_read_material(session):
+            return None
+        query = {"session_id": ref.session_id, "agent_id": ref.agent_id}
         if ref.run_id:
-            run = await NanobotRunModel.find_one({"_id": ref.run_id})
-        if run is None:
-            run = await NanobotRunModel.find(
-                {"session_id": ref.session_id}
-            ).sort("-generation").first_or_none()
+            run = await NanobotRunModel.find_one({"_id": ref.run_id, **query})
+        else:
+            run = await NanobotRunModel.find(query).sort("-generation").first_or_none()
         if run is None:
             return None
-        session = await NanobotSessionModel.find_one({"_id": ref.session_id})
+        links = {"previous_run_id": getattr(run, "previous_run_id", None)}
+        if links["previous_run_id"]:
+            await filter_task_links([], [links])
         return AnalysisInvocationOutcome(
             status=run.status.value,
+            task_id=getattr(run, "task_id", None), generation=getattr(run, "generation", 0),
+            previous_run_id=links.get("previous_run_id"),
+            snapshot=getattr(run, "snapshot", {}), budget=getattr(run, "budget", {}),
             result=run.result,
             error_message=run.error_message,
             pending_approval=(
                 session.pending_approval
-                if session and isinstance(session.pending_approval, dict)
+                if session.active_run_id == run.id and isinstance(session.pending_approval, dict)
                 else None
             ),
         )
@@ -159,13 +187,13 @@ class AnalysisInvocationService:
         return await AnalystService.cancel_agent(
             ref.agent_id,
             ref.session_id,
-            reason=reason,
+            reason=reason, expected_run_id=ref.run_id,
         )
 
     @staticmethod
     async def _template_prompt(agent_id: str) -> str:
         """读取Agent绑定的默认用户提示词。"""
-        agent = await NanobotAgentModel.find_one({"_id": agent_id})
+        agent = await NanobotAgentModel.find_one({"_id": agent_id, **workspace_filter("workspace_id")})
         if not agent:
             raise AgentServiceError(
                 status_codes.NOT_FOUND_AGENT,
