@@ -8,6 +8,7 @@ from typing import Any
 from app.models.action.blueprint import GraphEdgeModel, GraphModel
 from app.models.action.configs import ActionNodesHandleConfigModel
 from app.models.action.node import ActionNodeModel
+from app.schemas.action.accounts import AccountBinding
 from app.schemas.action.execution import (
     BlueprintExecutionPlan,
     ExecutionPlanEdge,
@@ -334,6 +335,12 @@ class BlueprintCompiler:
                 **(unpack_dict(node.data.form_data) or {}),
                 **node.data.instance_config,
             }
+            if COLLECTOR_COMPONENT_ID in definition.related_components and AccountBinding.model_fields.keys() & instance_config.keys():
+                try:
+                    AccountBinding.model_validate(instance_config)
+                except ValueError:
+                    raise ValueError("采集账号、授权目标和操作必须同时填写且格式正确") from None
+                instance_config.pop("_account_version", None)
             if node.id in node_extensions:
                 instance_config["_compiler"] = node_extensions[node.id]
             execution = definition.execution.model_copy(deep=True)

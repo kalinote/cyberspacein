@@ -4,7 +4,9 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 import requests
 
@@ -18,6 +20,14 @@ def _suppress_internal_http_debug_logs() -> None:
     """
     for logger_name in ("requests", "urllib3", "urllib3.connectionpool"):
         logging.getLogger(logger_name).setLevel(logging.WARNING)
+
+
+class AccountRetry(RuntimeError):
+    """后端明确要求等待，平台连接已经释放。"""
+
+    def __init__(self, seconds: float):
+        super().__init__("采集账号暂时不可用，请稍后重试")
+        self.seconds = max(1.0, seconds)
 
 
 class BackendClient:
@@ -55,6 +65,14 @@ class BackendClient:
         response.raise_for_status()
         body = response.json()
         if body.get("code") != 0:
+            # 仅重试后端明确拒绝且提供等待时间的读取，通信失败不得盲目重放。
+            if suffix == "account/read":
+                detail = body.get("data") or {}
+                if body.get("code") == 240911 and detail.get("retry_seconds"):
+                    raise AccountRetry(float(detail["retry_seconds"]))
+                if body.get("code") == 240915 and detail.get("retry_at"):
+                    until = datetime.fromisoformat(detail["retry_at"])
+                    raise AccountRetry((until - datetime.now(timezone.utc)).total_seconds())
             raise RuntimeError(body.get("message") or f"CSI API {suffix} 调用失败")
         return body.get("data") or {}
 
@@ -86,6 +104,46 @@ class BackendClient:
 
     def set_token(self, token: str) -> None:
         self._token = token
+
+    def read_account(self, site: str) -> dict[str, Any]:
+        """通过组件凭证执行当前站点已冻结的读取，禁止重放或改写目标。"""
+        if not self._token or self.attempt is None:
+            raise RuntimeError("无法在初始化前使用采集账号")
+        return self._request(
+            "POST", "account/read", json={"site": site, "attempt": self.attempt},
+            timeout=60, allow_redirects=False,
+        )
+
+    def report_account_status(self, site: str, status: str, retry_after: int | None = None) -> dict[str, Any]:
+        """向后端反馈本轮站点状态，网络重试沿用同一个事件标识和发生时间。
+
+        Args:
+            site: 由采集上下文绑定的站点。
+            status: SDK 允许的状态码。
+            retry_after: 平台要求等待的秒数，仅限 limited。
+        """
+        if not self._token or self.attempt is None:
+            raise RuntimeError("无法在初始化前反馈采集账号状态")
+        if status not in ("expired", "risk", "captcha", "banned", "limited", "proxy", "denied", "success"):
+            raise ValueError("不支持的采集账号状态")
+        payload = {
+            "site": site, "attempt": self.attempt, "event_id": uuid4().hex,
+            "observed_at_us": time.time_ns() // 1000, "status": status,
+        }
+        if status == "limited":
+            if type(retry_after) is not int or not 1 <= retry_after <= 31536000:
+                raise ValueError("限流等待时间须为 1 至 31536000 秒的整数")
+            payload["retry_after"] = retry_after
+        elif retry_after is not None:
+            raise ValueError("仅限流反馈可指定等待时间")
+        for attempt in range(2):
+            try:
+                return self._request(
+                    "POST", "account/report", json=payload, timeout=10, allow_redirects=False,
+                )
+            except (requests.Timeout, requests.ConnectionError):
+                if attempt:
+                    raise RuntimeError("采集账号反馈结果未确认") from None
 
     def initialize(self) -> dict[str, Any]:
         return self._request(

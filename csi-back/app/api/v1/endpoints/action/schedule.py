@@ -4,6 +4,8 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
 
+from app.dependencies.auth import get_current_user
+from app.models.auth.user import UserModel
 from app.models.action.action import ActionInstanceModel, ActionInstanceNodeModel
 from app.models.action.blueprint import ActionBlueprintModel
 from app.models.action.schedule import ActionScheduleModel
@@ -149,7 +151,7 @@ async def get_schedules(
 
 
 @router.post("", response_model=ApiResponseSchema[ActionScheduleResponse], summary="创建行动调度计划")
-async def create_schedule(data: ActionScheduleCreateRequest):
+async def create_schedule(data: ActionScheduleCreateRequest, current_user: UserModel = Depends(get_current_user)):
     try:
         blueprint = await ActionScheduleService.validate_payload(data)
     except ValueError as exc:
@@ -159,6 +161,7 @@ async def create_schedule(data: ActionScheduleCreateRequest):
     schedule = ActionScheduleModel(
         id=generate_id(f"{data.name}:{uuid4().hex}"),
         **data.model_dump(exclude={"enabled"}),
+        initiator_user_id=getattr(current_user, "id", None),
         next_run_at=next_runs[0] if next_runs else None,
         enabled=data.enabled and bool(next_runs),
         created_at=now,
@@ -294,7 +297,7 @@ async def get_schedule(schedule_id: str):
 
 
 @router.patch("/{schedule_id}", response_model=ApiResponseSchema[ActionScheduleResponse], summary="更新行动调度计划")
-async def update_schedule(schedule_id: str, data: ActionScheduleUpdateRequest):
+async def update_schedule(schedule_id: str, data: ActionScheduleUpdateRequest, current_user: UserModel = Depends(get_current_user)):
     schedule = await ActionScheduleModel.find_one({"_id": schedule_id, "is_deleted": False})
     if schedule is None:
         return ApiResponseSchema.error(code=240422, message="行动调度计划不存在")
@@ -318,6 +321,7 @@ async def update_schedule(schedule_id: str, data: ActionScheduleUpdateRequest):
         setattr(schedule, field, value)
     schedule.next_run_at = next_runs[0] if next_runs else None
     schedule.enabled = payload.enabled and bool(next_runs)
+    schedule.initiator_user_id = getattr(current_user, "id", None)
     schedule.last_error = None
     schedule.updated_at = utc_now()
     await schedule.save()

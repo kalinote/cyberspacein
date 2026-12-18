@@ -310,6 +310,7 @@ class ActionScheduleService:
                 schedule.params or None,
                 debug=False,
                 trigger_type=ActionTriggerTypeEnum.SCHEDULED,
+                initiator_user_id=getattr(schedule, "initiator_user_id", None),
                 trigger_key=trigger_key,
                 scheduled_for=scheduled_for,
                 schedule_id=schedule.id,

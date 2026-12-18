@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from csi_base_component_sdk import ComponentCancelled, ComponentContext, ComponentFailure, ComponentTimedOut
+from csi_base_component_sdk.backend_client import AccountRetry
 from csi_base_component_sdk.collector import CollectorContext, validate_manifest
 from csi_base_component_sdk.collector.main import run
 
@@ -32,6 +33,58 @@ ITEM = {
 }
 NYTIMES = {**MANIFEST, "id": "nytimes_cn_news", "domains": ["cn.nytimes.com"]}
 WFORUM = {**MANIFEST, "id": "wforum", "domains": ["www.wforum.com", "wforum.com"]}
+
+
+def test_account_feedback_is_independent_from_read_access():
+    """单站点反馈不能越权代读、指定账号或绕过取消和离线限制。"""
+    check = Mock()
+    reporter = Mock(return_value={"applied": True})
+    site = CollectorContext(MANIFEST, {}, {}, check, account_reporter=reporter)
+    assert site.report_account_status("limited", retry_after=600)["applied"]
+    assert check.call_count == 2
+    with pytest.raises(RuntimeError):
+        site.read_account()
+    with pytest.raises(TypeError):
+        site.report_account_status("expired", account_id="other")
+    for blocked in (CollectorContext(MANIFEST, {}, {}, check),
+                    CollectorContext(MANIFEST, {}, {}, check, {}, account_reporter=reporter)):
+        with pytest.raises(RuntimeError):
+            blocked.report_account_status("expired")
+    check.side_effect = ComponentCancelled("停止")
+    with pytest.raises(ComponentCancelled):
+        site.report_account_status("risk")
+    reporter.assert_called_once_with("news", "limited", 600)
+
+
+def test_collector_account_access_is_bound_and_cancellable():
+    """离线、未授权和已取消的采集器都不能触发账号请求。"""
+    check = Mock()
+    reader = Mock(return_value={"items": [1]})
+    site = CollectorContext(MANIFEST, {}, {}, check, account_reader=reader)
+    assert site.read_account() == {"items": [1]}
+    assert check.call_count == 2
+    with pytest.raises(RuntimeError):
+        CollectorContext(MANIFEST, {}, {}, check).read_account()
+    with pytest.raises(RuntimeError):
+        CollectorContext(MANIFEST, {}, {}, check, {}, account_reader=reader).read_account()
+    check.side_effect = ComponentCancelled("停止")
+    with pytest.raises(ComponentCancelled):
+        site.read_account()
+    reader.assert_called_once_with("news")
+
+
+def test_account_backoff_cancels_before_next_request():
+    """账号等待期可以立即停止，不重复发送不确定结果的请求。"""
+    check = Mock(side_effect=[None, ComponentCancelled("取消")])
+    reader = Mock(side_effect=AccountRetry(900))
+    site = CollectorContext(MANIFEST, {}, {}, check, account_reader=reader)
+    with pytest.raises(ComponentCancelled):
+        site.read_account()
+    reader.assert_called_once_with("news")
+    reader.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        CollectorContext(MANIFEST, {}, {}, Mock(), account_reader=reader).read_account()
+    assert reader.call_count == 2
 
 
 @pytest.fixture

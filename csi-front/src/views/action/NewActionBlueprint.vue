@@ -356,6 +356,7 @@ import { useMobileViewport } from '@/composables/useMobileViewport'
 import MobileBlueprintEditor from '@/components/action/mobile/MobileBlueprintEditor.vue'
 import MobileBlueprintNode from '@/components/action/mobile/MobileBlueprintNode.vue'
 import MobileBlueprintNodeFields from '@/components/action/mobile/MobileBlueprintNodeFields.vue'
+import { COLLECTOR_COMPONENT_ID } from '@/utils/action/collectionAccount'
 import { captureBlueprintDraft, createBlueprintHistory, blueprintConnectionIssue, collectBlueprintGraphIssues, blueprintRemovalImpact, projectMobileBlueprint } from '@/utils/action/mobileGraph'
 import { hasAll, hasPerm } from '@/utils/permissionKit'
 import { PERM } from '@/utils/permissions'
@@ -1078,7 +1079,9 @@ const addMobileNode = async (configId) => {
 const updateMobileField = (nodeId, { inputId, value }) => {
     if (!canEdit.value || saving.value || !pageActive.value) return
     const node = elements.value.find(item => !item.source && item.id === nodeId)
-    if (!node?.data.config?.inputs?.some(input => input.id === inputId)) return
+    const accountField = inputId === 'accountBinding' && node?.data.config?.related_components?.includes(COLLECTOR_COMPONENT_ID)
+        && hasPerm(PERM.operations.action.account.use)
+    if (!accountField && !node?.data.config?.inputs?.some(input => input.id === inputId)) return
     updateNodeData(nodeId, { [inputId]: value })
 }
 
@@ -1364,6 +1367,11 @@ const loadBlueprintForEdit = async (epoch = editorEpoch) => {
             const nodeData = getDefaultData(config)
             nodeData.interfacePortId = node.data?.interface_port_id || null
             nodeData.boundaryBinding = node.data?.boundary_binding || null
+            const binding = node.data?.instance_config
+            if (config.related_components?.includes(COLLECTOR_COMPONENT_ID) && binding?.account_id) {
+                const { account_id, account_target, account_operation } = binding
+                nodeData.accountBinding = { account_id, account_target, account_operation }
+            }
             for (const input of config.inputs || []) {
                 const fieldName = input.name || input.id
                 const value = node.data?.form_data?.[fieldName]
@@ -1985,7 +1993,9 @@ const persistBlueprint = async ({ navigate = true, notify = true } = {}) => {
                 version: config.version,
                 form_data: formData,
                 node_definition_version: config.definition_version || 1,
-                instance_config: formData,
+                instance_config: config.related_components?.includes(COLLECTOR_COMPONENT_ID) && node.data.accountBinding
+                    ? { ...formData, ...node.data.accountBinding }
+                    : formData,
                 interface_port_id: node.data.interfacePortId || null,
                 boundary_binding: node.data.boundaryBinding || null
             }

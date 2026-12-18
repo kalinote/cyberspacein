@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 
 from app.core.config import settings
 from app.core.exceptions import BadRequestException, ForbiddenException
@@ -11,6 +11,8 @@ from app.models.action.component_run import ComponentRunModel
 from app.models.action.node import ActionNodeModel
 from app.schemas.action.log import ComponentLogBatchRequest, ComponentLogBatchResponse
 from app.schemas.action.sdk import (
+    SDKAccountReadRequest,
+    SDKAccountReportRequest,
     SDKComponentInitResponse,
     SDKHeartbeatRequest,
     SDKHeartbeatResponse,
@@ -29,6 +31,8 @@ from app.schemas.component_signal import (
 )
 from app.schemas.response import ApiResponseSchema
 from app.service.action import ActionInstanceService
+from app.service.action.account.runtime import account_attempt, account_token_options, read_account, report_account_status
+from app.service.action.account.service import REPORT_ONLY
 from app.service.action.log import ActionLogService
 from app.service.component_signal.ingestion import ComponentSignalIngestionService
 from app.utils.dict_helper import unpack_dict
@@ -55,6 +59,7 @@ async def exchange_component_token(component_run_id: str, request: Request):
                 context.action_id,
                 context.node_instance_id,
                 component_run_id,
+                **await account_token_options(component_run),
             ),
             "attempt": component_run.attempt,
         }
@@ -294,6 +299,8 @@ async def get_component_init(component_run_id: str):
     ):
         return ApiResponseSchema.error(code=240420, message="组件运行实例已结束")
 
+    instance_config = getattr(node_instance, "instance_config", {}) or {}
+    feedback = bool(account_attempt(component_run) and instance_config.get("account_id"))
     return ApiResponseSchema.success(
         data=SDKComponentInitResponse(
             action_id=component_run.action_id,
@@ -301,6 +308,8 @@ async def get_component_init(component_run_id: str):
             component_run_id=component_run.id,
             component_id=component_run.component_id,
             attempt=component_run.attempt,
+            account_access=feedback and instance_config.get("account_operation") != REPORT_ONLY,
+            account_feedback=feedback,
             config=config,
             inputs=inputs,
             outputs=outputs,
@@ -388,6 +397,7 @@ async def heartbeat(component_run_id: str, data: SDKHeartbeatRequest):
         component_run.action_id,
         component_run.node_instance_id,
         component_run.id,
+        **await account_token_options(component_run),
     )
     return ApiResponseSchema.success(
         data=SDKHeartbeatResponse(
@@ -396,6 +406,38 @@ async def heartbeat(component_run_id: str, data: SDKHeartbeatRequest):
             component_token=refreshed,
         )
     )
+
+
+@router.post(
+    "/{component_run_id}/account/read",
+    response_model=ApiResponseSchema[dict[str, Any]],
+    summary="按冻结的账号授权读取当前站点数据",
+)
+async def read_bound_account(
+    component_run_id: str, data: SDKAccountReadRequest, request: Request, response: Response,
+):
+    """只接受带有本轮范围的组件凭证。"""
+    context = request.state.component_context
+    if context.component_run_id != component_run_id:
+        raise ForbiddenException("组件凭证与当前运行不匹配")
+    response.headers["Cache-Control"] = "no-store"
+    return ApiResponseSchema.success(data=await read_account(context, data))
+
+
+@router.post(
+    "/{component_run_id}/account/report",
+    response_model=ApiResponseSchema[dict[str, Any]],
+    summary="反馈冻结账号的站点访问状态",
+)
+async def report_bound_account(
+    component_run_id: str, data: SDKAccountReportRequest, request: Request, response: Response,
+):
+    """反馈专用范围不能调用账号管理接口或覆盖会话。"""
+    context = request.state.component_context
+    if context.component_run_id != component_run_id:
+        raise ForbiddenException("组件凭证与当前运行不匹配")
+    response.headers["Cache-Control"] = "no-store"
+    return ApiResponseSchema.success(data=await report_account_status(context, data))
 
 
 @router.post(

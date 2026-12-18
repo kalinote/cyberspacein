@@ -5,8 +5,22 @@
     <el-form label-position="top" :disabled="disabled" @submit.prevent="$emit('save')">
       <template v-if="kind === 'accounts'">
         <template v-if="step === 0"><el-form-item label="平台" required><el-select v-model="draft.platform_id" filterable><el-option v-for="platform in options.platforms" :key="platform.id" :label="platform.name" :value="platform.id" /></el-select></el-form-item><el-form-item label="账号别名" required><el-input v-model="draft.account_name" placeholder="内部展示名称" /></el-form-item></template>
-        <template v-if="step === 1"><p class="resource-form-hint">按平台需要填写登录信息，未填写的字段不提交。</p><el-form-item label="用户名"><el-input v-model="draft.credentials.username" autocomplete="off" /></el-form-item><el-form-item label="密码"><el-input v-model="draft.credentials.password" type="password" show-password autocomplete="new-password" /></el-form-item><el-form-item label="手机号"><el-input v-model="draft.credentials.phone" inputmode="tel" /></el-form-item><el-form-item label="邮箱"><el-input v-model="draft.credentials.email" inputmode="email" /></el-form-item></template>
-        <template v-if="step === 2"><el-form-item label="频率策略"><el-select v-model="draft.rate_limit.strategy"><el-option label="不限制" value="none" /><el-option label="每分钟" value="minutely" /><el-option label="每小时" value="hourly" /><el-option label="每天" value="daily" /></el-select></el-form-item><el-form-item v-if="draft.rate_limit.strategy !== 'none'" label="最大请求数"><el-input-number v-model="draft.rate_limit.max_requests" :min="0" :precision="0" /></el-form-item></template>
+        <template v-if="step === 1">
+          <p v-if="interactive" class="resource-form-hint">保存后，从账号详情登录平台并配置目标授权。</p>
+          <template v-else>
+            <p class="resource-form-hint">按平台需要填写。密码留空会保留原值。</p>
+            <el-form-item label="用户名"><el-input v-model="draft.credentials.username" autocomplete="off" /></el-form-item>
+            <el-form-item label="密码"><el-input v-model="draft.credentials.password" type="password" show-password autocomplete="new-password" /></el-form-item>
+            <el-form-item label="手机号"><el-input v-model="draft.credentials.phone" inputmode="tel" /></el-form-item>
+            <el-form-item label="邮箱"><el-input v-model="draft.credentials.email" inputmode="email" /></el-form-item>
+          </template>
+          <el-form-item label="受管代理 ID"><el-input v-model.trim="draft.environment.proxy" maxlength="128" placeholder="可选，仅填代理 ID" /></el-form-item>
+        </template>
+        <template v-if="step === 2">
+          <el-form-item label="频率策略"><el-select v-model="draft.rate_limit.strategy"><el-option label="不限制" value="none" /><el-option label="每分钟" value="minutely" /><el-option label="每小时" value="hourly" /><el-option label="每天" value="daily" /></el-select></el-form-item>
+          <el-form-item v-if="draft.rate_limit.strategy !== 'none'" label="最大请求数"><el-input-number v-model="draft.rate_limit.max_requests" :min="1" :precision="0" /></el-form-item>
+          <el-form-item label="冷却秒数"><el-input-number v-model="draft.rate_limit.cooldown_seconds" :min="0" :max="604800" :precision="0" /></el-form-item>
+        </template>
       </template>
       <template v-else-if="kind === 'nodeHandles'">
         <template v-if="step === 0"><el-form-item label="接口名称" required><el-input v-model="draft.handle_name" placeholder="英文字母开头，例如 content" /></el-form-item><el-form-item label="接口类型" required><el-select v-model="draft.type"><el-option label="值类型" value="value" /><el-option label="引用类型" value="reference" /></el-select></el-form-item><el-form-item label="显示标签" required><el-input v-model="draft.label" /></el-form-item><el-form-item label="颜色"><el-color-picker v-model="draft.color" format="hex" :predefine="['#409EFF', '#67C23A', '#E6A23C', '#F56C6C', '#909399']" /></el-form-item></template>
@@ -51,7 +65,8 @@ defineEmits(['save'])
 const draft = defineModel({ type: Object, required: true })
 const step = defineModel('step', { type: Number, default: 0 })
 const selectedHandle = ref(-1), selectedInput = ref(-1)
-const steps = computed(() => props.kind === 'accounts' ? ['基本资料', '登录信息', '频率限制'] : props.kind === 'nodeHandles' ? ['基本资料', '兼容与样式'] : ['基本资料', '执行配置', '接口', '输入项'])
+const interactive = computed(() => props.options.providers?.some(item => item.platform_id === draft.value.platform_id))
+const steps = computed(() => props.kind === 'accounts' ? ['基本资料', interactive.value ? '运行环境' : '登录信息', '频率限制'] : props.kind === 'nodeHandles' ? ['基本资料', '兼容与样式'] : ['基本资料', '执行配置', '接口', '输入项'])
 watch([() => props.invalidIndex, step], ([index]) => { if (step.value === 2) selectedHandle.value = index; if (step.value === 3) selectedInput.value = index })
 watch(() => draft.value.related_components, ids => {
   if (props.kind !== 'nodes') return

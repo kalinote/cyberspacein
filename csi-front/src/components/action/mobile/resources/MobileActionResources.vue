@@ -14,6 +14,12 @@
           <div class="resource-card-tags"><span v-if="activeTab === 'nodes'">{{ item.definition_origin === 'backend_builtin' ? '系统内置' : '自定义' }}</span><span v-if="activeTab === 'nodes'" :class="item.enabled ? 'success' : 'muted'">{{ item.enabled ? '已启用' : '已禁用' }}</span><span v-if="item.version">v{{ item.version }}</span><span v-if="item.status">{{ statusLabels[item.status] || item.status }}</span><span v-if="activeTab === 'encapsulatedNodes'">最新 v{{ item.latest_definition_version }} · {{ item.active_version_count }} 个有效版本</span><span v-if="activeTab === 'nodeHandles'">{{ item.type === 'reference' ? '引用类型' : '值类型' }}</span></div>
           <p v-if="item.description">{{ item.description }}</p>
           <p v-if="activeTab === 'encapsulatedNodes'">源蓝图：{{ item.source_blueprint?.name || item.source_blueprint?.id || '不可用' }}</p>
+          <div v-if="activeTab === 'accounts'" class="resource-card-tags">
+            <span>{{ loginStates[item.login_state] || '未登录' }}</span>
+            <span :class="item.enabled === false ? 'muted' : 'success'">{{ item.enabled === false ? '已停用' : item.is_busy ? '使用中' : '空闲' }}</span>
+            <span v-if="item.active_alerts" class="account-alert-count">{{ item.active_alerts }} 条活动告警</span>
+          </div>
+          <small v-if="activeTab === 'accounts' && item.retry_at">最早重试 {{ formatDateTime(item.retry_at) }}</small>
           <small v-if="activeTab === 'accounts'">{{ platforms.find(platform => platform.id === item.platform_id)?.name || item.platform_id }} · {{ formatDateTime(item.updated_at) }}</small>
           <small v-else-if="activeTab === 'nodes'">{{ item.handles?.length || 0 }} 个接口 · {{ item.inputs?.length || 0 }} 个输入项</small>
           <small v-else-if="activeTab === 'baseComponents'">{{ item.total_runs || 0 }} 次运行 · 平均 {{ item.average_runtime ?? '—' }} 秒</small>
@@ -24,7 +30,7 @@
     </div>
     <nav v-if="totalPages > 1 && canRead" class="resource-pagination" aria-label="资源分页"><el-button :disabled="page <= 1 || loading" @click="page--; load()">上一页</el-button><span>{{ page }} / {{ totalPages }}</span><el-button :disabled="page >= totalPages || loading" @click="page++; load()">下一页</el-button></nav>
 
-    <el-dialog v-model="detailVisible" :title="detailMode === 'family' ? '封装节点版本' : '资源详情'" class="mobile-config-dialog resource-detail-dialog" append-to-body destroy-on-close>
+    <el-dialog v-model="detailVisible" :title="detailMode === 'family' ? '封装节点版本' : activeTab === 'accounts' ? '采集账号' : '资源详情'" class="mobile-config-dialog resource-detail-dialog" append-to-body destroy-on-close>
       <el-skeleton v-if="detailLoading" :rows="7" animated />
       <el-alert v-else-if="detailError" :title="detailError" type="error" :closable="false"><el-button link @click="openDetail(selectedItem, detailMode === 'version')">重新加载</el-button></el-alert>
       <template v-else-if="detail">
@@ -36,8 +42,10 @@
         </template>
         <template v-else>
           <el-button v-if="detailMode === 'version'" link @click="detail = selectedFamily; detailMode = 'family'">返回版本列表</el-button>
-          <h2 class="resource-detail-title">{{ currentResource.name || currentResource.account_name || currentResource.label || currentResource.handle_name }}</h2>
-          <MobileResourceFields :fields="detailFields" />
+          <h2 v-if="!accountEditing" class="resource-detail-title">{{ currentResource.name || currentResource.account_name || currentResource.label || currentResource.handle_name }}</h2>
+          <AccountOperations v-if="activeTab === 'accounts' && detailVisible" :key="currentResource.id"
+            :account="currentResource" mobile @editing="accountEditing = $event" @changed="refreshAccount" />
+          <MobileResourceFields v-if="!accountEditing" :fields="detailFields" />
           <router-link v-if="activeTab === 'baseComponents'" class="flex min-h-12 items-center justify-center rounded-xl bg-blue-50 font-semibold text-blue-700"
             :to="{ path: '/studio/components', query: { component: currentResource.id } }" @click="detailVisible = false">独立运行此组件 →</router-link>
           <template v-if="['nodes', 'encapsulatedNodes'].includes(activeTab)">
@@ -47,7 +55,7 @@
           <section v-if="detailMode === 'version'" class="resource-detail-section"><h3>可编辑蓝图引用</h3><article v-for="reference in detail.references || []" :key="reference.blueprint_id" class="resource-detail-item"><h4>{{ reference.blueprint_name }}</h4><MobileResourceFields :fields="[{ label: '蓝图版本', value: reference.blueprint_version }, { label: '节点实例数', value: reference.instance_count }, { label: '实例 ID', value: reference.instance_ids }]" /></article><p v-if="!detail.references?.length">没有可编辑蓝图引用</p></section>
         </template>
       </template>
-      <template #footer><el-button @click="detailVisible = false">返回列表</el-button><template v-if="detail && !detailLoading && !detailError && detailMode !== 'family'"><el-button v-if="canEditDetail" type="primary" @click="openEditor(currentResource)">编辑</el-button><el-button v-if="activeTab === 'nodes' && currentResource.definition_origin === 'backend_builtin' && hasPerm(PERM.operations.action.node.nativeStatusUpdate)" :type="currentResource.enabled ? 'warning' : 'success'" @click="askMutation('toggle', currentResource)">{{ currentResource.enabled ? '禁用' : '启用' }}</el-button><el-button v-if="canDeleteDetail" type="danger" plain :disabled="detailMode === 'version' && Boolean(currentResource.draft_reference_count || detail.references?.length)" @click="askMutation('delete', currentResource)">删除</el-button></template></template>
+      <template v-if="!accountEditing" #footer><el-button @click="detailVisible = false">返回列表</el-button><template v-if="detail && !detailLoading && !detailError && detailMode !== 'family'"><el-button v-if="canEditDetail" type="primary" @click="openEditor(currentResource)">编辑</el-button><el-button v-if="activeTab === 'nodes' && currentResource.definition_origin === 'backend_builtin' && hasPerm(PERM.operations.action.node.nativeStatusUpdate)" :type="currentResource.enabled ? 'warning' : 'success'" @click="askMutation('toggle', currentResource)">{{ currentResource.enabled ? '禁用' : '启用' }}</el-button><el-button v-if="canDeleteDetail" type="danger" plain :disabled="detailMode === 'version' && Boolean(currentResource.draft_reference_count || detail.references?.length)" @click="askMutation('delete', currentResource)">删除</el-button></template></template>
     </el-dialog>
 
     <el-dialog v-model="formVisible" :title="`${editingId ? '编辑' : '新增'}${label}`" class="mobile-config-dialog" append-to-body destroy-on-close :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
@@ -74,6 +82,8 @@ import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileResourceFields from './MobileResourceFields.vue'
 import MobileResourceForm from './MobileResourceForm.vue'
 import { RESOURCE_PERMISSIONS, makeResourceDraft, validateResourceDraft, resourcePayload } from './mobileResourceData'
+import AccountOperations from '@/components/action/accounts/AccountOperations.vue'
+import { impactSummary, loginStates } from '@/utils/action/collectionAccount'
 
 const props = defineProps({ activeTab: { type: String, required: true }, keyword: { type: String, default: '' }, label: { type: String, default: '资源' } })
 const emit = defineEmits(['changed', 'overlayChange', 'handleDetail'])
@@ -84,6 +94,7 @@ const items = ref([]), total = ref(0), page = ref(1), loading = ref(false), list
 const totalPages = computed(() => props.activeTab === 'nodes' ? 1 : Math.max(1, Math.ceil(total.value / 10)))
 const filteredItems = computed(() => props.activeTab === 'encapsulatedNodes' ? items.value : items.value.filter(item => [item.name, item.label, item.account_name, item.handle_name, item.description, item.id, item.type].some(value => String(value || '').toLowerCase().includes(props.keyword.trim().toLowerCase()))))
 const statusLabels = { ACTIVE: '正常', RISK: '风险', CAPTCHA: '验证码', INVALID_PWD: '密码异常', EXPIRED: '已过期', BANNED: '已封禁', running: '运行中', pending: '待运行', finished: '已完成', failed: '失败', stopped: '已停止', cancelled: '已取消', paused: '已暂停', timeout: '已超时' }
+const accountEditing = ref(false)
 const detailVisible = ref(false), detailLoading = ref(false), detailError = ref(''), detail = ref(null), detailMode = ref('resource'), selectedItem = ref(null), selectedFamily = ref(null)
 const currentResource = computed(() => detailMode.value === 'version' ? detail.value?.node || {} : detail.value || {})
 const canEditDetail = computed(() => Boolean(config.value?.update && hasPerm(config.value.update) && (props.activeTab !== 'nodes' || currentResource.value.definition_origin === 'user') && (props.activeTab !== 'accounts' || hasPerm(config.value.detail))))
@@ -98,10 +109,10 @@ const detailFields = computed(() => {
   const data = currentResource.value
   if (props.activeTab === 'accounts') return [
     { label: '账号 ID', value: data.id }, { label: '平台', value: platforms.value.find(item => item.id === data.platform_id)?.name || data.platform_id },
-    { label: '状态', value: statusLabels[data.status] || data.status }, { label: '状态说明', value: data.status_reason },
+    { label: '平台状态', value: statusLabels[data.status] || data.status },
     { label: '用户名', value: data.credentials?.username }, { label: '手机号', value: data.credentials?.phone }, { label: '邮箱', value: data.credentials?.email },
-    { label: '频率限制', value: data.rate_limit }, { label: '创建时间', value: formatDateTime(data.created_at) }, { label: '更新时间', value: formatDateTime(data.updated_at) },
-  ]
+    { label: '创建时间', value: formatDateTime(data.created_at) }, { label: '更新时间', value: formatDateTime(data.updated_at) },
+  ].filter(item => item.value !== null && item.value !== undefined && item.value !== '')
   if (props.activeTab === 'baseComponents') return [{ label: '组件 ID', value: data.id }, { label: '说明', value: data.description }, { label: '状态', value: statusLabels[data.status] || data.status }, { label: '总运行次数', value: data.total_runs }, { label: '平均运行秒数', value: data.average_runtime }, { label: '最近运行', value: formatDateTime(data.last_run_at, { defaultValue: '未运行' }) }]
   if (props.activeTab === 'nodeHandles') return [{ label: '接口 ID', value: data.id }, { label: '接口名称', value: data.handle_name }, { label: '类型', value: data.type }, { label: '颜色', value: data.color }, { label: '兼容接口', value: data.other_compatible_interfaces }, { label: '自定义样式', value: data.custom_style }]
   return [{ label: '节点 ID', value: data.id }, { label: '说明', value: data.description }, { label: '类型', value: data.type || data.node_kind }, { label: '定义来源', value: data.definition_origin === 'backend_builtin' ? '系统内置' : data.definition_origin }, { label: '版本', value: data.definition_version || data.version },
@@ -190,6 +201,8 @@ async function loadOptions() {
       const response = await platformApi.getPlatformFilterPlatforms()
       if (response?.code !== 0 || !Array.isArray(response.data)) throw new Error('平台选项加载失败')
       next.platforms = response.data
+      const providers = await actionApi.getAccountProviders()
+      next.providers = providers.data || []
     } else {
       const handles = await actionApi.getAllNodeHandles()
       if (handles?.code !== 0 || !Array.isArray(handles.data)) throw new Error('接口选项加载失败')
@@ -216,7 +229,7 @@ async function save() {
   saving.value = true
   formError.value = ''
   try {
-    const payload = JSON.parse(JSON.stringify(resourcePayload(tab, draft.value)))
+    const payload = JSON.parse(JSON.stringify(resourcePayload(tab, draft.value, options.value.providers?.some(item => item.platform_id === draft.value.platform_id))))
     const response = tab === 'nodes' ? await (resourceId ? actionApi.updateNode(resourceId, payload) : actionApi.createNode(payload)) : tab === 'accounts' ? await (resourceId ? actionApi.updateAccount(resourceId, payload) : actionApi.createAccount(payload)) : await actionApi.createNodeHandle(payload)
     if (id !== formId || !active || !formVisible.value) return
     if (response?.code !== 0) throw new Error(response?.message || '保存失败')
@@ -228,13 +241,27 @@ async function save() {
   finally { if (id === formId) saving.value = false }
 }
 
+/** """完成处置后保持当前列表位置和筛选。""" */
+async function refreshAccount() {
+  accountEditing.value = false
+  await Promise.all([openDetail(currentResource.value), load()])
+}
+
 /** """显示当前资源操作的既有确认语义，封装版本引用阻止删除。""" */
-function askMutation(action, item) {
+async function askMutation(action, item) {
   const permission = action === 'toggle' ? PERM.operations.action.node.nativeStatusUpdate : config.value?.delete
   if (!canRead.value || !permission || !hasPerm(permission) || (action === 'delete' && !canDeleteDetail.value)) return
   if (action === 'toggle' && (props.activeTab !== 'nodes' || item.definition_origin !== 'backend_builtin')) return
   if (props.activeTab === 'encapsulatedNodes' && (item.draft_reference_count || detail.value?.references?.length)) return
   let message = `确定要删除${props.activeTab === 'accounts' ? '采集账号' : '节点'}「${item.account_name || item.name}」吗？`
+  if (props.activeTab === 'accounts') {
+    const visit = visitId
+    try {
+      const response = await actionApi.getAccountImpact(item.id)
+      if (visit !== visitId || !active || !detailVisible.value || currentResource.value.id !== item.id) return
+      message += impactSummary(response.data)
+    } catch { return }
+  }
   if (action === 'toggle') message = item.enabled ? `禁用“${item.name}”后将从节点面板隐藏，且不能启动新的相关行动；在途行动不受影响。` : `启用“${item.name}”后可在新蓝图中使用。`
   if (props.activeTab === 'encapsulatedNodes') {
     const remaining = (selectedFamily.value?.versions || []).filter(version => version.id !== item.id).sort((a, b) => b.definition_version - a.definition_version)
@@ -286,15 +313,25 @@ watch(() => props.keyword, () => {
 })
 watch(canRead, value => { if (!value) { visitId++; listId++; detailId++; formId++; items.value = []; total.value = 0; loading.value = false; mutating.value = false; detailVisible.value = false; formVisible.value = false; confirmVisible.value = false } else load() })
 watch(canReadDetail, value => { if (!value) { detailId++; detail.value = null; detailVisible.value = false; if (editingId.value) formVisible.value = false } })
-watch(detailVisible, value => { if (!value) { detailId++; detailLoading.value = false } })
-watch(formVisible, value => { if (!value) { formId++; formLoading.value = false; saving.value = false } })
+watch(detailVisible, value => { if (!value) { detailId++; detailLoading.value = false; accountEditing.value = false } })
+watch(formVisible, value => { if (!value) { formId++; formLoading.value = false; saving.value = false; if (draft.value.credentials) draft.value.credentials.password = '' } })
 watch([detailVisible, formVisible, confirmVisible], values => emit('overlayChange', values.some(Boolean)), { flush: 'sync' })
 onBeforeUnmount(() => { active = false; visitId++; listId++; detailId++; formId++; detailVisible.value = false; formVisible.value = false; confirmVisible.value = false; if (searchTimer) clearTimeout(searchTimer) })
-defineExpose({ openEditor, load })
+defineExpose({
+  openEditor, load, openDetail,
+  closeAccount() {
+    if (props.activeTab !== 'accounts') return
+    detailVisible.value = false
+    formVisible.value = false
+    confirmVisible.value = false
+    detail.value = null
+  },
+})
 </script>
 
 <style scoped>
 .mobile-action-resources { min-width: 0; }
+.resource-card-tags .account-alert-count { background: #fff1f2; color: #be123c; }
 .resource-platform-filter { width: 100%; margin-bottom: 12px; }
 .resource-list-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 12px; color: #64748b; margin: 4px 0 14px; }
 .resource-card-list { display: grid; gap: 12px; }

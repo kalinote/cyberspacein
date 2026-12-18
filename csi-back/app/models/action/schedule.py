@@ -19,6 +19,7 @@ class ActionScheduleModel(Document):
     name: str
     description: str = ""
     blueprint_id: str
+    initiator_user_id: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     schedule_type: ActionScheduleTypeEnum
     cron_expression: str | None = None

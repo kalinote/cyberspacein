@@ -13,6 +13,8 @@ from contextlib import closing
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
+from ..backend_client import AccountRetry
+
 
 # 过渡期唯一出口。任务参数、站点配置和系统代理变量不能改写它。
 FIXED_PROXY = "http://192.168.31.200:7890"
@@ -66,7 +68,7 @@ def checked_headers(headers):
 class CollectorContext:
     """每站独立的参数和请求能力，不向站点传入完整组件上下文。"""
 
-    def __init__(self, manifest, options, resources, cancelled, samples=None):
+    def __init__(self, manifest, options, resources, cancelled, samples=None, *, account_reader=None, account_reporter=None):
         """按站点拆分参数，样本模式禁止任何真实请求。"""
         self.site = manifest["id"]
         self._extended = manifest.get("spec_version") in ("1.1", "1.2", "1.3")
@@ -97,6 +99,8 @@ class CollectorContext:
         self._domains = tuple(manifest["domains"])
         self.article_check = None
         self.offline = samples is not None
+        self._account_reader = None if self.offline else account_reader
+        self._account_reporter = None if self.offline else account_reporter
         self._samples = samples
         self._next = 0
         self._requests = 0
@@ -140,6 +144,37 @@ class CollectorContext:
             )
         if any("\r" in v or "\n" in v for v in self._headers.values()):
             raise ValueError("请求头不能包含换行")
+
+    def report_account_status(self, status: str, *, retry_after: int | None = None) -> dict:
+        """反馈当前任务绑定账号的已知状态，返回后端回执。
+
+        Args:
+            status: 平台明确返回的状态或实际访问结果。
+            retry_after: limited 对应的平台等待秒数。
+        """
+        if self._account_reporter is None:
+            raise RuntimeError("当前采集任务没有账号反馈授权")
+        self.raise_if_cancelled()
+        receipt = self._account_reporter(self.site, status, retry_after)
+        self.raise_if_cancelled()
+        return receipt
+
+    def read_account(self) -> dict:
+        """仅请求当前站点已获授权的操作，在请求前后检查取消状态。"""
+        if self._account_reader is None:
+            raise RuntimeError("当前采集任务没有可用的账号授权")
+        while True:
+            self.raise_if_cancelled()
+            try:
+                result = self._account_reader(self.site)
+            except AccountRetry as wait:
+                until = time.monotonic() + wait.seconds
+                while (remaining := until - time.monotonic()) > 0:
+                    self.raise_if_cancelled()
+                    time.sleep(min(remaining, 0.5))
+                continue
+            self.raise_if_cancelled()
+            return result
 
     def allows(self, url: str) -> bool:
         """精确匹配 HTTPS 主机或其子域名。"""

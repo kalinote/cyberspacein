@@ -9,6 +9,12 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.core.config import settings
+from app.core.exceptions import ForbiddenException
+from app.dependencies.auth import get_current_user
+from app.models.auth.user import UserModel
+from app.service.action.account.alerts import SOURCE as ACCOUNT_SOURCE
+from app.service.auth.service import has_backend_permissions
+from app.service.auth.session import as_utc
 from app.models.alert.event import AlertEventModel
 from app.models.alert.instance import AlertInstanceModel
 from app.models.alert.rule import AlertRuleModel
@@ -44,6 +50,16 @@ from app.service.alert.stream import AlertStreamService
 from app.service.alert.worker import AlertWorkerService
 
 router = APIRouter(tags=["告警中心"])
+
+
+async def account_alert_access(user: UserModel, source_key: str | None = None) -> bool:
+    """账号告警额外要求账号详情权限，对其他告警保持原有授权。"""
+    if source_key and source_key != ACCOUNT_SOURCE:
+        return True
+    allowed = await has_backend_permissions(user, ["operation:action:account-detail:read"])
+    if source_key == ACCOUNT_SOURCE and not allowed:
+        raise ForbiddenException("没有查看采集账号告警的权限")
+    return allowed
 
 
 def instance_response(alert: AlertInstanceModel) -> AlertInstanceResponse:
@@ -199,8 +215,10 @@ async def delete_rule(
 async def test_rule(
     rule_id: str,
     max_resources: int = Query(default=100, ge=1, le=500),
+    user: UserModel = Depends(get_current_user),
 ):
     rule = await AlertRuleService.get(rule_id)
+    await account_alert_access(user, rule.source_key)
     provider = alert_source_registry.get(rule.source_key)
     active_from = (
         datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -249,6 +267,7 @@ async def test_rule(
     summary="分页查询告警实例",
 )
 async def get_instances(
+    user: UserModel = Depends(get_current_user),
     params: PageParamsSchema = Depends(),
     status: list[AlertStatusEnum] | None = Query(default=None),
     severity: list[AlertSeverityEnum] | None = Query(default=None),
@@ -261,6 +280,8 @@ async def get_instances(
     sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
 ):
     filters: dict = {}
+    if not await account_alert_access(user, source_key):
+        filters["source_key"] = {"$ne": ACCOUNT_SOURCE}
     if status:
         filters["status"] = {"$in": status}
     if severity:
@@ -310,8 +331,9 @@ async def get_instances(
     response_model=ApiResponseSchema[AlertInstanceResponse],
     summary="获取告警详情",
 )
-async def get_instance(alert_id: str):
+async def get_instance(alert_id: str, user: UserModel = Depends(get_current_user)):
     alert = await AlertLifecycleService.get(alert_id)
+    await account_alert_access(user, alert.source_key)
     return ApiResponseSchema.success(data=instance_response(alert))
 
 
@@ -322,9 +344,11 @@ async def get_instance(alert_id: str):
 )
 async def get_instance_events(
     alert_id: str,
+    user: UserModel = Depends(get_current_user),
     params: PageParamsSchema = Depends(),
 ):
-    await AlertLifecycleService.get(alert_id)
+    alert = await AlertLifecycleService.get(alert_id)
+    await account_alert_access(user, alert.source_key)
     query = AlertEventModel.find({"alert_id": alert_id})
     total = await query.count()
     events = await query.sort("+created_at").skip(
@@ -349,7 +373,9 @@ async def get_instance_events(
 async def acknowledge_instance(
     alert_id: str,
     data: AlertAcknowledgeRequest,
+    user: UserModel = Depends(get_current_user),
 ):
+    await account_alert_access(user, (await AlertLifecycleService.get(alert_id)).source_key)
     alert = await AlertLifecycleService.acknowledge(
         alert_id,
         data.expected_version,
@@ -365,7 +391,9 @@ async def acknowledge_instance(
 async def resolve_instance(
     alert_id: str,
     data: AlertResolveRequest,
+    user: UserModel = Depends(get_current_user),
 ):
+    await account_alert_access(user, (await AlertLifecycleService.get(alert_id)).source_key)
     alert = await AlertLifecycleService.resolve_manual(
         alert_id,
         expected_version=data.expected_version,
@@ -379,7 +407,8 @@ async def resolve_instance(
     response_model=ApiResponseSchema[AlertStatsResponse],
     summary="获取告警统计",
 )
-async def get_stats():
+async def get_stats(user: UserModel = Depends(get_current_user)):
+    scope = {} if await account_alert_access(user) else {"source_key": {"$ne": ACCOUNT_SOURCE}}
     local_now = datetime.now().astimezone()
     local_midnight = local_now.replace(
         hour=0,
@@ -391,7 +420,7 @@ async def get_stats():
     by_severity = {
         severity: await AlertInstanceModel.find(
             {
-                "status": {"$in": active},
+                **scope, "status": {"$in": active},
                 "current_severity": severity,
             }
         ).count()
@@ -404,21 +433,21 @@ async def get_stats():
     return ApiResponseSchema.success(
         data=AlertStatsResponse(
             firing=await AlertInstanceModel.find(
-                {"status": AlertStatusEnum.FIRING}
+                {**scope, "status": AlertStatusEnum.FIRING}
             ).count(),
             acknowledged=await AlertInstanceModel.find(
-                {"status": AlertStatusEnum.ACKNOWLEDGED}
+                {**scope, "status": AlertStatusEnum.ACKNOWLEDGED}
             ).count(),
             resolved_today_auto=await AlertInstanceModel.find(
                 {
-                    "status": AlertStatusEnum.RESOLVED,
+                    **scope, "status": AlertStatusEnum.RESOLVED,
                     "resolution_type": AlertResolutionTypeEnum.AUTO,
                     "resolved_at": {"$gte": local_midnight},
                 }
             ).count(),
             resolved_today_manual=await AlertInstanceModel.find(
                 {
-                    "status": AlertStatusEnum.RESOLVED,
+                    **scope, "status": AlertStatusEnum.RESOLVED,
                     "resolution_type": AlertResolutionTypeEnum.MANUAL,
                     "resolved_at": {"$gte": local_midnight},
                 }
@@ -432,6 +461,7 @@ async def get_stats():
 @router.get("/stream", summary="订阅告警领域事件流")
 async def stream_alerts(
     request: Request,
+    user: UserModel = Depends(get_current_user),
     after_id: str | None = Query(default=None),
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
 ):
@@ -488,10 +518,29 @@ async def stream_alerts(
             if not messages:
                 yield ": keep-alive\n\n"
                 continue
+            # 长连接不能一直沿用建连时的用户组，撤权后不再下发账号事件。
+            current = await UserModel.find_one({"_id": user.id, "enabled": True, "is_deleted": False})
+            if (not current or current.credential_version != user.credential_version
+                    or (current.expired_at and as_utc(current.expired_at) <= datetime.now(timezone.utc))
+                    or not await has_backend_permissions(current, ["operation:alert:instance:read"])):
+                return
+            allow_accounts = await account_alert_access(current)
             for stream_id, fields in messages:
                 cursor = stream_id
                 event_name = fields.get("event") or "message"
                 data = fields.get("data") or "{}"
+                if not allow_accounts:
+                    try:
+                        payload = json.loads(data)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    resource = payload.get("data")
+                    if payload.get("source_key") == ACCOUNT_SOURCE or (
+                        isinstance(resource, dict) and resource.get("source_key") == ACCOUNT_SOURCE
+                    ):
+                        continue
                 yield f"id: {stream_id}\nevent: {event_name}\ndata: {data}\n\n"
 
     return StreamingResponse(

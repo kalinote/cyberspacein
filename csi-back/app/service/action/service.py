@@ -12,6 +12,8 @@ from beanie.operators import In
 from beanie.exceptions import CollectionWasNotInitialized
 from pymongo.errors import DuplicateKeyError
 from app.core.config import settings
+from app.core.exceptions import ApiException
+from app.service.action.account.runtime import freeze_accounts
 from app.models.action.action import ActionConfigIOModel, ActionInstanceModel, ActionInstanceNodeModel
 from app.models.action.component_run import ComponentRunModel
 from app.models.action.node_execution import ActionNodeExecutionModel
@@ -678,6 +680,11 @@ class ActionInstanceService:
                 logger.error(f"行动实例初始化失败，蓝图编译错误: {exc}")
                 return False, f"蓝图编译失败: {exc}"
         
+        try:
+            await freeze_accounts(execution_plan, initiator_user_id)
+        except (ApiException, ValueError):
+            return False, "采集账号绑定或授权已失效，请核对执行人、账号和目标"
+
         param_required_map: dict[str, bool] = {}
         template_bindings: dict[str, dict[str, str]] = {}
         

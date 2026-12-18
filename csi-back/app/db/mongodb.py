@@ -38,6 +38,8 @@ async def init_mongodb():
     logger.info(f"已连接到MongoDB数据库: {settings.MONGODB_DB_NAME}")
     
     from app.models import get_all_models
+    from app.models.action.accounts import check_identity_index
+    await check_identity_index(mongodb_db)
     await init_beanie(
         database=mongodb_db,
         document_models=get_all_models()

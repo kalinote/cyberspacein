@@ -1,5 +1,29 @@
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class SDKAccountReadRequest(BaseModel):
+    """账号和授权范围只能由服务端从执行计划中读取。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    site: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
+    attempt: int = Field(ge=1)
+
+
+class SDKAccountReportRequest(SDKAccountReadRequest):
+    """仅接受本轮的结构化事实，禁止提交账号 ID、认证材料或任意补丁。"""
+
+    event_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    observed_at_us: int = Field(gt=0, le=9_007_199_254_740_991)
+    status: Literal["expired", "risk", "captcha", "banned", "limited", "proxy", "denied", "success"]
+    retry_after: int | None = Field(default=None, ge=1, le=31536000)
+
+    @model_validator(mode="after")
+    def validate_wait(self):
+        """仅限流反馈允许并要求等待时间。"""
+        if (self.status == "limited") != (self.retry_after is not None):
+            raise ValueError("限流反馈必须提供等待时间，其他状态不得提供")
+        return self
 
 
 class SDKResultRequest(BaseModel):
@@ -32,6 +56,8 @@ class SDKComponentInitResponse(BaseModel):
     component_run_id: str
     component_id: str
     attempt: int
+    account_access: bool = False
+    account_feedback: bool = False
     config: dict[str, Any] = Field(default_factory=dict)
     inputs: dict[str, Any] = Field(default_factory=dict)
     outputs: dict[str, Any] = Field(default_factory=dict)

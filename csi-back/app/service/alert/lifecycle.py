@@ -170,6 +170,7 @@ class AlertLifecycleService:
             payload={
                 "event_id": event.id,
                 "occurred_at": event.created_at.isoformat(),
+                "source_key": alert.source_key,
             },
         )
         return event

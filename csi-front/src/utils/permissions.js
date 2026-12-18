@@ -135,6 +135,11 @@ export const PERM = Object.freeze({
         listRead: 'operation:action:account-list:read',
         detailRead: 'operation:action:account-detail:read',
         secretRead: 'operation:action:account-secret:read',
+        use: 'operation:action:account-use:execute',
+        authenticate: 'operation:action:account-authenticate:execute',
+        logout: 'operation:action:account-logout:execute',
+        state: 'operation:action:account-state:execute',
+        authorize: 'operation:action:account-authorize:execute',
         create: 'operation:action:account:create',
         update: 'operation:action:account:update',
         delete: 'operation:action:account:delete'

@@ -1,4 +1,5 @@
 import { PERM } from '../../../../utils/permissions.js'
+import { accountDraft, accountPayload } from '../../../../utils/action/collectionAccount.js'
 
 export const RESOURCE_PERMISSIONS = {
   nodes: { page: PERM.pages.action.resource.nodes, read: PERM.operations.action.node.read, create: PERM.operations.action.node.create, update: PERM.operations.action.node.update, delete: PERM.operations.action.node.delete },
@@ -15,12 +16,8 @@ export const RESOURCE_PERMISSIONS = {
  * @returns {object} 不会修改原详情的表单草稿。
  */
 export function makeResourceDraft(kind, data = {}) {
+  if (kind === 'accounts') return accountDraft(data)
   const copy = JSON.parse(JSON.stringify(data))
-  if (kind === 'accounts') return {
-    platform_id: copy.platform_id || '', account_name: copy.account_name || '',
-    credentials: { username: '', password: '', phone: '', email: '', ...copy.credentials },
-    rate_limit: { strategy: copy.rate_limit?.strategy || 'none', max_requests: copy.rate_limit?.max_requests ?? 0 },
-  }
   if (kind === 'nodeHandles') return {
     handle_name: '', type: '', label: '', color: '#409EFF', custom_style: {}, other_compatible_interfaces: [], ...copy,
   }
@@ -41,6 +38,7 @@ export function makeResourceDraft(kind, data = {}) {
 export function validateResourceDraft(kind, draft) {
   if (kind === 'accounts') {
     if (!draft.platform_id || !draft.account_name.trim()) return { step: 0, message: '请选择平台并填写账号别名' }
+    if (draft.rate_limit.strategy !== 'none' && !(draft.rate_limit.max_requests > 0)) return { step: 2, message: '请填写大于零的最大请求数' }
     return null
   }
   if (kind === 'nodeHandles') {
@@ -65,12 +63,8 @@ export function validateResourceDraft(kind, draft) {
  * @param {object} draft 表单草稿。
  * @returns {object} 创建或更新接口的字段。
  */
-export function resourcePayload(kind, draft) {
-  if (kind === 'accounts') return {
-    platform_id: draft.platform_id, account_name: draft.account_name,
-    credentials: Object.fromEntries(['username', 'password', 'phone', 'email'].filter(key => draft.credentials[key]).map(key => [key, draft.credentials[key]])),
-    rate_limit: draft.rate_limit.strategy && draft.rate_limit.strategy !== 'none' ? { strategy: draft.rate_limit.strategy, max_requests: draft.rate_limit.max_requests ?? 0 } : {},
-  }
+export function resourcePayload(kind, draft, interactive = false) {
+  if (kind === 'accounts') return accountPayload(draft, interactive)
   if (kind === 'nodeHandles') return {
     handle_name: draft.handle_name, type: draft.type, label: draft.label,
     ...(draft.color ? { color: draft.color } : {}),

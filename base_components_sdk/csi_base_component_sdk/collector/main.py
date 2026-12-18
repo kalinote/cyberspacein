@@ -53,7 +53,11 @@ def _collect_site(ctx, name, folder, options, resource, offline, events, stop):
         samples = (ctx.config.get("samples") or {}).get(name, {}) if offline else None
         if offline and not isinstance(samples, dict):
             raise ValueError("离线站点样本必须是对象")
-        site = CollectorContext(manifest, options, resource, check, samples)
+        site = CollectorContext(
+            manifest, options, resource, check, samples,
+            account_reader=getattr(ctx, "_account_reader", None),
+            account_reporter=getattr(ctx, "_account_reporter", None),
+        )
         if manifest["runtime"] == "rules":
             from .rules import collect_articles, validate_rules
 

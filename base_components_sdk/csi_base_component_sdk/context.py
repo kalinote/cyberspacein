@@ -4,7 +4,7 @@ import logging
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from .rabbitmq import RabbitMQClient
 
@@ -82,6 +82,8 @@ class ComponentContext:
         repr=False,
     )
     _signal_report_failure_count: int = field(default=0, repr=False)
+    _account_reader: Callable[[str], dict[str, Any]] | None = field(default=None, repr=False)
+    _account_reporter: Callable[[str, str, int | None], dict[str, Any]] | None = field(default=None, repr=False)
 
     def get_config(self, key: str, default: Any = None) -> Any:
         value = self.config.get(key, default)

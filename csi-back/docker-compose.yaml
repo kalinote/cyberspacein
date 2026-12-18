@@ -77,7 +77,7 @@ services:
     healthcheck:
       test: ["CMD", "python", "-m", "app.scheduler", "healthcheck"]
       interval: 10s
-      timeout: 5s
+      timeout: 15s
       retries: 3
       start_period: 10s
     restart: unless-stopped
@@ -95,7 +95,7 @@ services:
     healthcheck:
       test: ["CMD", "python", "-m", "app.alert_worker", "healthcheck"]
       interval: 10s
-      timeout: 5s
+      timeout: 15s
       retries: 3
       start_period: 10s
     restart: unless-stopped

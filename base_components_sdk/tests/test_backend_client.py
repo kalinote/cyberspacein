@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import logging
 import threading
+
+import pytest
+import requests
 from unittest.mock import MagicMock
 
 from csi_base_component_sdk.backend_client import BackendClient
@@ -25,6 +28,49 @@ def test_backend_client_suppresses_internal_http_debug_logs() -> None:
             client.close()
         for logger, level in zip(loggers, original_levels):
             logger.setLevel(level)
+
+
+def test_account_read_is_scoped_to_current_run(monkeypatch) -> None:
+    """组件只提交站点和执行轮次，不能指定账号或目标。"""
+    client = BackendClient("http://localhost:8000/api/v1", "run")
+    request = MagicMock(return_value={"items": []})
+    monkeypatch.setattr(client, "_request", request)
+    try:
+        client.attempt = 3
+        client.set_token("component-token")
+        assert client.read_account("news") == {"items": []}
+        request.assert_called_once_with(
+            "POST", "account/read", json={"site": "news", "attempt": 3},
+            timeout=60, allow_redirects=False,
+        )
+    finally:
+        client.close()
+
+
+def test_feedback_retries_same_event_and_rejects_untrusted_values(monkeypatch):
+    """丢失回包时重试同一事件，拒绝任意状态和非法等待时间。"""
+    client = BackendClient("http://localhost:8000/api/v1", "run")
+    request = MagicMock(side_effect=[requests.Timeout(), {"applied": False}])
+    monkeypatch.setattr(client, "_request", request)
+    try:
+        with pytest.raises(RuntimeError):
+            client.report_account_status("news", "risk")
+        client.attempt = 2
+        client.set_token("test")
+        for status, delay in (("limited", 0), ("limited", None), ("limited", True),
+                              ("limited", 31536001), ("risk", 60), ("ACTIVE", None)):
+            with pytest.raises(ValueError):
+                client.report_account_status("news", status, delay)
+        assert not request.called
+        assert client.report_account_status("news", "limited", 600) == {"applied": False}
+        first, second = request.call_args_list
+        assert first == second and first.args == ("POST", "account/report")
+        body = first.kwargs["json"]
+        assert set(body) == {"site", "status", "attempt", "retry_after", "observed_at_us", "event_id"}
+        assert body["site"] == "news" and body["attempt"] == 2 and body["retry_after"] == 600
+        assert len(body["event_id"]) == 32 and first.kwargs["allow_redirects"] is False
+    finally:
+        client.close()
 
 
 def test_initialize_requests_component_context(monkeypatch) -> None:

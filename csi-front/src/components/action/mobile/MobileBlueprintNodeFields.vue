@@ -5,12 +5,16 @@
       <summary>{{ group.label }} <span>{{ group.inputs.filter(input => input.type !== 'comment').length }} 项</span></summary>
       <div class="node-field-group-content"><InputRenderer v-for="input in group.inputs" :key="`${node.id}:${input.id}`" :input-config="input" :model-value="node.data?.[input.id]" :node-id="node.id" :disabled="disabled" @update:model-value="changeField(input.id, $event)" /></div>
     </details>
+    <AccountBindingSelector v-if="node.data?.config?.related_components?.includes(COLLECTOR_COMPONENT_ID)"
+      :data="node.data" :disabled="disabled" mobile @change="emit('field-change', { inputId: 'accountBinding', value: $event })" />
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
 import InputRenderer from '@/components/action/nodes/components/InputRenderer.vue'
+import AccountBindingSelector from '@/components/action/accounts/AccountBindingSelector.vue'
+import { COLLECTOR_COMPONENT_ID } from '@/utils/action/collectionAccount'
 const props = defineProps({ node: { type: Object, required: true }, disabled: { type: Boolean, default: false } })
 const emit = defineEmits(['field-change'])
 const visibleInputs = computed(() => (props.node?.data?.config?.inputs || []).filter(input => !input.custom_props?.hide_when_boundary_bound || !props.node?.data?.boundaryBinding))

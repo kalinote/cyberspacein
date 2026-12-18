@@ -284,6 +284,8 @@ def run_component(args: argparse.Namespace) -> int:
                     ]
                 ),
                 _signal_reporter=signal_reporter,
+                _account_reader=backend.read_account if init_data.get("account_access") else None,
+                _account_reporter=backend.report_account_status if init_data.get("account_feedback") else None,
             )
         else:
             context = _local_context(

@@ -81,7 +81,7 @@
                 <el-option v-for="item in severityOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
               <el-select v-model="instanceFilters.sourceKey" clearable placeholder="全部模块" style="width: 170px" @change="searchInstances">
-                <el-option v-for="source in sources" :key="source.source_key" :label="source.module_name" :value="source.source_key" />
+                <el-option v-for="source in sources" :key="source.source_key" :label="sourceName(source.source_key)" :value="source.source_key" />
               </el-select>
             </div>
 
@@ -195,7 +195,7 @@
                   @clear="searchRules"
                 />
                 <el-select v-model="ruleFilters.sourceKey" clearable placeholder="全部模块" style="width: 170px" @change="searchRules">
-                  <el-option v-for="source in sources" :key="source.source_key" :label="source.module_name" :value="source.source_key" />
+                  <el-option v-for="source in sources" :key="source.source_key" :label="sourceName(source.source_key)" :value="source.source_key" />
                 </el-select>
                 <el-select v-model="ruleFilters.enabled" clearable placeholder="全部状态" style="width: 130px" @change="searchRules">
                   <el-option label="已启用" :value="true" />
@@ -301,7 +301,7 @@
               <article v-for="source in sources" :key="source.source_key" class="rounded-xl border border-slate-200 p-5">
                 <div class="mb-4 flex items-start justify-between">
                   <div>
-                    <h3 class="font-semibold text-slate-900">{{ source.module_name }}</h3>
+                    <h3 class="font-semibold text-slate-900">{{ sourceName(source.source_key) }}</h3>
                     <p class="mt-1 text-sm text-slate-500">{{ source.resource_name }} · {{ source.source_key }}</p>
                   </div>
                   <el-tag type="success">已注册 · v{{ source.schema_version }}</el-tag>
@@ -334,11 +334,11 @@
         <template v-if="filterPanel === 'instances'">
           <el-form-item label="处理状态"><el-select v-model="instanceFilterDraft.status" clearable placeholder="全部状态" class="w-full"><el-option label="告警中" value="firing" /><el-option label="已确认" value="acknowledged" /><el-option label="已解决" value="resolved" /></el-select></el-form-item>
           <el-form-item label="异常等级"><el-select v-model="instanceFilterDraft.severity" clearable placeholder="全部等级" class="w-full"><el-option v-for="item in severityOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item>
-          <el-form-item label="所属模块"><el-select v-model="instanceFilterDraft.sourceKey" clearable placeholder="全部模块" class="w-full"><el-option v-for="source in sources" :key="source.source_key" :label="source.module_name" :value="source.source_key" /></el-select></el-form-item>
+          <el-form-item label="所属模块"><el-select v-model="instanceFilterDraft.sourceKey" clearable placeholder="全部模块" class="w-full"><el-option v-for="source in sources" :key="source.source_key" :label="sourceName(source.source_key)" :value="source.source_key" /></el-select></el-form-item>
         </template>
         <template v-else>
           <el-form-item label="规则状态"><el-select v-model="ruleFilterDraft.enabled" clearable placeholder="全部状态" class="w-full"><el-option label="已启用" :value="true" /><el-option label="已停用" :value="false" /></el-select></el-form-item>
-          <el-form-item label="所属模块"><el-select v-model="ruleFilterDraft.sourceKey" clearable placeholder="全部模块" class="w-full"><el-option v-for="source in sources" :key="source.source_key" :label="source.module_name" :value="source.source_key" /></el-select></el-form-item>
+          <el-form-item label="所属模块"><el-select v-model="ruleFilterDraft.sourceKey" clearable placeholder="全部模块" class="w-full"><el-option v-for="source in sources" :key="source.source_key" :label="sourceName(source.source_key)" :value="source.source_key" /></el-select></el-form-item>
         </template>
       </el-form>
       <template #footer><div class="mobile-alert-filter-actions"><el-button @click="filterPanel === 'instances' ? Object.assign(instanceFilterDraft, { status: '', severity: '', sourceKey: '' }) : Object.assign(ruleFilterDraft, { enabled: '', sourceKey: '' })">重置筛选</el-button><el-button type="primary" @click="filterPanel === 'instances' ? (Object.assign(instanceFilters, instanceFilterDraft), searchInstances()) : (Object.assign(ruleFilters, ruleFilterDraft), searchRules()); filterPanel = ''">查看结果</el-button></div></template>
@@ -725,7 +725,9 @@ function formatTime(value) {
 }
 
 function sourceName(sourceKey) {
-  return sources.value.find(item => item.source_key === sourceKey)?.module_name || sourceKey
+  const source = sources.value.find(item => item.source_key === sourceKey)
+  if (sourceKey === 'action.account') return '行动系统 / 采集账号'
+  return source?.module_name || sourceKey
 }
 
 function fieldDescriptor(sourceKey, fieldKey) {
@@ -862,6 +864,17 @@ function handleTabChange(name) {
 }
 
 function openResource(row) {
+  if (row.source_key === 'action.account') {
+    const permissions = PERM.operations.action.account
+    const page = PERM.pages.action.resource
+    if (![permissions.detailRead, permissions.listRead, page.access, page.accounts.access, page.accounts.visible].every(code => hasPerm(code))) {
+      ElMessage.warning('暂无采集账号页面或详情权限')
+      return
+    }
+    if (!/^[\w.-]{1,128}$/.test(row.resource_id || '')) return
+    router.push({ path: '/action/resource-config', query: { tab: 'accounts', account_id: row.resource_id } })
+    return
+  }
   if (row.resource_url?.startsWith('/') && !row.resource_url.startsWith('//')) router.push(row.resource_url)
 }
 

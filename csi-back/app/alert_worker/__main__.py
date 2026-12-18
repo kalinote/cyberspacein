@@ -13,6 +13,7 @@ from app.db.mongodb import close_mongodb, init_mongodb
 from app.db.redis import close_redis, init_redis
 from app.service.alert_source_bootstrap import register_builtin_alert_sources
 from app.service.alert.worker import AlertWorkerService
+from app.service.action.account.alerts import ensure_account_rules, retry_observations
 
 logger = logger.bind(name=__name__)
 
@@ -22,6 +23,7 @@ async def run_worker() -> None:
     await init_mongodb()
     await init_redis()
     register_builtin_alert_sources()
+    await ensure_account_rules()
     worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
     worker = AlertWorkerService(worker_id)
     stop_event = asyncio.Event()
@@ -31,6 +33,7 @@ async def run_worker() -> None:
             loop.add_signal_handler(signum, stop_event.set)
     tasks = [
         asyncio.create_task(worker.observation_loop(stop_event)),
+        asyncio.create_task(retry_observations(stop_event)),
         asyncio.create_task(worker.rule_loop(stop_event)),
         asyncio.create_task(worker.outbox_loop(stop_event)),
         asyncio.create_task(worker.heartbeat_loop(stop_event)),

@@ -97,6 +97,8 @@
                 :disabled="disabled"
                 :node-id="id"
             />
+            <AccountBindingSelector v-if="nodeConfig.related_components?.includes(COLLECTOR_COMPONENT_ID) && showHandle"
+                :data="data" :disabled="disabled" @change="updateInputValue('accountBinding', $event)" />
         </div>
     </div>
 </template>
@@ -106,6 +108,8 @@ import { computed, inject } from 'vue'
 import { Icon } from '@iconify/vue'
 import { ACTION_STATUS } from '@/utils/action'
 import { useVueFlow } from '@vue-flow/core'
+import AccountBindingSelector from '@/components/action/accounts/AccountBindingSelector.vue'
+import { COLLECTOR_COMPONENT_ID } from '@/utils/action/collectionAccount'
 import HandleRenderer from './components/HandleRenderer.vue'
 import InputRenderer from './components/InputRenderer.vue'
 import BoundaryBindingAnchor from './components/BoundaryBindingAnchor.vue'

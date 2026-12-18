@@ -4,6 +4,7 @@ import test from 'node:test'
 import * as Vue from 'vue'
 import { babelParse, compileScript, compileTemplate, parse } from 'vue/compiler-sfc'
 import { PERM } from '../src/utils/permissions.js'
+import * as accountData from '../src/utils/action/collectionAccount.js'
 import * as resourceData from '../src/components/action/mobile/resources/mobileResourceData.js'
 import * as formatters from '../src/utils/action/formatters.js'
 import { ACTION_STATUS } from '../src/utils/action/status.js'
@@ -25,6 +26,10 @@ function mount(t, name = 'MobileActionResources', options = {}) {
   const hooks = [], events = [], notices = []
   const imports = {
     vue: { ...Vue, onMounted() {}, onBeforeUnmount: callback => hooks.push(callback) },
+    'vue-router': { useRoute: () => options.route || { path: '/action/resource-config', query: {} } },
+    '@/utils/action/collectionAccount': accountData,
+    '@/stores/auth': { getAuthState: () => ({ user: { uuid: 'test-user' } }) },
+    '@/api/system': { systemApi: { getUsers: async () => ({ data: { items: [], total_pages: 0 } }) } },
     '@iconify/vue': { Icon: {} },
     'element-plus': { ElMessage: { success: text => notices.push(text), error: text => notices.push(text) } },
     '@/composables/useMobileViewport': { useMobileViewport: () => ({ isMobile: Vue.ref(true) }) },
@@ -60,6 +65,96 @@ function mount(t, name = 'MobileActionResources', options = {}) {
   return { state, props, denied, hooks, events, notices, render: () => render({}, [], props, Vue.proxyRefs(state)) }
 }
 
+test('电脑端与移动端的直接采集授权固定站点，人工恢复绑定当前版本', async t => {
+  for (const mobile of [false, true]) {
+    const calls = []
+    const { state, render } = mount(t, 'AccountOperations', {
+      componentPath: 'components/action/accounts/AccountOperations.vue',
+      props: { account: { id: 'direct', enabled: true, feedback_site: 'news', operations: ['report_status'], revision: 3, can_confirm_recovery: true }, mobile },
+      api: {
+        getAccountGrants: async () => ({ data: { auth_version: 2, grants: [] } }),
+        accountAuth: async (...args) => { calls.push(args); return { data: {} } },
+      },
+    })
+    await state.editGrants()
+    state.addGrant()
+    assert.deepEqual({ ...state.grants.value[0] }, { user_id: 'test-user', target: 'news', operation: 'report_status' })
+    assert.ok(render())
+    await state.back()
+    await state.decide('confirm-recovery')
+    await state.submit()
+    assert.deepEqual(calls, [['direct', 'confirm-recovery', { revision: 3, verified: true }]])
+  }
+})
+
+test('采集账号身份验证逐步提交并在返回时按当前挑战撤销', async t => {
+  const calls = []
+  const { state, render } = mount(t, 'AccountOperations', {
+    componentPath: 'components/action/accounts/AccountOperations.vue',
+    props: { account: { id: 'managed', enabled: true, can_authenticate: true, login_state: 'unbound' }, mobile: true },
+    api: { accountAuth: async (id, action, payload) => {
+      calls.push({ id, action, payload })
+      return { data: { challenge_id: action === 'start' ? 'first' : 'second', step: action === 'start' ? 'code' : 'confirm' } }
+    } },
+  })
+  state.enter('start')
+  state.identifier.value = 'account'
+  state.password.value = 'secret'
+  await state.submit()
+  assert.equal(state.mode.value, 'code')
+  assert.equal(state.password.value, '')
+  assert.equal(state.identifier.value, '')
+  state.value.value = '123456'
+  await state.submit()
+  assert.equal(state.value.value, '')
+  assert.equal(state.mode.value, 'confirm')
+  assert.ok(render())
+  await state.back()
+  assert.equal(state.challenge.value, null)
+  assert.deepEqual(calls[1].payload, { challenge_id: 'first', value: '123456' })
+  assert.deepEqual(calls[2], { id: 'managed', action: 'cancel', payload: { challenge_id: 'second' } })
+})
+
+test('授权编辑使用当前用户 UUID，失去授权管理权限立即清空草稿', async t => {
+  const { state, denied } = mount(t, 'AccountOperations', {
+    componentPath: 'components/action/accounts/AccountOperations.vue',
+    props: { account: { id: 'managed', enabled: true, identity_bound: true, operations: ['read'] } },
+    api: { getAccountGrants: async () => ({ data: { auth_version: 8, grants: [] } }) },
+  })
+  await state.editGrants()
+  state.addGrant()
+  assert.equal(state.grants.value[0].user_id, 'test-user')
+  assert.equal(state.grantVersion.value, 8)
+  denied.value = [PERM.operations.action.account.authorize]
+  await Vue.nextTick()
+  await Vue.nextTick()
+  assert.equal(state.mode.value, 'overview')
+  assert.deepEqual(state.grants.value, [])
+})
+
+test('蓝图仅查询单站点授权，绑定不携带会话、用户或账号详情', async t => {
+  const data = { config: { related_components: [accountData.COLLECTOR_COMPONENT_ID], inputs: [{ id: 'sites', name: 'platforms' }] }, sites: ['news'] }
+  let reads = 0
+  const { state, props, events, denied } = mount(t, 'AccountBindingSelector', {
+    componentPath: 'components/action/accounts/AccountBindingSelector.vue', props: { data },
+    api: { getAvailableAccounts: async site => {
+      reads++
+      assert.equal(site, 'news')
+      return { data: [{ id: 'account', account_name: '本地测试', scopes: [{ target: 'feed', operation: 'read' }] }] }
+    } },
+  })
+  await Vue.nextTick()
+  state.choose(state.choices.value[0])
+  assert.deepEqual(events[0], ['change', { account_id: 'account', account_target: 'feed', account_operation: 'read' }])
+  props.data.sites = ['news', 'other']
+  await Vue.nextTick()
+  assert.deepEqual(state.choices.value, [])
+  denied.value = [PERM.operations.action.account.use]
+  props.data.sites = 'other'
+  await Vue.nextTick()
+  assert.equal(reads, 1)
+})
+
 test('节点表单完整校验隐藏分组，序列化沿用桌面注释输入和组件超时语义', () => {
   const draft = resourceData.makeResourceDraft('nodes')
   assert.equal(resourceData.validateResourceDraft('nodes', draft).step, 0)
@@ -86,7 +181,12 @@ test('账号与接口载荷保留现有字段规则，编辑草稿不污染详�
   const draft = resourceData.makeResourceDraft('accounts', source)
   draft.credentials.username = '改名'
   assert.equal(source.credentials.username, 'name')
-  assert.deepEqual(resourceData.resourcePayload('accounts', draft), { platform_id: 'platform', account_name: '账号', credentials: { username: '改名', password: 'secret', email: 'a@example.com' }, rate_limit: {} })
+  assert.equal(draft.credentials.password, '')
+  assert.deepEqual(resourceData.resourcePayload('accounts', draft), {
+    platform_id: 'platform', account_name: '账号', credentials: { username: '改名', email: 'a@example.com' },
+    rate_limit: { strategy: 'none', cooldown_seconds: 0 }, environment: { proxy: null },
+  })
+  assert.equal(resourceData.resourcePayload('accounts', draft, true).credentials, undefined)
   const handle = resourceData.makeResourceDraft('nodeHandles')
   handle.handle_name = 'bad-name'
   assert.ok(resourceData.validateResourceDraft('nodeHandles', handle))

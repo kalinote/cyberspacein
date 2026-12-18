@@ -39,6 +39,10 @@
           <h2 class="text-xl font-bold text-gray-900">{{ currentTabLabel }}</h2>
         </div>
         <div class="flex items-center gap-3">
+          <el-select v-if="activeTab === 'accounts'" v-model="accountFilterPlatformId" clearable filterable
+            placeholder="全部平台" aria-label="筛选采集平台" style="width: 160px" @change="handleAccountPageChange(1)">
+            <el-option v-for="p in platformOptions" :key="p.id" :label="p.name" :value="p.id" />
+          </el-select>
           <el-input
             v-model="searchKeyword"
             placeholder="搜索资源..."
@@ -364,6 +368,14 @@
                         <span class="text-sm text-gray-500">
                           {{ getPlatformName(account.platform_id) }}
                         </span>
+                        <el-tag v-if="account.enabled === false" type="info" size="small">已停用</el-tag>
+                        <el-tag v-if="account.active_alerts" size="small" type="danger">{{ account.active_alerts }} 条活动告警</el-tag>
+                      </div>
+                      <div class="mb-2 flex flex-wrap gap-3 text-sm text-slate-600">
+                        <span>{{ loginStates[account.login_state] || '未登录' }}</span>
+                        <span>{{ account.is_busy ? '使用中' : '空闲' }}</span>
+                        <span v-if="account.retry_at" class="text-amber-700">最早重试 {{ formatDateTime(account.retry_at) }}</span>
+                        <span v-if="account.last_checked_at">最近核验 {{ formatDateTime(account.last_checked_at) }}</span>
                       </div>
                       <div class="flex items-center gap-6 text-sm flex-wrap">
                         <div class="flex items-center gap-2">
@@ -384,9 +396,9 @@
                       <template #icon>
                         <Icon icon="mdi:eye" />
                       </template>
-                      查看
+                      详情与管理
                     </el-button>
-                    <el-button v-if="hasPerm(PERM.operations.action.account.update)" type="primary" link @click="handleEditAccount(account)">
+                    <el-button v-if="hasPerm(PERM.operations.action.account.update) && hasPerm(PERM.operations.action.account.detailRead)" type="primary" link @click="handleEditAccount(account)">
                       <template #icon>
                         <Icon icon="mdi:pencil" />
                       </template>
@@ -996,9 +1008,9 @@
       @open="handleAccountDialogOpen"
       @closed="handleAccountDialogClosed"
     >
-      <div v-loading="accountDialogMode === 'edit' && accountFormLoading" :element-loading-text="'加载中...'" class="min-h-30">
+      <div v-loading="accountFormLoading" :element-loading-text="'加载中...'" class="min-h-30">
         <el-form
-          v-show="!(accountDialogMode === 'edit' && accountFormLoading)"
+          v-show="!accountFormLoading"
           ref="accountFormRef"
           :model="accountFormData"
           :rules="accountFormRules"
@@ -1024,17 +1036,23 @@
           <el-form-item label="账号别名" prop="account_name">
             <el-input v-model="accountFormData.account_name" placeholder="内部展示用的账号别名" />
           </el-form-item>
-          <el-form-item label="用户名">
-            <el-input v-model="accountFormData.credentials.username" placeholder="选填" />
-          </el-form-item>
-          <el-form-item label="密码">
-            <el-input v-model="accountFormData.credentials.password" type="password" placeholder="选填，加密存储" show-password />
-          </el-form-item>
-          <el-form-item label="手机号">
-            <el-input v-model="accountFormData.credentials.phone" placeholder="选填" />
-          </el-form-item>
-          <el-form-item label="邮箱">
-            <el-input v-model="accountFormData.credentials.email" placeholder="选填" />
+          <el-alert v-if="interactiveAccount" title="保存账号后，在详情中登录平台并配置目标授权。" type="info" :closable="false" class="mb-4" />
+          <template v-else>
+            <el-form-item label="用户名">
+              <el-input v-model="accountFormData.credentials.username" placeholder="选填" />
+            </el-form-item>
+            <el-form-item label="密码">
+              <el-input v-model="accountFormData.credentials.password" type="password" autocomplete="new-password" placeholder="留空保留原密码" show-password />
+            </el-form-item>
+            <el-form-item label="手机号">
+              <el-input v-model="accountFormData.credentials.phone" placeholder="选填" />
+            </el-form-item>
+            <el-form-item label="邮箱">
+              <el-input v-model="accountFormData.credentials.email" placeholder="选填" />
+            </el-form-item>
+          </template>
+          <el-form-item label="受管代理 ID">
+            <el-input v-model.trim="accountFormData.environment.proxy" maxlength="128" placeholder="选填，仅填代理 ID" />
           </el-form-item>
           <el-form-item label="频率策略">
             <el-select v-model="accountFormData.rate_limit.strategy" placeholder="选填" class="w-full">
@@ -1045,7 +1063,10 @@
             </el-select>
           </el-form-item>
           <el-form-item v-if="accountFormData.rate_limit.strategy && accountFormData.rate_limit.strategy !== 'none'" label="最大请求数">
-            <el-input-number v-model="accountFormData.rate_limit.max_requests" :min="0" class="w-full" />
+            <el-input-number v-model="accountFormData.rate_limit.max_requests" :min="1" :precision="0" class="w-full" />
+          </el-form-item>
+          <el-form-item label="冷却秒数">
+            <el-input-number v-model="accountFormData.rate_limit.cooldown_seconds" :min="0" :max="604800" :precision="0" class="w-full" />
           </el-form-item>
         </el-form>
       </div>
@@ -1056,6 +1077,7 @@
             v-if="hasPerm(accountDialogMode === 'edit' ? PERM.operations.action.account.update : PERM.operations.action.account.create)"
             type="primary"
             @click="handleSubmitAccount"
+            :disabled="accountFormLoading"
             :loading="accountSubmitting"
           >确定</el-button>
         </div>
@@ -1065,38 +1087,32 @@
     <!-- 采集账号详情弹窗 -->
     <el-dialog
       v-model="accountDetailDialogVisible"
-      title="采集账号详情"
-      width="640px"
-      @close="accountDetailData = null"
+      :title="accountDetailData?.account_name || '采集账号详情'"
+      width="680px"
+      :close-on-click-modal="!accountEditing"
+      @close="accountDetailData = null; accountEditing = false; detailRequest++"
     >
       <div v-loading="accountDetailLoading" class="min-h-50">
         <template v-if="accountDetailData">
-          <el-descriptions :column="1" border>
+          <AccountOperations :key="accountDetailData.id" :account="accountDetailData"
+            @editing="accountEditing = $event" @changed="refreshAccountDetail" />
+          <el-descriptions v-if="!accountEditing" :column="1" border>
             <el-descriptions-item label="账号ID">{{ accountDetailData.id }}</el-descriptions-item>
             <el-descriptions-item label="平台">{{ getPlatformName(accountDetailData.platform_id) }}</el-descriptions-item>
-            <el-descriptions-item label="账号别名">{{ accountDetailData.account_name }}</el-descriptions-item>
-            <el-descriptions-item label="状态">
+            <el-descriptions-item label="平台状态">
               <el-tag :type="getAccountStatusTagType(accountDetailData.status)" size="small">
                 {{ getAccountStatusText(accountDetailData.status) }}
               </el-tag>
-              <span v-if="accountDetailData.status_reason" class="text-gray-500 text-sm ml-2">{{ accountDetailData.status_reason }}</span>
             </el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ formatDateTime(accountDetailData.created_at, { defaultValue: '-' }) }}</el-descriptions-item>
             <el-descriptions-item label="更新时间">{{ formatDateTime(accountDetailData.updated_at, { defaultValue: '-' }) }}</el-descriptions-item>
           </el-descriptions>
-          <template v-if="accountDetailData.credentials && Object.keys(accountDetailData.credentials).length">
+          <template v-if="!accountEditing && (accountDetailData.credentials?.username || accountDetailData.credentials?.phone || accountDetailData.credentials?.email)">
             <el-divider content-position="left">登录凭证</el-divider>
             <el-descriptions :column="1" border>
               <el-descriptions-item v-if="accountDetailData.credentials.username" label="用户名">{{ accountDetailData.credentials.username }}</el-descriptions-item>
               <el-descriptions-item v-if="accountDetailData.credentials.phone" label="手机号">{{ accountDetailData.credentials.phone }}</el-descriptions-item>
               <el-descriptions-item v-if="accountDetailData.credentials.email" label="邮箱">{{ accountDetailData.credentials.email }}</el-descriptions-item>
-            </el-descriptions>
-          </template>
-          <template v-if="accountDetailData.rate_limit && accountDetailData.rate_limit.strategy && accountDetailData.rate_limit.strategy !== 'none'">
-            <el-divider content-position="left">频率限制</el-divider>
-            <el-descriptions :column="1" border>
-              <el-descriptions-item label="策略">{{ accountDetailData.rate_limit.strategy }}</el-descriptions-item>
-              <el-descriptions-item label="最大请求数">{{ accountDetailData.rate_limit.max_requests ?? '-' }}</el-descriptions-item>
             </el-descriptions>
           </template>
         </template>
@@ -1106,7 +1122,10 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onDeactivated, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onDeactivated, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import AccountOperations from '@/components/action/accounts/AccountOperations.vue'
+import { accountDraft, accountPayload, impactSummary, loginStates } from '@/utils/action/collectionAccount'
 import { Icon } from '@iconify/vue'
 import ConfigCenterLayout from '@/components/layout/ConfigCenterLayout.vue'
 import { findNavItemByKey } from '@/utils/configCenterNav'
@@ -1129,6 +1148,7 @@ import { useMobileViewport } from '@/composables/useMobileViewport'
 import MobileActionResources from '@/components/action/mobile/resources/MobileActionResources.vue'
 
 const { isMobile } = useMobileViewport()
+const route = useRoute()
 const mobileResources = ref(null)
 const mobileResourceOverlayOpen = ref(false)
 const mobileResourceRevision = ref(0)
@@ -1261,12 +1281,11 @@ const currentAccountId = ref(null)
 const accountFormRef = ref(null)
 const accountFormLoading = ref(false)
 const accountSubmitting = ref(false)
-const accountFormData = ref({
-  platform_id: '',
-  account_name: '',
-  credentials: { username: '', password: '', phone: '', email: '', two_fa_secret: '', extra_fields: {} },
-  rate_limit: { strategy: 'none', max_requests: 0 }
-})
+const accountFormData = ref(accountDraft())
+const accountProviders = ref([])
+const interactiveAccount = computed(() => accountProviders.value.some(item => item.platform_id === accountFormData.value.platform_id))
+const accountEditing = ref(false)
+let detailRequest = 0
 const accountFormRules = {
   platform_id: [{ required: true, message: '请选择平台', trigger: 'change' }],
   account_name: [{ required: true, message: '请输入账号别名', trigger: 'blur' }]
@@ -2125,6 +2144,9 @@ const handleBusy = ref(false)
 onDeactivated(() => {
   componentDetail.value = null
   handleDraft.value = null
+  accountDialogVisible.value = false
+  accountDetailDialogVisible.value = false
+  mobileResources.value?.closeAccount?.()
 })
 
 /** """复制展示属性，避免修改或取消时污染列表。""" */
@@ -2221,7 +2243,18 @@ async function fetchAccountList() {
   }
 }
 
-function handleAccountDialogOpen() {
+async function handleAccountDialogOpen() {
+  accountFormLoading.value = true
+  try {
+    const result = await actionApi.getAccountProviders()
+    if (!accountDialogVisible.value) return
+    accountProviders.value = result.data || []
+  } catch {
+    accountDialogVisible.value = false
+    return
+  } finally {
+    accountFormLoading.value = false
+  }
   if (platformOptions.value.length === 0) {
     fetchPlatformOptions()
   }
@@ -2241,31 +2274,22 @@ function handleAccountDialogClosed() {
 }
 
 function resetAccountForm() {
-  accountFormData.value = {
-    platform_id: '',
-    account_name: '',
-    credentials: { username: '', password: '', phone: '', email: '', two_fa_secret: '', extra_fields: {} },
-    rate_limit: { strategy: 'none', max_requests: 0 }
-  }
+  accountFormData.value = accountDraft()
   accountFormRef.value?.clearValidate()
 }
 
 async function loadAccountForEdit() {
   if (!currentAccountId.value) return
+  const id = currentAccountId.value
   try {
     const res = await actionApi.getAccountDetail(currentAccountId.value)
+    if (!accountDialogVisible.value || id !== currentAccountId.value) return
     if (res.code !== 0 || !res.data) {
       accountFormLoading.value = false
       accountDialogVisible.value = false
       return
     }
-    const d = res.data
-    accountFormData.value = {
-      platform_id: d.platform_id || '',
-      account_name: d.account_name || '',
-      credentials: (d.credentials && typeof d.credentials === 'object') ? { ...d.credentials } : { username: '', password: '', phone: '', email: '', two_fa_secret: '', extra_fields: {} },
-      rate_limit: (d.rate_limit && typeof d.rate_limit === 'object') ? { strategy: d.rate_limit.strategy || 'none', max_requests: d.rate_limit.max_requests ?? 0 } : { strategy: 'none', max_requests: 0 }
-    }
+    accountFormData.value = accountDraft(res.data)
     accountFormRef.value?.clearValidate()
   } catch (e) {
     accountDialogVisible.value = false
@@ -2286,20 +2310,12 @@ async function handleSubmitAccount() {
   try {
     await accountFormRef.value.validate()
     accountSubmitting.value = true
-    const credentials = accountFormData.value.credentials
-    const credPayload = {}
-    if (credentials.username) credPayload.username = credentials.username
-    if (credentials.password) credPayload.password = credentials.password
-    if (credentials.phone) credPayload.phone = credentials.phone
-    if (credentials.email) credPayload.email = credentials.email
-    const payload = {
-      platform_id: accountFormData.value.platform_id,
-      account_name: accountFormData.value.account_name,
-      credentials: credPayload,
-      rate_limit: accountFormData.value.rate_limit.strategy && accountFormData.value.rate_limit.strategy !== 'none'
-        ? { strategy: accountFormData.value.rate_limit.strategy, max_requests: accountFormData.value.rate_limit.max_requests ?? 0 }
-        : {}
+    const config = accountFormData.value.rate_limit
+    if (config.strategy !== 'none' && !(config.max_requests > 0)) {
+      ElMessage.warning('请填写大于零的最大请求数')
+      return
     }
+    const payload = accountPayload(accountFormData.value, interactiveAccount.value)
     if (accountDialogMode.value === 'edit') {
       const res = await actionApi.updateAccount(currentAccountId.value, payload)
       if (res.code === 0) {
@@ -2328,11 +2344,15 @@ async function handleSubmitAccount() {
 }
 
 async function handleViewAccount(account) {
+  if (!hasPerm(PERM.operations.action.account.detailRead)) return
+  const request = ++detailRequest
+  accountEditing.value = false
   accountDetailDialogVisible.value = true
   accountDetailData.value = null
   accountDetailLoading.value = true
   try {
     const res = await actionApi.getAccountDetail(account.id)
+    if (request !== detailRequest || !accountDetailDialogVisible.value || !hasPerm(PERM.operations.action.account.detailRead)) return
     if (res.code === 0 && res.data) {
       accountDetailData.value = res.data
     } else {
@@ -2340,11 +2360,18 @@ async function handleViewAccount(account) {
       accountDetailDialogVisible.value = false
     }
   } catch (e) {
+    if (request !== detailRequest) return
     ElMessage.error(e?.message || '获取详情失败')
     accountDetailDialogVisible.value = false
   } finally {
-    accountDetailLoading.value = false
+    if (request === detailRequest) accountDetailLoading.value = false
   }
+}
+
+/** """操作成功后保持详情打开，同步更新列表中的登录和占用状态。""" */
+function refreshAccountDetail() {
+  if (accountDetailData.value) handleViewAccount(accountDetailData.value)
+  fetchAccountList()
 }
 
 function handleEditAccount(account) {
@@ -2353,8 +2380,14 @@ function handleEditAccount(account) {
   accountDialogVisible.value = true
 }
 
-function handleDeleteAccount(account) {
-  ElMessageBox.confirm(`确定要删除采集账号「${account.account_name}」吗？`, '确认删除', {
+async function handleDeleteAccount(account) {
+  let impact = ''
+  if (hasPerm(PERM.operations.action.account.detailRead)) {
+    try {
+      impact = impactSummary((await actionApi.getAccountImpact(account.id)).data)
+    } catch { return }
+  }
+  ElMessageBox.confirm(`确定要删除采集账号「${account.account_name}」吗？${impact}`, '确认删除', {
     confirmButtonText: '确定删除',
     cancelButtonText: '取消',
     type: 'warning'
@@ -2403,6 +2436,24 @@ watch(resourceTabs, (tabs) => {
   if (current && !current.disabled) return
   activeTab.value = flattened.find(item => !item.disabled)?.key || ''
 }, { immediate: true })
+
+watch(() => [route?.path, route?.query?.tab, route?.query?.account_id], async ([path, tab, id]) => {
+  if (path !== '/action/resource-config' || tab !== 'accounts') return
+  if (!hasPerm(actionTabPermissions.accounts.access) || !hasPerm(actionTabReadPermissions.accounts)) return
+  activeTab.value = 'accounts'
+  if (typeof id !== 'string' || !/^[\w.-]{1,128}$/.test(id) || !hasPerm(PERM.operations.action.account.detailRead)) return
+  await nextTick()
+  if (route.query.account_id !== id) return
+  if (isMobile.value) mobileResources.value?.openDetail({ id })
+  else handleViewAccount({ id })
+}, { immediate: true })
+
+watch(() => hasPerm(PERM.operations.action.account.detailRead), allowed => {
+  if (allowed) return
+  accountDetailDialogVisible.value = false
+  accountDetailData.value = null
+  if (currentAccountId.value) accountDialogVisible.value = false
+})
 
 onMounted(() => {
   if (hasPerm(PERM.operations.action.config.read)) fetchStatistics()

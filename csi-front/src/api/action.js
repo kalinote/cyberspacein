@@ -152,6 +152,30 @@ export const actionApi = {
   getNodeTypeFilter() {
     return request.get('/action/configs/filter/node_type')
   },
+  getAccountProviders() {
+    return request.get('/action/accounts/providers')
+  },
+  getAvailableAccounts(site) {
+    return request.get('/action/accounts/available', { site })
+  },
+  getAccountImpact(id) {
+    return request.get(`/action/accounts/${id}/impact`)
+  },
+  getAccountGrants(id) {
+    return request.get(`/action/accounts/${id}/grants`)
+  },
+  setAccountGrants(id, data) {
+    return request.put(`/action/accounts/${id}/grants`, data)
+  },
+  setAccountEnabled(id, enabled) {
+    return request.post(`/action/accounts/${id}/${enabled ? 'enable' : 'disable'}`)
+  },
+  releaseAccount(id, revision) {
+    return request.post(`/action/accounts/${id}/release`, { revision, connection_closed: true })
+  },
+  accountAuth(id, step, data) {
+    return request.post(`/action/accounts/${id}/auth/${step}`, data, { silent: true })
+  },
   getAccountList(params = { page: 1, page_size: 10 }) {
     return request.get('/action/accounts/list', params)
   },

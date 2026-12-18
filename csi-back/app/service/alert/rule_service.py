@@ -118,7 +118,7 @@ class AlertRuleService:
             },
         )
 
-    async def create(self, payload: AlertRuleCreateRequest) -> AlertRuleModel:
+    async def create(self, payload: AlertRuleCreateRequest, *, preset_id: str | None = None) -> AlertRuleModel:
         """创建并立即安排首次检测。"""
         descriptor, field = self.validate_payload(payload)
         now = utc_now()
@@ -135,7 +135,7 @@ class AlertRuleService:
             else None
         )
         rule = AlertRuleModel(
-            id=uuid4().hex,
+            id=preset_id or uuid4().hex,
             name=payload.name,
             description=payload.description,
             source_key=payload.source_key,

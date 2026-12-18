@@ -142,6 +142,8 @@ def create_component_token(
     action_id: str,
     node_instance_id: str,
     component_run_id: str,
+    account_attempt: int | None = None,
+    account_report_only: bool = False,
 ) -> str:
     now = datetime.now(timezone.utc)
     exp = now + timedelta(minutes=settings.COMPONENT_TOKEN_EXPIRE_MINUTES)
@@ -162,7 +164,10 @@ def create_component_token(
                 "sdk:heartbeat",
                 "sdk:logs",
                 "sdk:signals",
+                *(["sdk:account:read"] if account_attempt is not None and not account_report_only else []),
+                *(["sdk:account:report"] if account_attempt is not None else []),
             ],
+            **({"account_attempt": account_attempt} if account_attempt is not None else {}),
         }
     )
 

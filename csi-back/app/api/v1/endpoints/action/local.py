@@ -18,9 +18,10 @@ from app.db.redis import get_redis
 from app.models.action.action import ActionInstanceModel
 from app.models.action.component_run import ComponentRunModel
 from app.schemas.action.sdk import SDKResultRequest
-from app.schemas.constants import LOCAL_BACKEND, ActionFlowStatusEnum, ComponentRunStatusEnum as Status
+from app.schemas.constants import COLLECTOR_COMPONENT_ID, LOCAL_BACKEND, ActionFlowStatusEnum, ComponentRunStatusEnum as Status
 from app.schemas.response import ApiResponseSchema
 from app.service.action import ActionInstanceService
+from app.service.action.account.runtime import account_waiting
 from app.service.component.auth import issue_component_bootstrap
 from app.service.component.catalog import active_releases, read_catalog
 
@@ -222,7 +223,9 @@ async def claim_local_run() -> dict | None:
     }
     claim_id = uuid4().hex
     # 暂停中的高优先级任务不能堵住其他行动的领取。
-    candidates = collection.find(query, {"action_id": 1}).sort([("local_priority", -1), ("created_at", 1)])
+    candidates = collection.find(query, {
+        "action_id": 1, "node_instance_id": 1, "component_id": 1,
+    }).sort([("local_priority", -1), ("created_at", 1)])
     skipped = set()
     async for item in candidates:
         if item["action_id"] in skipped:
@@ -232,6 +235,8 @@ async def claim_local_run() -> dict | None:
         )
         if not action:
             skipped.add(item["action_id"])
+            continue
+        if item.get("component_id") == COLLECTOR_COMPONENT_ID and await account_waiting(action, item["node_instance_id"]):
             continue
         now = datetime.now()
         run = await collection.find_one_and_update(
