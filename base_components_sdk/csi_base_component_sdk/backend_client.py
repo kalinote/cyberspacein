@@ -66,7 +66,7 @@ class BackendClient:
         body = response.json()
         if body.get("code") != 0:
             # 仅重试后端明确拒绝且提供等待时间的读取，通信失败不得盲目重放。
-            if suffix == "account/read":
+            if suffix == "account/credentials":
                 detail = body.get("data") or {}
                 if body.get("code") == 240911 and detail.get("retry_seconds"):
                     raise AccountRetry(float(detail["retry_seconds"]))
@@ -105,13 +105,13 @@ class BackendClient:
     def set_token(self, token: str) -> None:
         self._token = token
 
-    def read_account(self, site: str) -> dict[str, Any]:
-        """通过组件凭证执行当前站点已冻结的读取，禁止重放或改写目标。"""
+    def get_credentials(self, site: str) -> dict[str, dict[str, str]]:
+        """获取运行绑定的两组凭据，不接受客户端指定的账号或平台 ID。"""
         if not self._token or self.attempt is None:
-            raise RuntimeError("无法在初始化前使用采集账号")
+            raise RuntimeError("无法在初始化前读取采集凭据")
         return self._request(
-            "POST", "account/read", json={"site": site, "attempt": self.attempt},
-            timeout=60, allow_redirects=False,
+            "POST", "account/credentials", json={"site": site, "attempt": self.attempt},
+            timeout=15, allow_redirects=False,
         )
 
     def report_account_status(self, site: str, status: str, retry_after: int | None = None) -> dict[str, Any]:

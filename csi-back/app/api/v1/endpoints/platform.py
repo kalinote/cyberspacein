@@ -1,7 +1,11 @@
 from datetime import datetime
 from loguru import logger
 import re
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
+from app.dependencies.auth import get_current_user
+from app.models.auth.user import UserModel
+from app.schemas.action.credential_set import CredentialChange, CredentialSummary
+from app.service.action.account import credentials
 from typing import Annotated, List, Optional
 
 from app.core.safe_mode import BLOCKED_MESSAGE, platform_filter, safe_mode
@@ -120,16 +124,35 @@ async def create_platform(data: PlatformCreateRequestSchema):
     
     return ApiResponseSchema.success(data=PlatformBaseInfoSchema.from_doc(platform_model))
 
+@router.get("/{platform_id}/credentials", response_model=ApiResponseSchema[CredentialSummary], summary="检查平台应用凭据")
+async def platform_credentials(platform_id: str, response: Response):
+    """检查密钥和凭据可读性，不返回字段值。"""
+    response.headers["Cache-Control"] = "no-store"
+    return ApiResponseSchema.success(data=credentials.summary(await credentials.platform_for_management(platform_id)))
+
+
+@router.patch("/{platform_id}/credentials", response_model=ApiResponseSchema[CredentialSummary], summary="管理平台应用凭据")
+async def update_platform_credentials(
+    platform_id: str, data: CredentialChange, response: Response, current_user: UserModel = Depends(get_current_user),
+):
+    """按版本管理平台共享凭据，不接收客户端指定的操作人。"""
+    response.headers["Cache-Control"] = "no-store"
+    owner = await credentials.platform_for_management(platform_id)
+    return ApiResponseSchema.success(data=await credentials.change(owner, data, current_user.id))
+
+
 @router.delete("/{platform_id}", response_model=ApiResponseSchema[None], summary="软删除平台")
 async def delete_platform(platform_id: str):
     """隐藏未绑定采集账号的平台，保留历史资料关联。"""
     if await AccountModel.find_one({"platform_id": platform_id, "is_deleted": {"$ne": True}}):
         return ApiResponseSchema.error(code=240423, message="平台仍有关联采集账号，请先移除账号")
     result = await PlatformModel.get_motor_collection().update_one(
-        {"_id": platform_id, "is_deleted": {"$ne": True}},
+        {"_id": platform_id, "is_deleted": {"$ne": True}, "credential_set.ciphertext": None},
         {"$set": {"is_deleted": True, "updated_at": datetime.now()}},
     )
     if not result.matched_count:
+        if await PlatformModel.find_one({"_id": platform_id, "is_deleted": {"$ne": True}, "credential_set.ciphertext": {"$ne": None}}):
+            return ApiResponseSchema.error(code=240423, message="请先清空平台应用凭据")
         return ApiResponseSchema.error(code=240407, message="平台不存在或已删除")
     if await AccountModel.find_one({"platform_id": platform_id, "is_deleted": {"$ne": True}}):
         await PlatformModel.get_motor_collection().update_one(

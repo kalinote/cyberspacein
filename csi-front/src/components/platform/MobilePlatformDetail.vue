@@ -12,6 +12,8 @@
       <div class="platform-tags"><el-tag :type="platform.status === '活跃' ? 'success' : 'info'">{{ platform.status || '状态未设置' }}</el-tag><el-tag type="info">{{ entityTypeLabels[platform.type] || platform.type }}</el-tag><el-tag type="info">{{ platform.netType || '网络未设置' }}</el-tag></div>
       <nav class="platform-tabs" aria-label="平台详情分区"><button :class="{ active: tab === 'overview' }" :aria-pressed="tab === 'overview'" @click="tab = 'overview'">平台概览</button><button :class="{ active: tab === 'intelligence' }" :aria-pressed="tab === 'intelligence'" @click="tab = 'intelligence'">关联情报</button></nav>
       <div v-show="tab === 'overview'">
+        <CredentialManager v-if="platform.uuid && hasPerm(PERM.operations.content.platform.credential)"
+          :key="platform.uuid" :resource-id="platform.uuid" :name="platform.name" mobile />
         <section class="platform-section"><h2>平台资料</h2><p class="platform-description">{{ platform.description || '暂无平台描述' }}</p><a v-if="externalUrl" :href="externalUrl" target="_blank" rel="noopener noreferrer" class="platform-external"><Icon icon="mdi:open-in-new" />访问平台<span>{{ platform.url }}</span></a><p v-else-if="platform.url" class="platform-description">{{ platform.url }}</p>
           <details class="platform-details"><summary>分类、标签与采集信息</summary><dl><dt>子分类</dt><dd>{{ platform.subCategory || '未设置' }}</dd><dt>信任度</dt><dd>{{ platform.confidence == null ? '未设置' : platform.confidence }}</dd><dt>爬虫名称</dt><dd>{{ platform.spiderName || '未设置' }}</dd><dt>创建时间</dt><dd>{{ platform.createdAt || '—' }}</dd><dt>更新时间</dt><dd>{{ platform.updatedAt || '—' }}</dd><dt>平台 ID</dt><dd>{{ platform.uuid || '—' }}</dd></dl><h3>标签</h3><div class="platform-tags"><el-tag v-for="tag in platform.tags" :key="tag" type="info" effect="plain">{{ tag }}</el-tag><span v-if="!platform.tags?.length">暂无标签</span></div><h3>板块</h3><div class="platform-tags"><el-tag v-for="section in platform.sections" :key="section" type="info" effect="plain">{{ section }}</el-tag><span v-if="!platform.sections?.length">暂无板块</span></div></details>
         </section>
@@ -37,6 +39,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
+import CredentialManager from '@/components/platform/CredentialManager.vue'
 import { getCosUrl } from '@/utils/cos'
 import { formatDateTime } from '@/utils/action'
 import { PERM } from '@/utils/permissions'

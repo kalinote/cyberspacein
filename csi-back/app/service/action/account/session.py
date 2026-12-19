@@ -1,17 +1,10 @@
 """一次性登录挑战与仅后端可读的采集账号会话。"""
 
 import asyncio
-import base64
 import hashlib
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
-
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.config import settings
 from app.core.exceptions import ApiException, ForbiddenException
@@ -20,6 +13,7 @@ from app.db.redis import get_redis
 from app.models.action.accounts import AccountModel
 from app.models.auth.user import UserModel
 from app.schemas.action.accounts import AuthenticationResult, LoginChallenge, LoginStart, LoginVerify, utc
+from app.service.action.account.crypto import SessionSettings as SessionSettings, keyring, seal, unseal
 from app.service.action.account.providers import AuthStep, VerifiedSession, providers
 from app.service.action.account.repository import update_account
 from app.service.action.account.scheduler import AccountBatch
@@ -27,49 +21,6 @@ from app.utils import status_codes
 
 
 REDIS_PREFIX = f"{settings.AUTH_REDIS_NAMESPACE}:collection"
-
-
-class SessionSettings(BaseSettings):
-    """独立读取密钥，不进入可导出或回滚的系统配置。"""
-
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=True)
-    ACCOUNT_SESSION_KEYS: SecretStr = SecretStr("")
-
-
-@lru_cache(maxsize=1)
-def keyring() -> dict[str, AESGCM]:
-    """按配置顺序选择写入密钥，重启后可同时读取待轮换的旧版本。"""
-    keys = {}
-    try:
-        for pair in SessionSettings().ACCOUNT_SESSION_KEYS.get_secret_value().split(","):
-            version, raw = pair.strip().split(":", 1)
-            key = base64.b64decode(raw, validate=True)
-            if not version.isalnum() or len(key) != 32 or version in keys:
-                raise ValueError
-            keys[version] = AESGCM(key)
-    except (TypeError, ValueError):
-        raise ApiException(status_codes.MISSING_REQUIRED_CONFIG, "请配置有效的采集账号会话密钥") from None
-    return keys
-
-
-def seal(account: AccountModel, purpose: str, plaintext: str) -> str:
-    """使用独立随机数和账号、平台、用途、密钥版本作为认证上下文。"""
-    version, cipher = next(iter(keyring().items()))
-    aad = json.dumps([account.id, account.platform_id, purpose, version]).encode()
-    nonce = secrets.token_bytes(12)
-    encrypted = cipher.encrypt(nonce, plaintext.encode(), aad)
-    return version + ":" + base64.b64encode(nonce + encrypted).decode()
-
-
-def unseal(account: AccountModel, purpose: str, ciphertext: str) -> str:
-    """校验密文及绑定关系，拒绝明文和未知密钥版本。"""
-    try:
-        version, raw = ciphertext.split(":", 1)
-        aad = json.dumps([account.id, account.platform_id, purpose, version]).encode()
-        data = base64.b64decode(raw, validate=True)
-        return keyring()[version].decrypt(data[:12], data[12:], aad).decode()
-    except (KeyError, InvalidTag, ValueError):
-        raise ApiException(status_codes.ACCOUNT_IDENTITY_CONFLICT, "会话校验失败，请核对密钥或重新认证") from None
 
 
 def session_fields(account: AccountModel, verified: VerifiedSession, auth_type: str) -> dict:
@@ -127,6 +78,7 @@ async def issue_step(batch: AccountBatch, user: UserModel, result: AuthStep | Ve
             step=result.step, delivery=result.delivery,
             resend_at=now + timedelta(seconds=max(60, result.retry_seconds)),
         )
+    state["credential_versions"] = batch.credentials.versions
     purpose = f"challenge:{user.id}:{account.auth_version}:{digest}"
     encrypted = seal(account, purpose, json.dumps(state))
     try:
@@ -199,6 +151,10 @@ async def verify_login(account: AccountModel, user: UserModel, data: LoginVerify
             raise ApiException(status_codes.ACCOUNT_CHALLENGE_EXPIRED, "验证步骤已失效，请重新登录")
         await batch.save({"challenge_hash": None, "challenge_expires_at": None})
         state = json.loads(unseal(account, purpose, encrypted))
+        if state.get("credential_versions", {}) != batch.credentials.versions:
+            if state["step"] == "confirm":
+                await revoke_temporary(batch, state["session"])
+            raise ApiException(status_codes.CONFLICT_STATE, "登录期间凭据已更新，请重新登录")
         if state["step"] != "confirm":
             result = await batch.request(batch.provider.verify, state["state"], data.value.get_secret_value())
             return await issue_step(batch, user, result)

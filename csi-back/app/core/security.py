@@ -164,7 +164,7 @@ def create_component_token(
                 "sdk:heartbeat",
                 "sdk:logs",
                 "sdk:signals",
-                *(["sdk:account:read"] if account_attempt is not None and not account_report_only else []),
+                *(["sdk:account:credentials"] if account_attempt is not None and not account_report_only else []),
                 *(["sdk:account:report"] if account_attempt is not None else []),
             ],
             **({"account_attempt": account_attempt} if account_attempt is not None else {}),

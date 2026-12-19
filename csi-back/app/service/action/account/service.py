@@ -12,13 +12,15 @@ from app.models.auth.user import UserModel
 from app.models.platform.platform import PlatformModel
 from app.schemas.action.accounts import AccountCreateRequest, AccountResponse, AccountUpdateRequest, GrantUpdate, utc
 from app.service.action.account.alerts import SOURCE
-from app.service.action.account.providers import providers, validate_result
+from app.service.action.account.credentials import collector_credentials
+from app.service.action.account.providers import providers, validate_extra_fields
 from app.service.action.account.repository import load_account, update_account
 from app.service.action.account.scheduler import RELEASE_FIELDS
 from app.service.auth.service import has_backend_permissions
 from app.utils import status_codes
 
 REPORT_ONLY = "report_status"
+USE_CREDENTIALS = "use_credentials"
 
 
 async def feedback_site(account: AccountModel) -> str | None:
@@ -51,11 +53,12 @@ async def account_response(account: AccountModel, user: UserModel) -> AccountRes
     """按适配能力和原有权限返回详情。"""
     provider = providers.get(account.platform_id)
     site = await feedback_site(account)
+    operations = list(provider.operations) if provider else [REPORT_ONLY, USE_CREDENTIALS] if site else []
     response = AccountResponse.from_doc(
         account,
         include_secrets=await has_backend_permissions(user, ["operation:action:account-secret:read"]),
         supported=provider is not None, holder=user.id == account.owner_id or (user.is_system and not account.owner_id),
-        operations=list(provider.operations) if provider else [REPORT_ONLY] if site else [],
+        operations=operations,
     )
     response.feedback_site = site
     response.has_grants = bool(account.grants)
@@ -95,6 +98,8 @@ def configuration(data: AccountCreateRequest | AccountUpdateRequest, account: Ac
     if data.platform_id is not None:
         fields["platform_id"] = platform
     if account and platform != account.platform_id:
+        if account.credential_set.ciphertext:
+            raise ApiException(status_codes.CONFLICT_STATE, "请先清空账号专属凭据再换平台")
         if (account.identity_id or account.auth_session or account.grants or account.scheduler.is_busy
                 or account.logout_unconfirmed or account.logout_started_at
                 or (account.challenge_expires_at and utc(account.challenge_expires_at) > datetime.now(timezone.utc))):
@@ -104,9 +109,9 @@ def configuration(data: AccountCreateRequest | AccountUpdateRequest, account: Ac
 
     try:
         if data.credentials:
-            validate_result(data.credentials.extra_fields)
+            validate_extra_fields(data.credentials.extra_fields)
         if data.environment:
-            validate_result(data.environment.fingerprint)
+            validate_extra_fields(data.environment.fingerprint)
     except (ValueError, RecursionError):
         raise BadRequestException("扩展字段不能保存账号会话、密钥或验证码") from None
 
@@ -189,8 +194,10 @@ async def change_grants(account: AccountModel, data: GrantUpdate) -> AccountMode
                 raise BadRequestException("请先完成账号绑定并选择平台支持的操作")
         else:
             site = await feedback_site(account)
-            if not site or any(item.operation != REPORT_ONLY or item.target != site for item in data.grants):
-                raise BadRequestException("直接采集只能授权所属站点的状态反馈")
+            if not site or any(item.operation not in {REPORT_ONLY, USE_CREDENTIALS} or item.target != site for item in data.grants):
+                raise BadRequestException("仅可授权所属站点使用凭据或反馈状态")
+            if any(item.operation == USE_CREDENTIALS and item not in account.grants for item in data.grants):
+                await collector_credentials(account, site)
         subjects = {item.user_id for item in data.grants}
         count = await UserModel.find({"_id": {"$in": list(subjects)}, "enabled": True, "is_deleted": False}).count()
         if count != len(subjects):
@@ -232,7 +239,7 @@ async def delete_account(account: AccountModel) -> None:
         raise ApiException(status_codes.CONFLICT_STATE, "请先处理未完成的账号告警")
     await update_account(account, {
         "enabled": False, "is_deleted": True, "grants": [], "auth_session": None,
-        "credentials": CredentialsModel().model_dump(),
+        "credentials": CredentialsModel().model_dump(), "credential_set": {},
     }, invalidate=True)
 
 

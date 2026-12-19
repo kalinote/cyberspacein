@@ -40,6 +40,7 @@ function harness(t, file, options = {}) {
     ElMessage: { error: value => messages.push(value), success: value => messages.push(value), warning: value => messages.push(value), info: value => messages.push(value) },
     ElNotification: value => messages.push(value), ElMessageBox: { confirm: options.confirm || (() => Promise.resolve()) },
     Icon: {}, Header: {}, FunctionalPageHeader: {}, DetailPageHeader: {}, TagInput: {}, MobileSheet: {}, MobilePlatformDetail: {}, MobileBlueprintList: {},
+    CredentialManager: {},
     ActionBlueprintCard: {}, BlueprintFlowDialog: {}, TemplateParamsDialog: {}, BlueprintPublishDialog: {}, BlueprintEncapsulateDialog: {}, BlueprintRunControl: {}, BlueprintPinButton: {}, InputRenderer: {},
     echarts: {}, window: { removeEventListener() {} }, console: { error() {} },
   }

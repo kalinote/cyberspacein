@@ -286,6 +286,27 @@ def collect(ctx):
         or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", query_id)
     ):
         raise ValueError("搜索参数无效")
+    managed = not ctx.offline and getattr(ctx, "has_credentials", False)
+    if managed:
+        fields = ctx.get_credentials()
+        account = {key.lower(): value for key, value in fields["account"].items()}
+        application = {key.lower(): value for key, value in fields["application"].items()}
+        authorization = account.get("authorization") or application.get("authorization", "")
+        if not re.fullmatch(r"(?i)Bearer [\x21-\x7e]+", authorization):
+            raise ValueError("请在账号或平台凭据中填写含 Bearer 前缀的 authorization")
+        cookie = account.get("cookie", "")
+        if "\r" in cookie or "\n" in cookie:
+            raise ValueError("Cookie 应为单行文本")
+        ctx.cookies = {k: account[k] for k in ("auth_token", "ct0") if k in account}
+        for part in cookie.split(";"):
+            name, sep, value = part.strip().partition("=")
+            if sep and name in ("auth_token", "ct0"):
+                if name in ctx.cookies:
+                    raise ValueError("Cookie 与独立字段只能选择一种填写方式")
+                ctx.cookies[name] = value
+        if not all(re.fullmatch(r"[\x21-\x3a\x3c-\x7e]+", ctx.cookies.get(k, "")) for k in ("auth_token", "ct0")):
+            raise ValueError("账号凭据必须包含 auth_token 和 ct0，支持 cookie 或独立字段")
+        ctx.headers["authorization"] = authorization
     if not ctx.offline and not (
         ctx.headers.get("authorization") and ctx.cookies.get("auth_token") and ctx.cookies.get("ct0")
     ):
@@ -325,12 +346,27 @@ def collect(ctx):
             if cursor:
                 variables["cursor"] = cursor
             if not ctx.offline and not ctx.cookies.get("ct0"):
+                if managed:
+                    ctx.report_account_status("expired")
                 raise ValueError("搜索登录态已失效")
             ctx.headers["x-csrf-token"] = ctx.cookies.get("ct0", "")
-            data = ctx.post_json(
-                f"https://x.com/i/api/graphql/{query_id}/SearchTimeline",
-                {"variables": variables, "features": {**search_features, **features}, "queryId": query_id},
-            )
+            try:
+                data = ctx.post_json(
+                    f"https://x.com/i/api/graphql/{query_id}/SearchTimeline",
+                    {"variables": variables, "features": {**search_features, **features}, "queryId": query_id},
+                )
+            except ValueError as exc:
+                status = getattr(exc, "status_code", None)
+                if managed and status in (401, 403):
+                    ctx.report_account_status("expired" if status == 401 else "denied")
+                elif managed and status == 429:
+                    delay = exc.retry_after or ""
+                    reset = exc.rate_limit_reset or ""
+                    seconds = int(delay) if re.fullmatch(r"\d{1,9}", delay) else 60
+                    if re.fullmatch(r"\d{1,11}", reset):
+                        seconds = max(seconds, int(reset) - int(datetime.now(timezone.utc).timestamp()))
+                    ctx.report_account_status("limited", retry_after=min(max(seconds, 1), 31536000))
+                raise
             if data.get("errors"):
                 raise ValueError("搜索接口返回错误，请核对授权、限流及接口配置")
             try:
@@ -438,3 +474,5 @@ def collect(ctx):
             if ended or not tweet_count or not isinstance(cursor, str) or not cursor or cursor in cursors:
                 break
             cursors.add(cursor)
+    if managed:
+        ctx.report_account_status("success")

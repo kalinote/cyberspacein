@@ -30,7 +30,7 @@ def test_backend_client_suppresses_internal_http_debug_logs() -> None:
             logger.setLevel(level)
 
 
-def test_account_read_is_scoped_to_current_run(monkeypatch) -> None:
+def test_credentials_are_scoped_to_current_run(monkeypatch) -> None:
     """组件只提交站点和执行轮次，不能指定账号或目标。"""
     client = BackendClient("http://localhost:8000/api/v1", "run")
     request = MagicMock(return_value={"items": []})
@@ -38,10 +38,10 @@ def test_account_read_is_scoped_to_current_run(monkeypatch) -> None:
     try:
         client.attempt = 3
         client.set_token("component-token")
-        assert client.read_account("news") == {"items": []}
+        assert client.get_credentials("news") == {"items": []}
         request.assert_called_once_with(
-            "POST", "account/read", json={"site": "news", "attempt": 3},
-            timeout=60, allow_redirects=False,
+            "POST", "account/credentials", json={"site": "news", "attempt": 3},
+            timeout=15, allow_redirects=False,
         )
     finally:
         client.close()

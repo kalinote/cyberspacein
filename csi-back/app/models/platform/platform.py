@@ -2,6 +2,8 @@ from datetime import datetime
 from beanie import Document
 from pydantic import Field
 
+from app.schemas.action.credential_set import CredentialRecord
+
 
 class PlatformModel(Document):
     """
@@ -9,6 +11,7 @@ class PlatformModel(Document):
     """
     id: str = Field(alias="_id")
     is_deleted: bool = False
+    credential_set: CredentialRecord = Field(default_factory=CredentialRecord, repr=False)
     name: str = Field(description="平台名称")
     description: str = Field(description="平台描述")
     type: str = Field(description="平台类型")

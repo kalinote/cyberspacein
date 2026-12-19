@@ -22,6 +22,10 @@
             ] : []"
         />
 
+        <div v-if="platformDetail.uuid && !detailLoading && hasPerm(PERM.operations.content.platform.credential)" class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-5">
+            <CredentialManager :key="platformDetail.uuid" :resource-id="platformDetail.uuid" :name="platformDetail.name" />
+        </div>
+
         <!-- 统计信息卡片 -->
         <section class="py-8 bg-white">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -557,6 +561,7 @@ import { searchApi } from "@/api/search";
 import { highlightApi } from "@/api/highlight";
 import { formatDate, formatDateTime } from "@/utils/action";
 import MobilePlatformDetail from '@/components/platform/MobilePlatformDetail.vue';
+import CredentialManager from '@/components/platform/CredentialManager.vue';
 import { useMobileViewport } from '@/composables/useMobileViewport';
 import { PERM } from '@/utils/permissions';
 import { hasPerm } from '@/utils/permissionKit';

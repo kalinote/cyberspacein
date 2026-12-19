@@ -2,7 +2,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-class SDKAccountReadRequest(BaseModel):
+class SDKAccountRequest(BaseModel):
     """账号和授权范围只能由服务端从执行计划中读取。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -10,7 +10,7 @@ class SDKAccountReadRequest(BaseModel):
     attempt: int = Field(ge=1)
 
 
-class SDKAccountReportRequest(SDKAccountReadRequest):
+class SDKAccountReportRequest(SDKAccountRequest):
     """仅接受本轮的结构化事实，禁止提交账号 ID、认证材料或任意补丁。"""
 
     event_id: str = Field(pattern=r"^[a-f0-9]{32}$")
@@ -56,7 +56,7 @@ class SDKComponentInitResponse(BaseModel):
     component_run_id: str
     component_id: str
     attempt: int
-    account_access: bool = False
+    credential_access: bool = False
     account_feedback: bool = False
     config: dict[str, Any] = Field(default_factory=dict)
     inputs: dict[str, Any] = Field(default_factory=dict)

@@ -55,7 +55,7 @@ def _collect_site(ctx, name, folder, options, resource, offline, events, stop):
             raise ValueError("离线站点样本必须是对象")
         site = CollectorContext(
             manifest, options, resource, check, samples,
-            account_reader=getattr(ctx, "_account_reader", None),
+            credential_reader=getattr(ctx, "_credential_reader", None),
             account_reporter=getattr(ctx, "_account_reporter", None),
         )
         if manifest["runtime"] == "rules":

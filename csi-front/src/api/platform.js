@@ -1,6 +1,14 @@
 import { request } from '@/utils/request'
 
 export const platformApi = {
+  credentialStatus(scope, id) {
+    const base = scope === 'account' ? '/action/accounts' : '/platform'
+    return request.get(`${base}/${encodeURIComponent(id)}/credentials`, {}, { silent: true })
+  },
+  changeCredentials(scope, id, data) {
+    const base = scope === 'account' ? '/action/accounts' : '/platform'
+    return request.patch(`${base}/${encodeURIComponent(id)}/credentials`, data, { silent: true })
+  },
   deletePlatform: id => request.delete(`/platform/${encodeURIComponent(id)}`),
   // 获取平台列表
   getPlatformList(params = { page: 1, page_size: 10 }) {

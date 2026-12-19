@@ -7,6 +7,7 @@ from secrets import token_hex
 from app.core.exceptions import ApiException
 from app.models.action.accounts import AccountModel
 from app.schemas.action.accounts import next_available, utc
+from app.service.action.account.credentials import ProviderCredentials, resolve
 from app.service.action.account.providers import ProviderFailure, get_provider
 from app.service.action.account.repository import load_account, update_account
 from app.utils import status_codes
@@ -96,6 +97,22 @@ class AccountBatch:
         self.version = account.auth_version
         self.token = token_hex(24)
         self.provider = get_provider(account.platform_id)(account.environment.proxy)
+        self.credentials = ProviderCredentials()
+
+    async def check_credentials(self, current: AccountModel, *, bind: bool = False) -> None:
+        """仅向声明了字段的适配器交付本批凭据，检测在途轮换和撤销。"""
+        adapter = type(self.provider)
+        if not getattr(adapter, "application_fields", ()) and not getattr(adapter, "account_fields", ()):
+            return
+        bundle = await resolve(current, adapter)
+        if bind:
+            try:
+                self.provider.bind_credentials(application=bundle.application.copy(), account=bundle.account.copy())
+            except Exception:
+                raise ApiException(status_codes.MISSING_REQUIRED_CONFIG, "适配器无法使用当前凭据，请核对字段") from None
+            self.credentials = bundle
+        elif bundle.versions != self.credentials.versions:
+            raise ApiException(status_codes.CONFLICT_STATE, "凭据已更新，请重新发起操作")
 
     async def __aenter__(self):
         """利用账号版本比较和占用条件排除并发领取。"""
@@ -106,6 +123,9 @@ class AccountBatch:
         scheduler = self.account.scheduler
         if scheduler.is_busy:
             raise ApiException(status_codes.ACCOUNT_BUSY, "账号正在使用或等待安全释放", {"retry_seconds": 2})
+        # 注销时先作废本地会话，即使平台凭据不可用也能进入远端待核验流程。
+        if self.purpose != "logout":
+            await self.check_credentials(self.account, bind=True)
         fields = {
             "scheduler.is_busy": True, "scheduler.locked_at": now,
             "scheduler.current_worker_id": self.worker, "scheduler.lease_token": self.token,
@@ -152,6 +172,7 @@ class AccountBatch:
         if current.auth_version != self.version:
             raise ApiException(status_codes.CONFLICT_STATE, "账号授权已撤销")
         verify_available(current, now, purpose=self.purpose)
+        await self.check_credentials(current, bind=self.purpose == "logout" and not self.credentials.versions)
         changes = {"scheduler.lease_expires_at": now + timedelta(seconds=LEASE_SECONDS)}
         if self.purpose != "logout":
             changes.update(reserve_request(current, now))
@@ -167,6 +188,8 @@ class AccountBatch:
             raise ApiException(status_codes.ACCOUNT_AUTH_FAILED, "平台操作未成功，请检查账号状态") from None
         except Exception:
             raise ApiException(status_codes.OPERATION_FAILED, "平台暂时不可用，请稍后重试") from None
+        if self.credentials.versions and self.purpose != "logout":
+            await self.check_credentials(await load_account(current.id))
         return result
 
     async def record_failure(self, failure: ProviderFailure, target: str | None) -> None:

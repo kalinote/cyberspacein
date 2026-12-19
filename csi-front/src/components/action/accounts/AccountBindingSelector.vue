@@ -10,7 +10,7 @@
       <el-drawer v-model="picking" direction="btt" size="65%" append-to-body title="选择采集账号和目标">
         <button v-for="item in choices" :key="item.key" type="button" class="scope-item"
           :aria-pressed="item.key === selection?.key" @click="choose(item)">
-          <strong>{{ item.name }}</strong><span>{{ item.binding.account_target }} · {{ item.binding.account_operation }}</span>
+          <strong>{{ item.name }}</strong><span>{{ item.binding.account_target }} · {{ item.operationLabel }}</span>
         </button>
         <button v-if="binding" type="button" class="scope-item" @click="choose(null)">取消账号绑定</button>
       </el-drawer>
@@ -32,6 +32,7 @@ import { hasPerm } from '@/utils/permissionKit'
 import { PERM } from '@/utils/permissions'
 import { collectorSite } from '@/utils/action/collectionAccount'
 
+const operationNames = { use_credentials: '使用凭据', report_status: '仅反馈状态' }
 const props = defineProps({ data: { type: Object, required: true }, disabled: Boolean, mobile: Boolean })
 const emit = defineEmits(['change'])
 const binding = computed(() => props.data.accountBinding)
@@ -56,7 +57,8 @@ watch([() => collectorSite(props.data), allowed], async ([site, permitted], _, o
     choices.value = data.flatMap(account => account.scopes.map(scope => ({
       key: JSON.stringify([account.id, scope.target, scope.operation]),
       name: account.account_name,
-      label: `${account.account_name} · ${scope.target} · ${scope.operation}`,
+      operationLabel: operationNames[scope.operation] || scope.operation,
+      label: `${account.account_name} · ${scope.target} · ${operationNames[scope.operation] || scope.operation}`,
       binding: { account_id: account.id, account_target: scope.target, account_operation: scope.operation },
     })))
   } catch {

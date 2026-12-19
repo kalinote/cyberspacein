@@ -1095,6 +1095,7 @@
       <div v-loading="accountDetailLoading" class="min-h-50">
         <template v-if="accountDetailData">
           <AccountOperations :key="accountDetailData.id" :account="accountDetailData"
+            :platform-name="getPlatformName(accountDetailData.platform_id)"
             @editing="accountEditing = $event" @changed="refreshAccountDetail" />
           <el-descriptions v-if="!accountEditing" :column="1" border>
             <el-descriptions-item label="账号ID">{{ accountDetailData.id }}</el-descriptions-item>

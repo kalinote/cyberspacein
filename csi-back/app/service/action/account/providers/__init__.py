@@ -38,12 +38,11 @@ class ProviderFailure(Exception):
         self.seconds = max(0, seconds)
 
 
-def validate_result(value: Any, session: str | None = None) -> None:
-    """递归检查扩展配置与组件回包，禁止跨边界传递登录材料。
+def validate_extra_fields(value: Any) -> None:
+    """递归检查普通扩展字段和环境指纹，拒绝认证字段和非 JSON 值。
 
     Args:
-        value: 非敏感 JSON，不能包含认证或连接配置。
-        session: 仅在交付业务结果时校验本批会话值。
+        value: 待保存的非敏感配置。
     """
     if isinstance(value, dict):
         for key, child in value.items():
@@ -55,19 +54,16 @@ def validate_result(value: Any, session: str | None = None) -> None:
                 "credentials", "password", "session", "authsession", "leasetoken", "sessionciphertext",
                 "apihash", "apikey", "secret", "challengeid", "proxy", "token", "twofasecret",
                 "authkey", "verificationcode", "sessionstring", "loginchallenge", "otp", "appsecret",
-            } or (session and session in key):
+            }:
                 raise ValueError
-            validate_result(child, session)
+            validate_extra_fields(child)
     elif isinstance(value, list):
         for child in value:
-            validate_result(child, session)
-    elif isinstance(value, str):
-        if session and session in value:
-            raise ValueError
+            validate_extra_fields(child)
     elif isinstance(value, float):
         if not isfinite(value):
             raise ValueError
-    elif value is not None and not isinstance(value, (int, bool)):
+    elif value is not None and not isinstance(value, (str, int, bool)):
         raise ValueError
 
 
@@ -82,9 +78,17 @@ class AccountProvider(Protocol):
     async def start(self, identifier: str) -> AuthStep | VerifiedSession: ...
     async def verify(self, state: dict[str, Any], value: str) -> AuthStep | VerifiedSession: ...
     async def restore(self, session: str) -> VerifiedSession: ...
-    async def execute(self, target: str, operation: str) -> dict[str, Any]: ...
     async def logout(self, session: str) -> None: ...
     async def close(self) -> None: ...
+
+
+class CredentialProvider(AccountProvider, Protocol):
+    """仅声明需要的字段。绑定方法只接收当前批次的解密值，不执行网络请求。"""
+
+    application_fields: tuple[str, ...]
+    account_fields: tuple[str, ...]
+
+    def bind_credentials(self, *, application: dict[str, str], account: dict[str, str]) -> None: ...
 
 
 # 键为服务端确认的平台 ID，禁止按用户输入动态导入或注册适配器。

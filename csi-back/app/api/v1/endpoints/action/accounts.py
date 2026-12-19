@@ -18,7 +18,8 @@ from app.schemas.action.accounts import (
 )
 from app.schemas.general import PageParamsSchema, PageResponseSchema
 from app.schemas.response import ApiResponseSchema
-from app.service.action.account import service, session
+from app.schemas.action.credential_set import CredentialChange, CredentialSummary
+from app.service.action.account import credentials, service, session
 from app.service.action.account.alerts import SOURCE
 from app.service.action.account.providers import providers
 from app.service.action.account.repository import load_account, update_account
@@ -121,17 +122,23 @@ async def available_accounts(site: str, current_user: UserModel = Depends(get_cu
         try:
             if provider:
                 verify_available(doc, datetime.now(timezone.utc), purpose="collect", requests=READ_REQUESTS)
+                await credentials.resolve(doc, provider)
             else:
                 if await service.feedback_site(doc) != site or doc.status != "ACTIVE":
                     continue
                 verify_available(doc, datetime.now(timezone.utc), purpose="feedback")
         except ApiException:
             continue
+        allowed = set(provider.operations) if provider else {service.REPORT_ONLY}
+        if not provider and any(g.user_id == current_user.id and g.operation == service.USE_CREDENTIALS for g in doc.grants):
+            try:
+                await credentials.collector_credentials(doc, site)
+            except ApiException:
+                pass
+            else:
+                allowed.add(service.USE_CREDENTIALS)
         scopes = [{"target": g.target, "operation": g.operation} for g in doc.grants
-                  if g.user_id == current_user.id and (
-                      g.operation in provider.operations if provider else
-                      g.operation == service.REPORT_ONLY and g.target == site
-                  )]
+                  if g.user_id == current_user.id and g.operation in allowed and (provider or g.target == site)]
         if scopes:
             results.append({"id": doc.id, "account_name": doc.account_name, "scopes": scopes})
     return ApiResponseSchema.success(data=results)
@@ -142,6 +149,26 @@ async def get_account_detail(account_id: str, response: Response, current_user: 
     """读取账号信息，不返回原始会话。"""
     response.headers["Cache-Control"] = "no-store"
     return ApiResponseSchema.success(data=await service.account_response(await load_account(account_id), current_user))
+
+
+@router.get("/{account_id}/credentials", response_model=ApiResponseSchema[CredentialSummary], summary="检查账号专属凭据")
+async def account_credentials(account_id: str, response: Response, current_user: UserModel = Depends(get_current_user)):
+    """仅持有人可检查专属凭据状态。"""
+    response.headers["Cache-Control"] = "no-store"
+    owner = await service.held_account(account_id, current_user)
+    return ApiResponseSchema.success(data=credentials.summary(owner, await service.feedback_site(owner)))
+
+
+@router.patch("/{account_id}/credentials", response_model=ApiResponseSchema[CredentialSummary], summary="管理账号专属凭据")
+async def update_account_credentials(
+    account_id: str, data: CredentialChange, response: Response, current_user: UserModel = Depends(get_current_user),
+):
+    """独立管理账号私有字段，不能修改已核验身份或平台登录会话。"""
+    response.headers["Cache-Control"] = "no-store"
+    owner = await service.held_account(account_id, current_user)
+    return ApiResponseSchema.success(data=await credentials.change(
+        owner, data, current_user.id, site=await service.feedback_site(owner),
+    ))
 
 
 @router.patch("/{account_id}", response_model=ApiResponseSchema[AccountResponse], summary="更新账号")

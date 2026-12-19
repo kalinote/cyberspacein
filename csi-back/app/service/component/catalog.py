@@ -11,6 +11,7 @@ from app.models.action.action import ActionInstanceNodeModel
 from app.schemas.constants import ActionExecutionDriverEnum, COLLECTOR_COMPONENT_ID, LOCAL_BACKEND
 from app.utils.dict_helper import unpack_dict
 
+
 def select_collectors(
     node: ActionInstanceNodeModel, catalog: dict[str, dict[str, str] | None]
 ) -> dict[str, dict[str, str]]:
@@ -52,8 +53,12 @@ def select_collectors(
         resource = resources.get(name) or {}
         if not isinstance(resource, dict):
             raise ValueError(f"站点资源无效 {name}")
-        if name == "twitter" and mode == "keyword":
-            # 旧入口内置网页客户端授权头，新制品仅使用平台注入的配置。
+        binding = getattr(node, "instance_config", {}) or {}
+        if binding.get("account_operation") == "use_credentials":
+            if selected != [name] or binding.get("account_target") != name or not binding.get("_credential_versions"):
+                raise ValueError("凭据授权与采集站点不匹配")
+        elif name == "twitter" and mode == "keyword":
+            # 未绑定账号的历史蓝图仍按原站点资源校验。
             headers = resource.get("headers") or {}
             if not isinstance(headers, dict) or not any(
                 str(k).lower() == "authorization" and isinstance(v, str) and v.strip()

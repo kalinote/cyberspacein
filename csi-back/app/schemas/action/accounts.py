@@ -207,6 +207,7 @@ class AccountResponse(AccountListItemResponse):
     feedback_site: str | None = None
     has_grants: bool = False
     can_confirm_recovery: bool = False
+    is_holder: bool = False
 
     @classmethod
     def from_doc(cls, doc: "AccountModel", include_secrets: bool = False, *, supported: bool = False, holder: bool = False, operations: list[str] | None = None):
@@ -216,7 +217,7 @@ class AccountResponse(AccountListItemResponse):
         if not include_secrets:
             raw_credentials.update(password=None, two_fa_secret=None, extra_fields={})
         return cls(
-            **summary.model_dump(), is_deleted=doc.is_deleted,
+            **summary.model_dump(), is_deleted=doc.is_deleted, is_holder=holder,
             credentials=None if supported or doc.identity_id else CredentialsSchema.model_validate(raw_credentials),
             scheduler=SchedulerSchema.model_validate({
                 **doc.scheduler.model_dump(), "lease_expires_at": utc(doc.scheduler.lease_expires_at),

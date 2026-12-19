@@ -38,11 +38,12 @@ from app.schemas.action.accounts import (
     AccountCreateRequest, AccountUpdateRequest, GrantUpdate, LoginChallenge, LoginStart, LoginVerify, next_available, utc,
 )
 from app.schemas.action.execution import BlueprintExecutionPlan
-from app.schemas.action.sdk import SDKAccountReadRequest
+from app.schemas.action.sdk import SDKAccountRequest
 from app.schemas.constants import COLLECTOR_COMPONENT_ID, LOCAL_BACKEND, AccountAuthTypeEnum
 from app.schemas.general import PageParamsSchema
-from app.service.action.account import alerts, runtime, service, session
-from app.service.action.account.providers import AuthStep, ProviderFailure, VerifiedSession, providers
+from app.schemas.action.credential_set import CredentialChange
+from app.service.action.account import alerts, credentials, runtime, service, session
+from app.service.action.account.providers import AuthStep, ProviderFailure, VerifiedSession, providers, validate_extra_fields
 from app.service.action.account.repository import load_account, update_account
 from app.service.action.account.scheduler import AccountBatch, reserve_request
 from app.service.alert.engine import AlertEngine
@@ -112,11 +113,6 @@ class SimulatedProvider:
         """核对持久化密文解封结果。"""
         assert session == SESSION
         return VerifiedSession("identity-12345678", session)
-
-    async def execute(self, target, operation):
-        """仅接受测试所冻结的固定范围。"""
-        assert (target, operation) == ("feed-7", "list")
-        return {"items": [1, 2]}
 
     async def logout(self, session):
         """确认只注销本次会话。"""
@@ -218,11 +214,11 @@ def test_request_scope_and_runtime_fields():
     """T16 SDK 不允许自选账号或参数，普通请求无权写入运行状态。"""
     for key in ("account_id", "target", "url", "headers", "session", "operation"):
         with pytest.raises(ValidationError):
-            SDKAccountReadRequest.model_validate({"site": "sample", "attempt": 1, key: "unsafe"})
+            SDKAccountRequest.model_validate({"site": "sample", "attempt": 1, key: "unsafe"})
         with pytest.raises(ValueError):
-            runtime.validate_result({"nested": [{key if key in ("headers", "session") else "token": "x"}]}, SESSION)
+            validate_extra_fields({"nested": [{key if key in ("headers", "session") else "token": "x"}]})
     with pytest.raises(ValueError):
-        runtime.validate_result({"item": "prefix-" + SESSION}, SESSION)
+        validate_extra_fields({"item": float("inf")})
     update = AccountUpdateRequest.model_validate({
         "auth_session": {"headers": {}}, "enabled": False, "status": "RISK", "scheduler": {"is_busy": True},
         "rate_limit": {"blocked_until": None, "current_usage": 0}, "meta": {"key": "secret"},
@@ -367,14 +363,14 @@ async def test_exclusive_lease_stale_release_and_disabled_result(account_env):
     assert not result.enabled and not result.scheduler.is_busy and result.status == "ACTIVE"
 
 
-async def prepare_bound_run(env, binding):
+async def prepare_bound_run(env, binding, *, site="sample", version="1.0.0", options=None):
     """将真实授权、执行计划和单站点制品写入隔离库，供读取和状态反馈用例复用。"""
-    release = {"component_id": "collector_sample", "version": "1.0.0", "sha256": "a" * 64, "environment": "b" * 64}
+    release = {"component_id": f"collector_{site}", "version": version, "sha256": "a" * 64, "environment": "b" * 64}
     execution = {
         "driver": "component", "handler": "collector",
         "config": {"component": {
             "component_ids": [COLLECTOR_COMPONENT_ID],
-            "collector_catalog": {"sample": {**release, "capabilities": "default"}},
+            "collector_catalog": {site: {**release, "capabilities": "default,keyword" if options else "default"}},
         }},
     }
     plan = BlueprintExecutionPlan(
@@ -395,94 +391,70 @@ async def prepare_bound_run(env, binding):
     await ActionInstanceNodeModel(
         id="ni", action_id="a", node_id="node", definition_id="def", status="running",
         definition_snapshot={}, execution_spec_snapshot=execution, instance_config=plan.nodes[0].instance_config,
+        configs=[{"key": k, "value": v} for k, v in (options or {}).items()],
     ).insert()
     run = ComponentRunModel(
         id="run", node_instance_id="ni", action_id="a", component_id=COLLECTOR_COMPONENT_ID,
-        collector_releases={"sample": release}, status="running", execution_backend=LOCAL_BACKEND,
+        collector_releases={site: release}, status="running", execution_backend=LOCAL_BACKEND,
         lease_expires_at=datetime.now() + timedelta(minutes=2),
     )
     await run.insert()
     return plan, run
 
 
-async def test_runtime_read_cancel_denial_and_revocation(account_env, monkeypatch):
-    """AC-T2 以真实运行快照读取，拒绝旧版本、错误站点、暂停和被撤销的权限。"""
-    env = account_env
-    account = await authenticate(env)
-    account = await service.change_grants(account, GrantUpdate(auth_version=account.auth_version, grants=[GRANT]))
-    binding = {"account_id": account.id, "account_target": "feed-7", "account_operation": "list"}
-    plan, run = await prepare_bound_run(env, binding)
-    assert runtime.account_attempt(run) == 1
-    assert await runtime.account_token_options(run) == {"account_attempt": 1, "account_report_only": False}
-    action = await ActionInstanceModel.get("a")
-    assert not await runtime.account_waiting(action, "ni")
-    async with AccountBatch(account, "worker", "collect"):
-        assert await runtime.account_waiting(action, "ni")
-    account = await load_account(account.id)
-    original_count = account.scheduler.usage_count_total
-    assert not await runtime.account_waiting(action, "ni")
-    access = create_component_token("a", "ni", "run", 1)
-    token = decode_component_token(access)
-    context = ComponentContext("a", "ni", "run", COLLECTOR_COMPONENT_ID, frozenset(token["scope"]), token)
-    data = SDKAccountReadRequest(site="sample", attempt=1)
-    assert "sdk:account:read" not in decode_component_token(create_component_token("a", "ni", "run"))["scope"]
-    for forged in (data.model_copy(update={"site": "other"}), data.model_copy(update={"attempt": 2})):
-        with pytest.raises(ForbiddenException):
-            await runtime.read_account(context, forged)
-    assert (await load_account(account.id)).scheduler.usage_count_total == original_count
-    assert (await service.account_impact(account.id))["active_actions"] == 1
-    assert (await api.available_accounts("sample", env.user)).data[0]["id"] == account.id
-
-    async def denied(self, target, operation):
-        """明确的单目标拒绝。"""
-        raise ProviderFailure("denied")
-
-    original = SimulatedProvider.execute
-    monkeypatch.setattr(SimulatedProvider, "execute", denied)
-    with pytest.raises(ApiException):
-        await runtime.read_account(context, data)
-    assert not (await load_account(account.id)).lost_targets
-    monkeypatch.setattr(SimulatedProvider, "execute", original)
+async def test_runtime_credentials_and_revocation(account_env):
+    """自定义站点无需注册后端适配器，凭据读取仍受运行身份、站点及版本约束。"""
     from app.main import app
 
-    path = "/action/sdk/run/account/read"
+    env = account_env
+    site = "custom_news"
+    platform = await PlatformModel.get("legacy")
+    await platform.set({"spider_name": site})
+    created = await api.create_account(AccountCreateRequest(platform_id=platform.id, account_name="自定义站点"), env.user)
+    account = await load_account(created.data.id)
+    app_fields = {"api_id": "102030", "api_hash": "application-only", "token": "shared"}
+    private = {"session": "private-session\nline2", "token": "personal", "region.key": "test"}
+    for owner, fields in ((platform, app_fields), (account, private)):
+        await credentials.change(owner, CredentialChange(
+            revision=0, action="save", fields=[{"name": key, "value": value} for key, value in fields.items()],
+        ), env.user.id)
+    account = await load_account(account.id)
+    grant = {"user_id": env.user.id, "target": site, "operation": "use_credentials"}
+    account = await service.change_grants(account, GrantUpdate(auth_version=account.auth_version, grants=[grant]))
+    binding = {"account_id": account.id, "account_target": site, "account_operation": grant["operation"], "platforms": [site]}
+    plan, run = await prepare_bound_run(env, binding, site=site)
+    assert not any(value in plan.model_dump_json() for value in ("application-only", "private-session"))
+    opts = await runtime.account_token_options(run)
+    assert opts == {"account_attempt": 1, "account_report_only": False}
+    access = create_component_token("a", "ni", "run", **opts)
+    assert (await service.account_impact(account.id))["active_actions"] == 1
+    assert not await runtime.account_waiting(await ActionInstanceModel.get("a"), "ni")
+    path = "/action/sdk/run/account/credentials"
+    payload = {"site": site, "attempt": 1}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test/api/v1/") as client:
-        client.headers["Authorization"] = "Bearer " + create_component_token("a", "ni", "run")
-        assert (await client.post(path, json=data.model_dump())).json()["code"] == status_codes.FORBIDDEN
+        for token in (create_component_token("a", "ni", "run"), create_component_token("a", "ni", "run", 1, True)):
+            client.headers["Authorization"] = "Bearer " + token
+            assert (await client.post(path, json=payload)).json()["code"] == status_codes.FORBIDDEN
         client.headers["Authorization"] = "Bearer " + access
-        forged = {**data.model_dump(), "account_id": account.id}
-        assert (await client.post(path, json=forged)).json()["code"] == status_codes.VALIDATION_ERROR
-        async with AccountBatch(await load_account(account.id), "other-worker", "collect"):
-            retry = (await client.post(path, json=data.model_dump())).json()
-            assert retry["code"] == status_codes.ACCOUNT_BUSY and retry["data"]["retry_seconds"] > 0
-        result = await client.post(path, json=data.model_dump())
-        assert result.headers["cache-control"] == "no-store" and SESSION not in result.text
-        assert result.json()["data"] == {"items": [1, 2]}
-        feedback = {**data.model_dump(), "event_id": uuid4().hex, "status": "success",
-                    "observed_at_us": time.time_ns() // 1000}
-        assert (await client.post(path.replace("read", "report"), json=feedback)).json()["data"]["applied"]
-    monkeypatch.setattr(SimulatedProvider, "execute", denied)
-    with pytest.raises(ApiException):
-        await runtime.read_account(context, data)
-    assert (await load_account(account.id)).lost_targets == ["feed-7"]
-    monkeypatch.setattr(SimulatedProvider, "execute", original)
-    await runtime.read_account(context, data)
-    assert not (await load_account(account.id)).lost_targets
-
-    async def cancelled(self, target, operation):
-        """请求在途时取消运行。"""
+        for bad in ({"site": "other"}, {"attempt": 2}, {"platform_id": "other"}, {"account_id": env.account_id}):
+            assert (await client.post(path, json={**payload, **bad})).json()["code"] != 0
+        response = await client.post(path, json=payload)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["data"] == {"application": app_fields, "account": private}
+        await platform.set({"spider_name": "other"})
+        assert (await client.post(path, json=payload)).json()["code"] == status_codes.FORBIDDEN
+        await platform.set({"spider_name": site})
         await run.set({"cancel_requested": True})
-        return {"items": [3]}
-
-    monkeypatch.setattr(SimulatedProvider, "execute", cancelled)
-    with pytest.raises(ForbiddenException):
-        await runtime.read_account(context, data)
-    assert not (await load_account(account.id)).scheduler.is_busy
-    await run.set({"cancel_requested": False})
-    await api.disable_account(account.id)
-    await api.enable_account(account.id)
-    with pytest.raises(ForbiddenException):
-        await runtime.read_account(context, data)
+        assert (await client.post(path, json=payload)).json()["code"] == status_codes.FORBIDDEN
+        await run.set({"cancel_requested": False})
+        for revision, action in ((1, "disable"), (2, "enable")):
+            await credentials.change(await PlatformModel.get("legacy"), CredentialChange(
+                action=action, revision=revision,
+            ), env.user.id)
+            assert (await client.post(path, json=payload)).json()["code"] != 0
+        await api.disable_account(account.id)
+        await api.enable_account(account.id)
+        assert (await client.post(path, json=payload)).json()["code"] != 0
     current = await load_account(account.id)
     await service.change_grants(current, GrantUpdate(auth_version=current.auth_version, grants=[]))
     with pytest.raises(ForbiddenException):
@@ -519,7 +491,7 @@ async def test_feedback_without_provider(account_env, code, expected, signal):
         client.headers["Authorization"] = "Bearer " + access
         payload = {"site": "sample", "attempt": 1, "event_id": uuid4().hex,
                    "status": code, "observed_at_us": time.time_ns() // 1000}
-        assert (await client.post(base + "read", json={"site": "sample", "attempt": 1})).json()["code"] == status_codes.FORBIDDEN
+        assert (await client.post(base + "credentials", json={"site": "sample", "attempt": 1})).json()["code"] == status_codes.FORBIDDEN
         for change in ({"account_id": account.id}, {"session": "secret"}, {"status": "ACTIVE"},
                        {"retry_after": 60}, {"status": "limited"}, {"status": "limited", "retry_after": True}):
             response = await client.post(base + "report", json={**payload, **change})
@@ -791,7 +763,7 @@ async def test_http_permissions_account_alerts_and_stream(account_env, monkeypat
         for suffix in ("", "/events"):
             assert (await client.get(f"/alerts/instances/{alert.id}{suffix}")).json()["code"] == status_codes.FORBIDDEN
         assert (await client.get(path + "/list", headers=headers["component"])).json()["code"] == status_codes.UNAUTHORIZED
-        assert (await client.post("/action/sdk/c/account/read", json={"site": "sample", "attempt": 1})).json()["code"] == status_codes.UNAUTHORIZED
+        assert (await client.post("/action/sdk/c/account/credentials", json={"site": "sample", "attempt": 1})).json()["code"] == status_codes.UNAUTHORIZED
         client.headers.update(headers["owner"])
         authorized = await client.get(detail)
         assert authorized.headers["cache-control"] == "no-store"
@@ -861,6 +833,280 @@ async def test_integrity_alerts_and_adapter_removal(account_env, monkeypatch):
     assert not (await load_account(account.id)).auth_session
     await api.confirm_logout(account.id, env.user)
     assert not (await load_account(account.id)).logout_unconfirmed
+
+
+def test_credential_validation():
+    """拒绝含糊更新、空值、重复字段和伪造状态。"""
+    for fields in (
+        [{"name": "cookie", "value": " "}],
+        [{"name": "token", "value": "a"}, {"name": "TOKEN", "value": "b"}],
+        [{"name": "$invalid", "value": "a"}],
+        [{"name": "token", "value": "a" * 65537}],
+        [{"name": "token", "value": "a", "enabled": True}],
+    ):
+        with pytest.raises(ValidationError):
+            CredentialChange(action="save", revision=0, fields=fields)
+    with pytest.raises(ValidationError):
+        CredentialChange(action="clear", revision=1, fields=[])
+    with pytest.raises(ValidationError):
+        CredentialChange(action="save", revision=1, fields=[{"name": "id", "value": "a"}], remove=["id"])
+
+
+async def test_credential_http_lifecycle(account_env, monkeypatch):
+    """真实路由验证加密、权限、持有人、局部轮换、到期、清空和并发保护。"""
+    from app.main import app
+
+    env = account_env
+    now = datetime.now(timezone.utc)
+    headers = {}
+    code = "operation:action:account-credential:update"
+    await PermissionCodeModel(id=code, perm_key=code, name=code, category="operation").insert()
+    await GroupModel(id="operators", group_name="ops", display_name="测试", permissions=[code]).insert()
+    other = UserModel(id="other", username="other", display_name="其他用户", password_hash="mock", groups=["operators"])
+    await other.insert()
+    for user in (env.user, other):
+        sid = f"sid-{user.id}"
+        await LoginSessionModel(id=sid, user_id=user.id, created_at=now, last_activity_at=now,
+                                expires_at=now + timedelta(hours=1), credential_version=1, authorization_version=1).insert()
+        headers[user.id] = {"Authorization": "Bearer " + create_access_token(user.id, sid, 1, 1)}
+    path = "/platform/legacy/credentials"
+    private = f"/action/accounts/{env.account_id}/credentials"
+    values = {"api_id": "1034567", "api_hash": "protected-app-hash", "region.key": "test-only-field"}
+    body = {"revision": 0, "action": "save", "fields": [{"name": k, "value": v} for k, v in values.items()]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test/api/v1/") as client:
+        client.headers.update(headers["other"])
+        for url in (path, private):
+            assert (await client.get(url)).json()["code"] == status_codes.FORBIDDEN
+            assert (await client.patch(url, json=body)).json()["code"] == status_codes.FORBIDDEN
+        client.headers.update(headers["owner"])
+        assert (await client.get(path)).json()["data"]["status"] == "empty"
+        bad = await client.patch(path, json={**body, "fields": body["fields"] * 2})
+        assert bad.json()["code"] == status_codes.VALIDATION_ERROR and "protected-app-hash" not in bad.text
+        first, second = await asyncio.gather(client.patch(path, json=body), client.patch(path, json=body))
+        assert {first.json()["code"], second.json()["code"]} == {0, status_codes.CONFLICT_STATE}
+        result = await client.get(path)
+        assert result.headers["cache-control"] == "no-store"
+        assert result.json()["data"]["field_names"] == sorted(values)
+        assert result.json()["data"]["adapter_registered"] is False
+        raw = await PlatformModel.get_motor_collection().find_one({"_id": "legacy"})
+        assert raw["credential_set"]["ciphertext"].startswith("v1:")
+        public = await client.get("/platform/detail/legacy")
+        assert "credential_set" not in public.text
+        for value in values.values():
+            assert value not in str(raw) + public.text + first.text + second.text + result.text
+        assert (await client.delete("/platform/legacy")).json()["code"] != 0
+        edit = {"action": "save", "revision": 1, "fields": [{"name": "api_hash", "value": "new-hash"}],
+                "remove": ["region.key"], "expires_at": (now + timedelta(hours=1)).isoformat()}
+        assert (await client.patch(path, json=edit)).json()["data"]["revision"] == 2
+        assert credentials.read_fields(await PlatformModel.get("legacy")) == {"api_id": "1034567", "api_hash": "new-hash"}
+        for revision, action, expected in [(2, "disable", "disabled"), (3, "enable", "configured")]:
+            out = await client.patch(path, json={"action": action, "revision": revision})
+            assert out.json()["data"]["status"] == expected
+        monkeypatch.setenv("ACCOUNT_SESSION_KEYS", NEXT_KEY)
+        session.keyring.cache_clear()
+        assert (await client.get(path)).json()["data"]["status"] == "unreadable"
+        assert (await client.patch(path, json={**edit, "revision": 4})).json()["code"] != 0
+        assert (await client.patch(path, json={"action": "clear", "revision": 4})).json()["data"]["status"] == "empty"
+        assert not (await PlatformModel.get("legacy")).credential_set.ciphertext
+        assert (await client.patch(path, json=body)).json()["code"] == status_codes.CONFLICT_STATE
+        assert (await client.delete("/platform/legacy")).json()["code"] == 0
+        assert (await client.get(path)).json()["code"] != 0
+
+
+class CredentialAdapter(SimulatedProvider):
+    """模拟平台声明所需字段，未声明的值不能进入适配器。"""
+
+    application_fields = ("api_id", "api_hash")
+    account_fields = ("cookie", "session")
+
+    def bind_credentials(self, *, application, account):
+        """验证平台与账号分离，包含换行的会话原样到达。"""
+        assert application == {"api_id": "102030", "api_hash": "protected-hash"}
+        assert account == {"cookie": "user=test-only", "session": "line-one\nline-two"}
+        self.cookie = account["cookie"]
+
+
+async def test_credential_adapter_and_revocation(account_env, monkeypatch):
+    """从管理接口到登录适配器校验路径，拒绝泄漏、跨域密文、过期及撤销后的读取。"""
+    from app.api.v1.endpoints import platform as platform_api
+
+    env = account_env
+    monkeypatch.setitem(providers, "sample", CredentialAdapter)
+    with pytest.raises(ApiException):
+        await authenticate(env)
+    app_values = {"api_id": "102030", "api_hash": "protected-hash", "token": "do-not-deliver"}
+    private = {"session": "line-one\nline-two", "cookie": "user=test-only", "token": "private-token"}
+    for key, values in (("sample", app_values), (env.account_id, private)):
+        change = CredentialChange(revision=0, action="save", fields=[{"name": k, "value": v} for k, v in values.items()])
+        endpoint = platform_api.update_platform_credentials if key == "sample" else api.update_account_credentials
+        res = await endpoint(key, change, Response(), env.user)
+        assert res.data.status == "configured" and res.data.adapter_registered
+    owner = await load_account(env.account_id)
+    assert "user=test-only" not in str(owner.model_dump())
+    detail = await service.account_response(owner, env.user)
+    assert detail.is_holder and "private-token" not in detail.model_dump_json()
+    owner.challenge_expires_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+    with pytest.raises(ApiException):
+        await credentials.change(owner, CredentialChange(revision=1, action="clear"), env.user.id)
+    owner.challenge_expires_at = None
+    with pytest.raises(ApiException):
+        await service.save_configuration(owner, AccountUpdateRequest(platform_id="legacy"))
+    other = await PlatformModel.get("legacy")
+    other.credential_set = owner.credential_set
+    with pytest.raises(ApiException):
+        credentials.read_fields(other)
+    owner.credential_set.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    with pytest.raises(ApiException):
+        await credentials.resolve(owner, CredentialAdapter)
+    account = await authenticate(env)
+    account = await service.change_grants(account, GrantUpdate(auth_version=account.auth_version, grants=[GRANT]))
+    plan, _ = await prepare_bound_run(env, {"account_id": account.id, "account_target": "feed-7", "account_operation": "list"})
+    assert "protected-hash" not in plan.model_dump_json()
+    token = decode_component_token(create_component_token("a", "ni", "run", 1))
+    context = ComponentContext("a", "ni", "run", COLLECTOR_COMPONENT_ID, frozenset(token["scope"]), token)
+    data = SDKAccountRequest(site="sample", attempt=1)
+    # 普通登录授权不能取走手动凭据。
+    with pytest.raises(ForbiddenException):
+        await runtime.get_credentials(context, data)
+    for revision, action in [(1, "disable"), (2, "enable")]:
+        await credentials.change(await PlatformModel.get("sample"), CredentialChange(revision=revision, action=action), env.user.id)
+        assert bool((await api.available_accounts("sample", env.user)).data) == (action == "enable")
+        with pytest.raises(ApiException):
+            await runtime.get_credentials(context, data)
+    before = await load_account(account.id)
+    await credentials.change(before, CredentialChange(revision=1, action="clear"), env.user.id)
+    after = await load_account(account.id)
+    assert after.auth_version > before.auth_version and not after.credential_set.ciphertext
+    assert after.last_checked_at is None
+
+
+async def test_manual_search_end_to_end(account_env, monkeypatch):
+    """由 SDK 取凭据后在采集器内直接搜索；模拟网络出口，使用真实鉴权、存储和反馈路由。"""
+    import json
+    import runpy
+    import sys
+    from pathlib import Path
+    from unittest.mock import MagicMock, Mock
+
+    from app.main import app
+    from app.service.component.catalog import select_collectors
+
+    env = account_env
+    root = Path(__file__).resolve().parents[3]
+    site = root / "csi-collectors/twitter"
+    spec = json.loads((site / "manifest.json").read_bytes())
+    options = json.loads((site.parent / "samples/twitter.json").read_bytes())["config"]
+    samples = options.pop("samples")["twitter"]
+    options.update(crawler_type="keyword", platforms=["twitter"])
+    platform = await PlatformModel.get("legacy")
+    await platform.set({"spider_name": "twitter"})
+    created = await api.create_account(AccountCreateRequest(platform_id="legacy", account_name="手动认证"), env.user)
+    assert set(created.data.operations) == {"use_credentials", "report_status"}
+    account = await load_account(created.data.id)
+    grant = {"user_id": env.user.id, "target": "twitter", "operation": "use_credentials"}
+    with pytest.raises(ApiException):
+        await service.change_grants(account, GrantUpdate(auth_version=account.auth_version, grants=[grant]))
+    shared = "Bearer sample-authorization-only"
+    private = "auth_token=sample-secret-token; other=not-forwarded; ct0=sample-xsrf"
+    for owner, key, value in ((platform, "authorization", shared), (account, "cookie", private)):
+        await credentials.change(owner, CredentialChange(
+            revision=0, action="save", fields=[{"name": key, "value": value}],
+        ), env.user.id)
+    account = await load_account(account.id)
+    account = await service.change_grants(account, GrantUpdate(auth_version=account.auth_version, grants=[grant]))
+    assert (await api.available_accounts("twitter", env.user)).data[0]["scopes"] == [
+        {"target": "twitter", "operation": "use_credentials"}
+    ]
+    binding = {"account_id": account.id, "account_target": "twitter", "account_operation": "use_credentials",
+               "platforms": ["twitter"], "crawler_type": "keyword"}
+    plan, run = await prepare_bound_run(env, binding, site="twitter", version=spec["version"], options=options)
+    assert private not in plan.model_dump_json() and shared not in plan.model_dump_json()
+    node = await ActionInstanceNodeModel.get("ni")
+    assert select_collectors(node, plan.nodes[0].execution.config["component"]["collector_catalog"]) == run.collector_releases
+    access = create_component_token("a", "ni", "run", **await runtime.account_token_options(run))
+    # 从独立 SDK 环境或交付包加载客户端，不给后端添加运行依赖。
+    sdk_root = root / "base_components_sdk"
+    sdk = os.environ.get("CSI_TEST_SDK_WHEEL") or str(sdk_root)
+    monkeypatch.setattr(sys, "path", [sdk, *sys.path, str(sdk_root / ".venv/Lib/site-packages"),
+                                    *map(str, (sdk_root / ".venv/lib").glob("python*/site-packages"))])
+    from csi_base_component_sdk.backend_client import BackendClient
+    from csi_base_component_sdk.collector import context as sdk_context
+
+    assert Path(sys.modules[BackendClient.__module__].__file__).is_relative_to(Path(sdk))
+    backend = BackendClient("http://test/api/v1", "run")
+    backend.set_token(access)
+    backend.attempt = 1
+    loop = asyncio.get_running_loop()
+    collect = runpy.run_path(str(site / "collector.py"))["collect"]
+    calls = []
+    network = MagicMock()
+    http = MagicMock()
+    http.client.IncompleteRead = EOFError
+    http.client.HTTPSConnection.return_value = network
+    monkeypatch.setattr(sdk_context, "http", http)
+    monkeypatch.setattr(sdk_context, "ssl", MagicMock())
+    monkeypatch.setattr(sdk_context, "socket", SimpleNamespace(
+        SOCK_STREAM=1, getaddrinfo=Mock(return_value=[(None, None, None, None, ("1.1.1.1", 443))]),
+    ))
+    responses = []
+    url = next(key for key in samples if "SearchTimeline" in key)
+    for code, content in [(200, entry["response"]) for entry in samples[url]] + [(302, {}), (429, {}), (401, {})]:
+        response = MagicMock(status=code)
+        response.__enter__.return_value = response
+        response.read1.side_effect = [json.dumps(content).encode(), b""]
+        response.getheader.side_effect = {"Retry-After": "60", "Location": "https://example.invalid"}.get
+        responses.append(response)
+    network.getresponse.side_effect = responses
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test/api/v1/") as client:
+        def sdk_transport(method, url, **kwargs):
+            """仅凭据和状态走 CSI，其余请求必须在站点进程发出。"""
+            endpoint = url.rsplit("/", 1)[-1]
+            assert endpoint in ("credentials", "report") and not kwargs["allow_redirects"]
+            assert kwargs["headers"]["Authorization"] == "Bearer " + access
+            assert "sample-secret-token" not in str(kwargs["json"]) and shared not in str(kwargs["json"])
+            calls.append(endpoint)
+            future = asyncio.run_coroutine_threadsafe(client.request(
+                method, url, headers=kwargs["headers"], json=kwargs["json"],
+            ), loop)
+            return future.result(10)
+
+        monkeypatch.setattr(backend._session, "request", sdk_transport)
+
+        def search():
+            """以真实采集上下文发起新一轮搜索。"""
+            ctx = sdk_context.CollectorContext(spec, options, {}, Mock(), credential_reader=backend.get_credentials,
+                                              account_reporter=backend.report_account_status)
+            ctx._interval = 0
+            return list(collect(ctx))
+
+        rows = await asyncio.to_thread(search)
+        assert [row["post_type"] for row in rows] == ["original", "reply"]
+        assert shared not in str(rows) and "sample-secret-token" not in str(rows)
+        assert calls == ["credentials", "report"]
+        assert network.request.call_count == 2
+        for request, sample in zip(network.request.call_args_list, samples[url], strict=True):
+            assert request.args == ("POST", url.removeprefix("https://x.com"))
+            assert json.loads(request.kwargs["body"]) == sample["request"]
+            headers = request.kwargs["headers"]
+            assert headers["authorization"] == shared and headers["x-csrf-token"] == "sample-xsrf"
+            assert headers["Cookie"] == "auth_token=sample-secret-token; ct0=sample-xsrf"
+        current = await load_account(account.id)
+        assert current.verified_targets == ["twitter"] and not current.identity_id
+        with pytest.raises(ValueError, match="重定向"):
+            await asyncio.to_thread(search)
+        with pytest.raises(ValueError, match="429"):
+            await asyncio.to_thread(search)
+        current = await load_account(account.id)
+        assert next_available(current, datetime.now(timezone.utc))
+        await update_account(current, {"rate_limit.blocked_until": None, "rate_limit.cooldown_until": None})
+        with pytest.raises(ValueError, match="401"):
+            await asyncio.to_thread(search)
+        current = await load_account(account.id)
+        assert current.status == "EXPIRED" and service.can_confirm_recovery(current)
+        assert not (await api.available_accounts("twitter", env.user)).data
+        assert network.request.call_count == 5
+        backend.close()
 
 
 async def test_database_index_preflight(account_env):

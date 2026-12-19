@@ -23,6 +23,10 @@
         <el-button v-if="hasPerm(perm.state)" :disabled="busy" @click="decide(account.enabled ? 'disable' : 'enable')">{{ account.enabled ? '停用' : '启用' }}</el-button>
         <el-button v-if="hasPerm(perm.state) && stale" type="warning" plain :disabled="busy" @click="decide('release')">回收占用</el-button>
         <el-button v-if="canLogout && account.has_session" type="danger" plain :disabled="busy" @click="decide('logout')">注销会话</el-button>
+        <CredentialManager v-if="account.platform_id && hasPerm(PERM.operations.content.platform.credential)"
+          :key="account.platform_id" :resource-id="account.platform_id" :name="platformName || account.platform_id" :mobile="mobile" compact />
+        <CredentialManager v-if="account.is_holder && hasPerm(perm.credential)" scope="account"
+          :resource-id="account.id" :name="account.account_name" :mobile="mobile" @changed="emit('changed')" />
         <el-button v-if="canLogout && account.login_state === 'logout_unconfirmed' && !account.is_busy" type="warning" plain :disabled="busy" @click="decide('confirm-logout')">核验注销</el-button>
       </div>
     </div>
@@ -34,7 +38,7 @@
         <small v-if="mobile">{{ account.account_name }}</small>
       </header>
       <template v-if="mode === 'grants'">
-        <p v-if="account.feedback_site" class="step-copy">仅授权此站点反馈访问状态。采集器无法读取账号凭据。移除授权并保存后立即撤销。</p>
+        <p v-if="account.feedback_site" class="step-copy">「使用凭据」允许该站点的采集器读取平台和账号的已启用凭据并直接请求站点。请只给可信采集器授权。仅反馈状态无法读取凭据。</p>
         <p v-else class="step-copy">每条授权只允许一名 CSI 用户执行一项目标操作。删除后保存即撤销。变更后，已创建的行动需要重新发起。</p>
         <div v-if="!grants.length" class="empty-grants">尚未授权任何用户</div>
         <div v-for="(grant, index) in grants" :key="index" class="grant-row">
@@ -51,7 +55,7 @@
           </label>
           <label v-if="account.feedback_site">站点<el-input :model-value="grant.target" disabled /></label>
           <label v-else>目标 ID<el-input v-model.trim="grant.target" maxlength="256" placeholder="平台目标 ID" /></label>
-          <label>操作<el-select v-model="grant.operation" placeholder="操作"><el-option v-for="op in account.operations" :key="op" :label="op === 'report_status' ? '反馈账号状态' : op" :value="op" /></el-select></label>
+          <label>操作<el-select v-model="grant.operation" placeholder="操作"><el-option v-for="op in account.operations" :key="op" :label="op === 'report_status' ? '仅反馈账号状态' : op === 'use_credentials' ? '使用凭据' : op" :value="op" /></el-select></label>
           <el-button type="danger" link :aria-label="'移除授权 ' + (index + 1)" @click="grants.splice(index, 1)">移除</el-button>
         </div>
         <el-button plain :disabled="busy || grants.length >= 500" @click="addGrant">＋ 添加授权</el-button>
@@ -94,6 +98,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { actionApi } from '@/api/action'
+import CredentialManager from '@/components/platform/CredentialManager.vue'
 import { systemApi } from '@/api/system'
 import { getAuthState } from '@/stores/auth'
 import { formatDateTime } from '@/utils/action'
@@ -101,7 +106,7 @@ import { impactSummary, loginStates } from '@/utils/action/collectionAccount'
 import { PERM } from '@/utils/permissions'
 import { hasPerm } from '@/utils/permissionKit'
 
-const props = defineProps({ account: { type: Object, required: true }, mobile: Boolean })
+const props = defineProps({ account: { type: Object, required: true }, platformName: String, mobile: Boolean })
 const emit = defineEmits(['changed', 'editing'])
 const perm = PERM.operations.action.account
 const mode = ref('overview'), decision = ref(''), busy = ref(false), error = ref(''), impact = ref(null)
@@ -126,6 +131,7 @@ const hint = computed(() => {
   if (account.login_state === 'logout_unconfirmed') return '本地会话已清除。请在平台核实对应设备已退出，再确认注销。'
   if (account.retry_at) return '账号正在等待平台或本地配额恢复。修改频率不会解除平台限制。'
   if (account.status_reason) return account.status_reason
+  if (account.operations?.includes('use_credentials')) return `先保存平台或账号凭据，再在目标授权里选择「使用凭据」。绑定此账号的 ${account.feedback_site} 采集器可通过 SDK 获取原始字段。`
   if (account.feedback_site) return `可授权 ${account.feedback_site} 反馈访问状态，采集器不获取登录凭据。`
   if (account.login_state === 'unsupported' && account.has_session) return '平台暂不可用。注销会清除本地会话，远端设备需要手动核验。'
   if (account.login_state === 'check_required') return '账号运行环境已变更，请先检查登录状态。'

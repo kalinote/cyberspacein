@@ -94,7 +94,7 @@ export const PERM = Object.freeze({
       article: { read: 'operation:content:article:read', update: 'operation:content:article:update' },
       post: { read: 'operation:content:post:read' },
       forum: { read: 'operation:content:forum:read', update: 'operation:content:forum:update' },
-      platform: { read: 'operation:content:platform:read', delete: 'operation:content:platform:delete', create: 'operation:content:platform:create' }
+      platform: { credential: 'operation:content:platform-credential:update', read: 'operation:content:platform:read', delete: 'operation:content:platform:delete', create: 'operation:content:platform:create' }
     },
     target: {
       highlight: { update: 'operation:target:highlight:update' },
@@ -135,6 +135,7 @@ export const PERM = Object.freeze({
         listRead: 'operation:action:account-list:read',
         detailRead: 'operation:action:account-detail:read',
         secretRead: 'operation:action:account-secret:read',
+        credential: 'operation:action:account-credential:update',
         use: 'operation:action:account-use:execute',
         authenticate: 'operation:action:account-authenticate:execute',
         logout: 'operation:action:account-logout:execute',

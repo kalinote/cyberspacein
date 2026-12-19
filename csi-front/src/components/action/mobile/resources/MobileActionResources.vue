@@ -44,6 +44,7 @@
           <el-button v-if="detailMode === 'version'" link @click="detail = selectedFamily; detailMode = 'family'">返回版本列表</el-button>
           <h2 v-if="!accountEditing" class="resource-detail-title">{{ currentResource.name || currentResource.account_name || currentResource.label || currentResource.handle_name }}</h2>
           <AccountOperations v-if="activeTab === 'accounts' && detailVisible" :key="currentResource.id"
+            :platform-name="platforms.find(item => item.id === currentResource.platform_id)?.name"
             :account="currentResource" mobile @editing="accountEditing = $event" @changed="refreshAccount" />
           <MobileResourceFields v-if="!accountEditing" :fields="detailFields" />
           <router-link v-if="activeTab === 'baseComponents'" class="flex min-h-12 items-center justify-center rounded-xl bg-blue-50 font-semibold text-blue-700"

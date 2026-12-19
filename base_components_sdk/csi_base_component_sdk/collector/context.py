@@ -65,10 +65,20 @@ def checked_headers(headers):
     return result
 
 
+class CollectorHTTPError(ValueError):
+    """只公开状态码和限流时间，供站点决定如何反馈账号状态。"""
+
+    def __init__(self, response):
+        super().__init__(f"站点响应异常 {response.status}")
+        self.status_code = response.status
+        self.retry_after = response.getheader("Retry-After")
+        self.rate_limit_reset = response.getheader("X-Rate-Limit-Reset")
+
+
 class CollectorContext:
     """每站独立的参数和请求能力，不向站点传入完整组件上下文。"""
 
-    def __init__(self, manifest, options, resources, cancelled, samples=None, *, account_reader=None, account_reporter=None):
+    def __init__(self, manifest, options, resources, cancelled, samples=None, *, credential_reader=None, account_reporter=None):
         """按站点拆分参数，样本模式禁止任何真实请求。"""
         self.site = manifest["id"]
         self._extended = manifest.get("spec_version") in ("1.1", "1.2", "1.3")
@@ -99,7 +109,8 @@ class CollectorContext:
         self._domains = tuple(manifest["domains"])
         self.article_check = None
         self.offline = samples is not None
-        self._account_reader = None if self.offline else account_reader
+        self._credential_reader = None if self.offline else credential_reader
+        self.has_credentials = self._credential_reader is not None
         self._account_reporter = None if self.offline else account_reporter
         self._samples = samples
         self._next = 0
@@ -159,14 +170,14 @@ class CollectorContext:
         self.raise_if_cancelled()
         return receipt
 
-    def read_account(self) -> dict:
-        """仅请求当前站点已获授权的操作，在请求前后检查取消状态。"""
-        if self._account_reader is None:
-            raise RuntimeError("当前采集任务没有可用的账号授权")
+    def get_credentials(self) -> dict[str, dict[str, str]]:
+        """按绑定站点读取 application 和 account 两组原始字段，不缓存到配置或采集输出。"""
+        if not self.has_credentials:
+            raise RuntimeError("当前采集任务没有凭据读取授权")
         while True:
             self.raise_if_cancelled()
             try:
-                result = self._account_reader(self.site)
+                result = self._credential_reader(self.site)
             except AccountRetry as wait:
                 until = time.monotonic() + wait.seconds
                 while (remaining := until - time.monotonic()) > 0:
@@ -414,7 +425,7 @@ class CollectorContext:
                         if response.status != 200:
                             if referer:
                                 raise OSError("图片请求失败")
-                            raise ValueError(f"站点响应异常 {response.status}")
+                            raise CollectorHTTPError(response)
                         data = bytearray()
                         while chunk := response.read1(65536):
                             self.raise_if_cancelled()

@@ -1,7 +1,7 @@
 """行动冻结账号范围与组件调用时的二次授权。"""
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from app.core.exceptions import ApiException, ForbiddenException
 from app.models.action.accounts import AccountModel
@@ -10,13 +10,13 @@ from app.models.action.component_run import ComponentRunModel
 from app.models.auth.user import UserModel
 from app.schemas.action.accounts import AccountBinding, next_available, utc
 from app.schemas.action.execution import BlueprintExecutionPlan
-from app.schemas.action.sdk import SDKAccountReadRequest, SDKAccountReportRequest
+from app.schemas.action.sdk import SDKAccountRequest, SDKAccountReportRequest
 from app.schemas.constants import COLLECTOR_COMPONENT_ID, LOCAL_BACKEND
-from app.service.action.account.providers import ProviderFailure, get_provider, validate_result
+from app.service.action.account.credentials import collector_credentials, resolve
+from app.service.action.account.providers import ProviderFailure, get_provider
 from app.service.action.account.repository import load_account, update_account
-from app.service.action.account.scheduler import READ_REQUESTS, AccountBatch, failure_changes
-from app.service.action.account.service import REPORT_ONLY, feedback_site, granted_scopes
-from app.service.action.account.session import restore_session
+from app.service.action.account.scheduler import READ_REQUESTS, failure_changes, verify_available
+from app.service.action.account.service import REPORT_ONLY, USE_CREDENTIALS, feedback_site, granted_scopes
 from app.service.component.catalog import validate_site_release
 from app.utils import status_codes
 
@@ -35,7 +35,7 @@ def account_attempt(run: ComponentRunModel) -> int | None:
 
 
 async def account_token_options(run: ComponentRunModel) -> dict:
-    """发证与续签都按绑定区分只反馈和后端代读，不向普通组件签发账号能力。"""
+    """发证与续签都按绑定区分状态反馈和凭据读取，不向普通组件签发账号能力。"""
     attempt = account_attempt(run)
     if attempt is None:
         return {}
@@ -46,7 +46,7 @@ async def account_token_options(run: ComponentRunModel) -> dict:
     config = (node or {}).get("instance_config", {})
     if "_account_version" not in config:
         return {}
-    return {"account_attempt": attempt, "account_report_only": config.get("account_operation") == REPORT_ONLY}
+    return {"account_attempt": attempt, "account_report_only": config.get("account_operation") != USE_CREDENTIALS}
 
 
 async def authorized_account(binding: AccountBinding, user_id: str | None) -> AccountModel:
@@ -63,7 +63,7 @@ async def authorized_account(binding: AccountBinding, user_id: str | None) -> Ac
         raise denied
     if not account.enabled or account.logout_started_at or account.logout_unconfirmed:
         raise denied
-    if binding.account_operation == REPORT_ONLY:
+    if binding.account_operation in (REPORT_ONLY, USE_CREDENTIALS):
         if await feedback_site(account) != binding.account_target:
             raise denied
     elif binding.account_operation not in get_provider(account.platform_id).operations:
@@ -84,13 +84,20 @@ async def freeze_accounts(plan: BlueprintExecutionPlan, user_id: str | None) -> 
             sites = sites.get("value")
         if isinstance(sites, str):
             sites = sites.split(",")
-        direct = binding.account_operation == REPORT_ONLY
+        direct = binding.account_operation in (REPORT_ONLY, USE_CREDENTIALS)
         site = binding.account_target if direct else get_provider(account.platform_id).site
         if direct and (account.status != "ACTIVE" or not sites):
-            raise ForbiddenException("反馈账号不可用或未指定采集站点")
+            raise ForbiddenException("账号不可用或未指定采集站点")
         if sites and (not isinstance(sites, list) or {str(item).strip() for item in sites} != {site}):
             raise ForbiddenException("采集账号仅可绑定所属的单个站点")
         config["_account_version"] = account.auth_version
+        config.pop("_credential_versions", None)
+        if binding.account_operation == USE_CREDENTIALS:
+            config["_credential_versions"] = (await collector_credentials(account, site)).versions
+        elif not direct:
+            bundle = await resolve(account, get_provider(account.platform_id))
+            if bundle.versions:
+                config["_credential_versions"] = bundle.versions
 
 
 async def account_waiting(action: ActionInstanceModel, node_instance_id: str) -> bool:
@@ -117,22 +124,24 @@ async def account_waiting(action: ActionInstanceModel, node_instance_id: str) ->
     })
     if not account:
         return False
+    single = frozen.instance_config.get("account_operation") in (REPORT_ONLY, USE_CREDENTIALS)
     return account.scheduler.is_busy or next_available(
-        account, datetime.now(timezone.utc),
-        requests=1 if frozen.instance_config.get("account_operation") == REPORT_ONLY else READ_REQUESTS,
+        account, datetime.now(timezone.utc), requests=1 if single else READ_REQUESTS,
     ) is not None
 
 
-async def check_run(context: "ComponentContext", data: SDKAccountReadRequest) -> tuple[AccountModel, AccountBinding]:
-    """每次远程访问和结果交付前验证运行租约、冻结制品与账号授权。
+async def check_run(
+    context: "ComponentContext", data: SDKAccountRequest,
+) -> tuple[AccountModel, AccountBinding, dict]:
+    """读取凭据或接收反馈前验证运行租约、冻结制品与账号授权。
 
     Args:
         context: 已验证组件凭证中的运行身份。
-        data: SDK 只能声明站点、执行次数和受限的反馈事实。
+        data: SDK 只能声明站点、执行次数、反馈事实。
     """
     denied = ForbiddenException("采集运行已失效或超出冻结的账号范围")
     reporting = isinstance(data, SDKAccountReportRequest)
-    scope = "sdk:account:report" if reporting else "sdk:account:read"
+    scope = "sdk:account:report" if reporting else "sdk:account:credentials"
     if context.claims.get("account_attempt") != data.attempt or scope not in context.scopes:
         raise denied
     run = await ComponentRunModel.find_one({
@@ -167,8 +176,10 @@ async def check_run(context: "ComponentContext", data: SDKAccountReadRequest) ->
     if {key: value for key, value in release.items() if key != "capabilities"} != run.collector_releases[data.site]:
         raise denied
     account = await authorized_account(binding, action.initiator_user_id)
-    if binding.account_operation == REPORT_ONLY:
-        if not reporting or binding.account_target != data.site:
+    if not reporting and binding.account_operation != USE_CREDENTIALS:
+        raise denied
+    if binding.account_operation in (REPORT_ONLY, USE_CREDENTIALS):
+        if binding.account_target != data.site:
             raise denied
     elif get_provider(account.platform_id).site != data.site:
         raise denied
@@ -180,29 +191,21 @@ async def check_run(context: "ComponentContext", data: SDKAccountReadRequest) ->
                 and previous.get("invalidated") and previous.get("version") == version
                 and previous.get("run") == run.id and previous.get("event") == data.model_dump()):
             raise denied
-    return account, binding
+    return account, binding, frozen.instance_config
 
 
-async def read_account(context: "ComponentContext", data: SDKAccountReadRequest) -> dict[str, Any]:
-    """在短租约内按冻结参数完成一次受控读取，不接受组件自选的地址或认证材料。"""
-    account, binding = await check_run(context, data)
-    async with AccountBatch(account, context.component_run_id, "collect") as batch:
-        verified = await restore_session(batch)
-        await check_run(context, data)
-        target = binding.account_target
-        result = await batch.request(batch.provider.execute, target, binding.account_operation, target=target)
-        try:
-            if not isinstance(result, dict):
-                raise ValueError
-            validate_result(result, verified.session)
-        except (ValueError, RecursionError):
-            raise ApiException(status_codes.OPERATION_FAILED, "平台返回了不允许传递的结果") from None
-        await check_run(context, data)
-        await batch.save({
-            "verified_targets": sorted(set(batch.account.verified_targets) | {target}),
-            "lost_targets": [item for item in batch.account.lost_targets if item != target],
-        })
-    return result
+async def get_credentials(context: "ComponentContext", data: SDKAccountRequest) -> dict[str, dict[str, str]]:
+    """仅向当前采集任务交付所属平台和已绑定账号的手动凭据。"""
+    account, _, config = await check_run(context, data)
+    if account.status != "ACTIVE" or account.session_integrity_error:
+        raise ApiException(status_codes.ACCOUNT_LOGIN_REQUIRED, "账号状态异常，请先核验")
+    if account.scheduler.is_busy:
+        raise ApiException(status_codes.ACCOUNT_BUSY, "账号正在使用", {"retry_seconds": 2})
+    verify_available(account, datetime.now(timezone.utc), purpose="feedback")
+    bundle = await collector_credentials(account, data.site)
+    if bundle.versions != config.get("_credential_versions"):
+        raise ForbiddenException("凭据已变更，请重新发起行动")
+    return {"application": bundle.application, "account": bundle.account}
 
 
 async def report_account_status(context: "ComponentContext", data: SDKAccountReportRequest) -> dict:
@@ -213,7 +216,7 @@ async def report_account_status(context: "ComponentContext", data: SDKAccountRep
         data: 不含账号标识或认证材料的状态事件。
     """
     for attempt in range(3):
-        account, binding = await check_run(context, data)
+        account, binding, _ = await check_run(context, data)
         previous = account.meta.get("last_account_report", {})
         event = data.model_dump()
         last = previous.get("event", {})
@@ -246,7 +249,7 @@ async def report_account_status(context: "ComponentContext", data: SDKAccountRep
         invalidated = "status" in changes
         changes["meta.last_account_report"] = {
             "run": context.component_run_id, "event": event,
-            "version": account.auth_version, "invalidated": invalidated, "direct": binding.account_operation == REPORT_ONLY,
+            "version": account.auth_version, "invalidated": invalidated, "direct": binding.account_operation in (REPORT_ONLY, USE_CREDENTIALS),
         }
         try:
             await update_account(account, changes, invalidate=invalidated, now=now,

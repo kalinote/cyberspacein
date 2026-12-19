@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from pymongo import ASCENDING, IndexModel
 
 from app.schemas.action.accounts import AccountGrant
+from app.schemas.action.credential_set import CredentialRecord
 
 from app.schemas.constants import (
     AccountAuthTypeEnum,
@@ -105,6 +106,7 @@ class AccountModel(Document):
     alert_state: dict[str, dict[str, Any]] = Field(default_factory=dict, repr=False)
     alert_pending: list[dict[str, Any]] = Field(default_factory=list, repr=False)
 
+    credential_set: CredentialRecord = Field(default_factory=CredentialRecord, repr=False)
     credentials: CredentialsModel = Field(default_factory=CredentialsModel, description="登录凭证")
     auth_session: AuthSessionModel | None = Field(default=None, description="认证状态信息")
     status: AccountStatusEnum = Field(default=AccountStatusEnum.ACTIVE, description="状态")

@@ -11,7 +11,7 @@ from app.models.action.component_run import ComponentRunModel
 from app.models.action.node import ActionNodeModel
 from app.schemas.action.log import ComponentLogBatchRequest, ComponentLogBatchResponse
 from app.schemas.action.sdk import (
-    SDKAccountReadRequest,
+    SDKAccountRequest,
     SDKAccountReportRequest,
     SDKComponentInitResponse,
     SDKHeartbeatRequest,
@@ -31,8 +31,8 @@ from app.schemas.component_signal import (
 )
 from app.schemas.response import ApiResponseSchema
 from app.service.action import ActionInstanceService
-from app.service.action.account.runtime import account_attempt, account_token_options, read_account, report_account_status
-from app.service.action.account.service import REPORT_ONLY
+from app.service.action.account.runtime import account_attempt, account_token_options, get_credentials, report_account_status
+from app.service.action.account.service import USE_CREDENTIALS
 from app.service.action.log import ActionLogService
 from app.service.component_signal.ingestion import ComponentSignalIngestionService
 from app.utils.dict_helper import unpack_dict
@@ -308,7 +308,7 @@ async def get_component_init(component_run_id: str):
             component_run_id=component_run.id,
             component_id=component_run.component_id,
             attempt=component_run.attempt,
-            account_access=feedback and instance_config.get("account_operation") != REPORT_ONLY,
+            credential_access=feedback and instance_config.get("account_operation") == USE_CREDENTIALS,
             account_feedback=feedback,
             config=config,
             inputs=inputs,
@@ -409,19 +409,19 @@ async def heartbeat(component_run_id: str, data: SDKHeartbeatRequest):
 
 
 @router.post(
-    "/{component_run_id}/account/read",
+    "/{component_run_id}/account/credentials",
     response_model=ApiResponseSchema[dict[str, Any]],
-    summary="按冻结的账号授权读取当前站点数据",
+    summary="获取已绑定站点的应用与账号凭据",
 )
-async def read_bound_account(
-    component_run_id: str, data: SDKAccountReadRequest, request: Request, response: Response,
+async def get_bound_credentials(
+    component_run_id: str, data: SDKAccountRequest, request: Request, response: Response,
 ):
     """只接受带有本轮范围的组件凭证。"""
     context = request.state.component_context
     if context.component_run_id != component_run_id:
         raise ForbiddenException("组件凭证与当前运行不匹配")
     response.headers["Cache-Control"] = "no-store"
-    return ApiResponseSchema.success(data=await read_account(context, data))
+    return ApiResponseSchema.success(data=await get_credentials(context, data))
 
 
 @router.post(

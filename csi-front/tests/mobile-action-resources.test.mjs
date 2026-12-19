@@ -65,6 +65,24 @@ function mount(t, name = 'MobileActionResources', options = {}) {
   return { state, props, denied, hooks, events, notices, render: () => render({}, [], props, Vue.proxyRefs(state)) }
 }
 
+test('电脑端与手机端均可单独授权使用凭据，保留仅反馈选项', async t => {
+  for (const mobile of [false, true]) {
+    const { state, render } = mount(t, 'AccountOperations', {
+      componentPath: 'components/action/accounts/AccountOperations.vue',
+      props: { account: { id: 'x', feedback_site: 'twitter', operations: ['report_status', 'use_credentials'] }, mobile },
+      api: { getAccountGrants: async () => ({ data: { auth_version: 3, grants: [] } }) },
+    })
+    assert.match(state.hint.value, /使用凭据/)
+    await state.editGrants()
+    state.addGrant()
+    const grant = state.grants.value[0]
+    assert.equal(grant.operation, 'report_status')
+    grant.operation = 'use_credentials'
+    assert.equal(grant.target, 'twitter')
+    assert.ok(render())
+  }
+})
+
 test('电脑端与移动端的直接采集授权固定站点，人工恢复绑定当前版本', async t => {
   for (const mobile of [false, true]) {
     const calls = []

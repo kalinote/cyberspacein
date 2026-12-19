@@ -1,4 +1,4 @@
-version: "2026-12-15.2"
+version: "2026-12-19.2"
 routes:
   - {method: GET, path: "/evidence/overview", principal: user, permission: "operation:evidence:chain:read"}
   - {method: GET, path: "/evidence/chains", principal: user, permission: "operation:evidence:chain:read"}
@@ -45,6 +45,8 @@ routes:
   - {method: GET, path: "/platform/list", principal: user, permission: "operation:content:platform:read"}
   - {method: DELETE, path: "/platform/{platform_id}", principal: user, permission: "operation:content:platform:delete"}
   - {method: GET, path: "/platform/detail/{platform_id}", principal: user, permission: "operation:content:platform:read"}
+  - {method: GET, path: "/platform/{platform_id}/credentials", principal: user, permission: "operation:content:platform-credential:update"}
+  - {method: PATCH, path: "/platform/{platform_id}/credentials", principal: user, permission: "operation:content:platform-credential:update"}
   - {method: GET, path: "/platform/{platform_id}/new-data-status", principal: user, permission: "operation:content:platform:read"}
   - {method: GET, path: "/platform/filter/platforms", principal: user, permission: "operation:content:platform:read"}
   - {method: GET, path: "/platform/filter/sub_category", principal: user, permission: "operation:content:platform:read"}
@@ -147,6 +149,8 @@ routes:
   - {method: GET, path: "/action/accounts/providers", principal: user, permission: "operation:action:account-list:read"}
   - {method: GET, path: "/action/accounts/available", principal: user, permission: "operation:action:account-use:execute"}
   - {method: GET, path: "/action/accounts/{account_id}/impact", principal: user, permission: "operation:action:account-detail:read"}
+  - {method: GET, path: "/action/accounts/{account_id}/credentials", principal: user, permission: "operation:action:account-credential:update"}
+  - {method: PATCH, path: "/action/accounts/{account_id}/credentials", principal: user, permission: "operation:action:account-credential:update"}
   - {method: POST, path: "/action/accounts/{account_id}/auth/start", principal: user, permission: "operation:action:account-authenticate:execute"}
   - {method: POST, path: "/action/accounts/{account_id}/auth/verify", principal: user, permission: "operation:action:account-authenticate:execute"}
   - {method: POST, path: "/action/accounts/{account_id}/auth/cancel", principal: user, permission: "operation:action:account-authenticate:execute"}
@@ -169,7 +173,7 @@ routes:
   - {method: POST, path: "/action/sdk/{component_run_id}/heartbeat", principal: component, scope: "sdk:heartbeat"}
   - {method: POST, path: "/action/sdk/{component_run_id}/log-batches", principal: component, scope: "sdk:logs"}
   - {method: POST, path: "/action/sdk/{component_run_id}/signals", principal: component, scope: "sdk:signals"}
-  - {method: POST, path: "/action/sdk/{component_run_id}/account/read", principal: component, scope: "sdk:account:read"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/account/credentials", principal: component, scope: "sdk:account:credentials"}
   - {method: POST, path: "/action/sdk/{component_run_id}/account/report", principal: component, scope: "sdk:account:report"}
 
   - {method: POST, path: "/agent/agents", principal: user, permission: "operation:agent:agent:create"}
