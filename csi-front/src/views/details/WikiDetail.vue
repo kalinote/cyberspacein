@@ -154,6 +154,7 @@
 
             <aside class="hidden lg:block min-w-0 space-y-6">
               <div class="sticky top-24 space-y-6 max-h-[calc(100vh-7rem)] overflow-y-auto pr-0.5">
+                <RelatedFiles v-if="wikiFiles.length" compact :items="wikiFiles" class="rounded-xl px-4" />
                 <WikiSidebarCard>
                   <template #title>
                     页面<span class="text-blue-500">目录</span>
@@ -183,13 +184,13 @@
 
       <MobileActionBar v-if="isMobile" aria-label="专题阅读操作">
         <el-button @click="mobilePanel = 'toc'; mobilePanelOpen = true">目录</el-button>
-        <el-button @click="mobilePanel = 'sources'; mobilePanelOpen = true">引用 {{ (wiki.references?.length || 0) + (wiki.footnotes?.length || 0) }}</el-button>
+        <el-button @click="mobilePanel = 'sources'; mobilePanelOpen = true">{{ wikiFiles.length ? '引用与文件' : '引用 ' + ((wiki.references?.length || 0) + (wiki.footnotes?.length || 0)) }}</el-button>
         <AddToEvidenceButton :entity="{ entity_type: 'wiki', uuid: wiki.id, title: wiki.title }" />
         <el-button type="primary" :disabled="!canMobileEdit" @click="openMobileEditor">编辑</el-button>
       </MobileActionBar>
       <MobileSheet v-if="isMobile" v-model="mobilePanelOpen" :title="mobilePanel === 'toc' ? '专题目录' : '引用与注释'" destroy-on-close @opened="revealCitation">
         <WikiToc v-if="mobilePanel === 'toc'" :items="numberedToc" :active-id="activeSectionId" @navigate="scrollToSection" />
-        <div v-else class="wiki-mobile-sources"><WikiReferences :references="wiki.references" /><WikiFootnotes :footnotes="wiki.footnotes" /></div>
+        <div v-else class="wiki-mobile-sources"><RelatedFiles v-if="wikiFiles.length" :items="wikiFiles" compact /><WikiReferences :references="wiki.references" /><WikiFootnotes :footnotes="wiki.footnotes" /></div>
       </MobileSheet>
 
       <WikiTocEditorDialog
@@ -245,6 +246,8 @@
 </template>
 
 <script setup>
+import RelatedFiles from '@/components/files/RelatedFiles.vue'
+import { useManagedFiles } from '@/composables/useManagedFiles'
 import AddToEvidenceButton from '@/components/evidence/AddToEvidenceButton.vue'
 import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -314,6 +317,8 @@ let loadGeneration = 0
 
 /** @type {import('vue').Ref<WikiEntry|null>} */
 const wiki = ref(null)
+const { items: wikiFiles, mapping: wikiMap } = useManagedFiles('wiki', wiki)
+provide('wikiFileView', { record: wiki, mapping: wikiMap })
 const loading = ref(true)
 const error = ref('')
 const activeSectionId = ref('')
@@ -721,6 +726,8 @@ async function loadWiki() {
     if (generation !== loadGeneration) return
     if (!detail.id || detail.id !== id) throw new Error('专题数据无效，请重试')
     wiki.value = detail
+    const target = Number(route.query.revision)
+    if (Number.isSafeInteger(target) && target > 0 && target <= detail.revision) openRevisionPreview(target)
     rememberRecentVisit(route, detail.title)
     loading.value = false
     await nextTick()

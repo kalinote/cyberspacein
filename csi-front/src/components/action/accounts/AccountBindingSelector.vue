@@ -1,8 +1,9 @@
 <template>
-  <div v-if="allowed && (choices.length || binding || failed)" class="account-binding nodrag nopan nowheel" :class="{ mobile }">
+  <div v-if="allowed && (choices.length || binding || failed || telegram)" class="account-binding nodrag nopan nowheel" :class="{ mobile }">
     <strong>采集账号</strong>
     <span v-if="failed" role="alert">读取授权失败，请重新加载。</span>
     <span v-else-if="binding && !selection" role="alert">原绑定当前不可用。请核对站点、授权和冷却状态。</span>
+    <span v-else-if="telegram && !choices.length && !loading">暂无可用账号。请检查启用状态和「使用凭据」权限。</span>
     <template v-if="mobile">
       <button type="button" :disabled="disabled" class="current-binding" @click="picking = true">
         {{ selection?.label || (binding ? '重新选择' : '选择已授权的目标') }} <span>›</span>
@@ -37,6 +38,8 @@ const props = defineProps({ data: { type: Object, required: true }, disabled: Bo
 const emit = defineEmits(['change'])
 const binding = computed(() => props.data.accountBinding)
 const allowed = computed(() => hasPerm(PERM.operations.action.account.use))
+const telegram = computed(() => props.data.config?.builtin_key === 'telegram.collect')
+const loading = ref(false)
 const choices = ref([]), failed = ref(false), picking = ref(false)
 const selection = computed(() => choices.value.find(item =>
   item.binding.account_id === binding.value?.account_id &&
@@ -51,18 +54,24 @@ watch([() => collectorSite(props.data), allowed], async ([site, permitted], _, o
   failed.value = false
   picking.value = false
   if (!site || !permitted) return
+  loading.value = true
   try {
     const { data } = await actionApi.getAvailableAccounts(site)
     if (stale) return
-    choices.value = data.flatMap(account => account.scopes.map(scope => ({
+    choices.value = data.flatMap(account => account.scopes
+      .filter(scope => !telegram.value || (scope.target === 'telegram' && scope.operation === 'use_credentials'))
+      .map(scope => ({
       key: JSON.stringify([account.id, scope.target, scope.operation]),
       name: account.account_name,
       operationLabel: operationNames[scope.operation] || scope.operation,
-      label: `${account.account_name} · ${scope.target} · ${operationNames[scope.operation] || scope.operation}`,
+      label: telegram.value ? `${account.account_name} · 使用凭据`
+        : `${account.account_name} · ${scope.target} · ${operationNames[scope.operation] || scope.operation}`,
       binding: { account_id: account.id, account_target: scope.target, account_operation: scope.operation },
     })))
   } catch {
     if (!stale) failed.value = true
+  } finally {
+    if (!stale) loading.value = false
   }
 }, { immediate: true })
 

@@ -2,6 +2,25 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+class SDKFilesRequest(BaseModel):
+    """文件批次只允许客户端给出操作参数和请求键，执行关系由服务端校验。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    protocol: Literal["csi.files.v1"] = Field(alias="schema")
+    attempt: int = Field(ge=1)
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,96}$")
+    items: list[dict[str, Any]] = Field(min_length=1, max_length=100)
+
+
+class SDKMessageRequest(BaseModel):
+    """仅允许本轮消息生产者或其冻结入库端操作对应的业务页。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    attempt: int = Field(ge=1)
+    operation: Literal["open", "identity", "stage", "close", "prepare", "commit"]
+    data: dict[str, Any] = Field(max_length=5)
+
+
 class SDKAccountRequest(BaseModel):
     """账号和授权范围只能由服务端从执行计划中读取。"""
 
@@ -56,6 +75,8 @@ class SDKComponentInitResponse(BaseModel):
     component_run_id: str
     component_id: str
     attempt: int
+    messaging: bool = False
+    files: dict[str, Any] | None = None
     credential_access: bool = False
     account_feedback: bool = False
     config: dict[str, Any] = Field(default_factory=dict)

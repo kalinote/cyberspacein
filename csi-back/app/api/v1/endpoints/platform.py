@@ -6,6 +6,7 @@ from app.dependencies.auth import get_current_user
 from app.models.auth.user import UserModel
 from app.schemas.action.credential_set import CredentialChange, CredentialSummary
 from app.service.action.account import credentials
+from app.service.files.recovery import after_save, before_save
 from typing import Annotated, List, Optional
 
 from app.core.safe_mode import BLOCKED_MESSAGE, platform_filter, safe_mode
@@ -59,9 +60,10 @@ async def create_platform(data: PlatformCreateRequestSchema):
         return ApiResponseSchema.error(code=240903, message=f"平台URL已存在: {data.url}")
     
     processed_logo = ""
+    file_job = None
     if (data.logo or "").strip():
         try:
-            logger.info(f"开始下载logo: {data.logo}")
+            logger.info("开始下载平台标志图")
             headers = {
                 "accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
                 "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
@@ -86,6 +88,7 @@ async def create_platform(data: PlatformCreateRequestSchema):
                 file_ext = get_file_extension_from_mime(mime_type)
                 object_key = f"logo/{file_hash}{file_ext}"
                 
+                file_job = await before_save("platform", platform_id, object_key)
                 if await file_exists(object_key):
                     logger.info(f"Logo文件已存在于COS中，直接使用: {object_key}")
                     processed_logo = object_key
@@ -96,11 +99,11 @@ async def create_platform(data: PlatformCreateRequestSchema):
                         content_type=mime_type
                     )
                     processed_logo = cos_url
-                    logger.info(f"Logo上传成功: {cos_url}")
+                    logger.info("平台标志图上传成功")
             else:
                 logger.warning(f"Logo安全检查失败: {message}，将使用空logo")
         except Exception as e:
-            logger.error(f"处理logo时发生错误: {e}，将使用空logo")
+            logger.error("平台标志图处理失败，使用空标志图，类别={}", type(e).__name__)
     
     platform_model = PlatformModel(
         id=platform_id,
@@ -120,6 +123,8 @@ async def create_platform(data: PlatformCreateRequestSchema):
     )
     
     await platform_model.insert()
+    if processed_logo:
+        await after_save(file_job)
     logger.info(f"成功创建平台: {platform_id} - {data.name}")
     
     return ApiResponseSchema.success(data=PlatformBaseInfoSchema.from_doc(platform_model))

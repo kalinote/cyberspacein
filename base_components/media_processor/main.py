@@ -136,6 +136,7 @@ def run(component: ComponentContext) -> dict:
     try:
         if input_queues:
             rabbitmq = component.rabbitmq
+        files = getattr(component, "files", None)
         for queue in input_queues:
             while True:
                 heartbeat()
@@ -143,7 +144,7 @@ def run(component: ComponentContext) -> dict:
                 if message is None:
                     break
                 try:
-                    data = processor.process(json.loads(message["body"]), heartbeat)
+                    data = processor.process(json.loads(message["body"]), heartbeat, files=files, forward=True)
                 except (ValueError, TypeError) as exc:
                     raise ComponentFailure(f"媒体输入或处理结果无效：{exc}") from exc
                 heartbeat()
@@ -164,7 +165,7 @@ def run(component: ComponentContext) -> dict:
                     result[f"media_{state}"] += data["media_summary"][state]
         if has_dict:
             try:
-                data = processor.process(inputs["dict_in"].get("value"), heartbeat)
+                data = processor.process(inputs["dict_in"].get("value"), heartbeat, files=files)
             except (ValueError, TypeError) as exc:
                 raise ComponentFailure(f"媒体输入或处理结果无效：{exc}") from exc
             result["dict_out"] = data

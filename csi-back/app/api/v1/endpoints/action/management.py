@@ -125,6 +125,8 @@ async def runtime_runs(
                     "version": "$local_release.version",
                     "collectors": "$collector_releases",
                     "item_counts": "$outputs.item_counts",
+                    "telegram": "$outputs.telegram",
+                    "total_stored": "$outputs.total_stored",
                     "failed_sites": "$outputs.failed_spiders",
                     "site_seconds": "$outputs.site_seconds",
                     "request_stats": "$outputs.request_stats",

@@ -4,8 +4,10 @@ export function convertRelativeLinks(htmlContent, baseUrl) {
   }
 
   try {
-    const parser = new DOMParser()
-    const doc = parser.parseFromString(htmlContent, 'text/html')
+    // 在惰性模板内处理，避免净化与文件授权前发出媒体请求。
+    const fragment = document.createElement('template')
+    fragment.innerHTML = htmlContent
+    const doc = fragment.content
     const base = new URL(baseUrl)
 
     const links = doc.querySelectorAll('a[href]')
@@ -39,7 +41,7 @@ export function convertRelativeLinks(htmlContent, baseUrl) {
       }
     })
 
-    return doc.body.innerHTML
+    return fragment.innerHTML
   } catch (error) {
     console.error('处理HTML链接失败:', error)
     return htmlContent

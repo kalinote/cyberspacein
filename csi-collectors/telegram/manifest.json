@@ -1,0 +1,19 @@
+{
+  "spec_version": "1.4",
+  "id": "telegram",
+  "name": "Telegram",
+  "version": "1.0.1",
+  "type": "collector",
+  "runtime": "python",
+  "domains": [
+    "telegram.org",
+    "t.me"
+  ],
+  "capabilities": [
+    "default"
+  ],
+  "output": {
+    "type": "message",
+    "schema_version": "1.0"
+  }
+}

@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from csi_base_component_sdk import ComponentContext, ComponentFailure
+from csi_base_component_sdk.files import CONTROL
 from embedding import get_embedding
 
 logger = logging.getLogger("content_embedding")
@@ -41,6 +42,10 @@ def process_single_data(data: dict, content_field: str, vector_field: str) -> di
         ValueError: 数据格式错误
         TypeError: 数据类型错误
     """
+    if content_field == CONTROL or vector_field == CONTROL:
+        raise ValueError("内部文件清单不能作为模型输入或输出字段")
+    if data.get("schema") == "csi.messaging.v1" or data.get("entity_type") == "message":
+        raise ValueError("消息数据不能进入通用向量组件")
     processed_data = data.copy()
     if not processed_data.get(content_field):
         processed_data["vector_status"] = True
@@ -181,6 +186,9 @@ def run(component: ComponentContext) -> dict:
                                 result = future.result()
                                 
                                 if result["success"]:
+                                    channel = getattr(component, "files", None)
+                                    if getattr(channel, "forward", False) is not True:
+                                        result["data"].pop(CONTROL, None)
                                     success_count = component.rabbitmq.send_messages_batch(
                                         output_queue_names,
                                         result["data"],
@@ -220,6 +228,7 @@ def run(component: ComponentContext) -> dict:
                 logger.info("开始处理字典输入")
                 try:
                     handled_dict = process_single_data(dict_value, content_field, vector_field)
+                    handled_dict.pop(CONTROL, None)
                     logger.info("字典处理完成")
                 except Exception as e:
                     logger.error(f"字典处理失败: {e}")

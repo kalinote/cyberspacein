@@ -1,0 +1,6 @@
+# 仅供 Telegram 采集进程使用，独立于通用组件的环境锁。
+Telethon==1.46.0
+python-socks[asyncio]==2.8.2
+pyaes==1.6.1
+rsa==4.9.1
+pyasn1==0.6.5

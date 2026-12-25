@@ -39,45 +39,28 @@
   </FunctionalPageHeader>
 -->
 <template>
-  <section class="bg-linear-to-br from-blue-50 to-white py-6 border-b border-gray-200">
-    <div class="max-w-[1920px] mx-auto px-4 sm:px-6 lg:px-8">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-6">
-          <el-button 
-            type="primary" 
-            link 
-            @click="handleBack" 
-            class="shrink-0"
-          >
-            <template #icon>
-              <Icon icon="mdi:arrow-left" />
-            </template>
-            返回
-          </el-button>
-          <div class="border-l border-gray-300 h-8"></div>
-          <div>
-            <slot name="title">
-              <h1 class="text-2xl font-bold text-gray-900 mb-1">
-                <span :class="`text-${highlightColor}`">{{ titlePrefix }}</span>{{ titleSuffix }}
-              </h1>
-            </slot>
-            <slot name="subtitle">
-              <p v-if="subtitle" class="text-sm text-gray-600">{{ subtitle }}</p>
-            </slot>
-          </div>
-        </div>
-        <slot name="actions"></slot>
-      </div>
+  <slot v-if="mobile" name="actions" />
+  <BasePageHeader v-else :back-handler="backHandler">
+    <div class="min-w-0">
+      <slot name="title">
+        <h1 class="text-2xl font-bold text-gray-900" :class="{ 'mb-1': subtitle }">
+          <span :class="`text-${highlightColor}`">{{ titlePrefix }}</span>{{ titleSuffix || title }}
+        </h1>
+      </slot>
+      <slot name="subtitle">
+        <p v-if="subtitle" class="text-sm text-gray-600">{{ subtitle }}</p>
+      </slot>
     </div>
-  </section>
+    <template #actions><slot name="actions" /></template>
+  </BasePageHeader>
 </template>
 
 <script setup>
-import { computed } from 'vue'
-import { useRouter } from 'vue-router'
-import { Icon } from '@iconify/vue'
+import BasePageHeader from './BasePageHeader.vue'
 
-const props = defineProps({
+defineProps({
+  // 手机已有全局返回栏，页面只提供操作区。
+  mobile: Boolean,
   title: {
     type: String,
     default: ''
@@ -103,14 +86,4 @@ const props = defineProps({
     default: null
   }
 })
-
-const router = useRouter()
-
-const handleBack = () => {
-  if (props.backHandler) {
-    props.backHandler()
-  } else {
-    router.back()
-  }
-}
 </script>

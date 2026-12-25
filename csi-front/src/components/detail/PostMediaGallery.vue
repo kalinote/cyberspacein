@@ -3,7 +3,8 @@
     <div class="post-media-heading"><h3>媒体内容</h3><span>{{ media.length }} 项</span></div>
     <div class="post-media-grid" :class="{ 'post-media-grid--single': imageUrls.length <= 1 }">
       <figure v-for="item in media" :key="item.key" class="post-media-item" :class="{ 'post-media-item--wide': item.type !== 'image' }">
-        <el-image v-if="item.type === 'image'" :src="item.url" :alt="item.name" fit="contain" loading="lazy"
+        <div v-if="!item.url" class="post-media-unavailable"><Icon icon="mdi:file-lock-outline" />{{ mapping?.waiting ? '正在核对媒体' : '该媒体暂不可用' }}</div>
+        <el-image v-else-if="item.type === 'image'" :src="item.url" :alt="item.name" fit="contain" loading="lazy"
           :preview-src-list="imageUrls" :initial-index="imageUrls.indexOf(item.url)" preview-teleported hide-on-click-modal>
           <template #error><div class="post-media-unavailable"><Icon icon="mdi:image-off-outline" /><span>图片暂时无法加载</span></div></template>
         </el-image>
@@ -17,7 +18,7 @@
         <figcaption>
           <span>{{ item.name }}</span>
           <span v-if="item.status === 'failed' || item.status === 'skipped'" class="post-media-status">{{ item.status === 'failed' ? '归档失败，使用来源地址' : '未归档，使用来源地址' }}</span>
-          <a :href="item.url" target="_blank" rel="noopener noreferrer">打开文件<Icon icon="mdi:open-in-new" /></a>
+          <a v-if="item.url" :href="item.url" target="_blank" rel="noopener noreferrer">打开文件<Icon icon="mdi:open-in-new" /></a>
         </figcaption>
       </figure>
     </div>
@@ -29,9 +30,9 @@ import { computed, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import { normalizePostMedia } from '@/utils/postMedia'
 
-const props = defineProps({ post: { type: Object, required: true } })
-const media = computed(() => normalizePostMedia(props.post))
-const imageUrls = computed(() => media.value.filter(item => item.type === 'image').map(item => item.url))
+const props = defineProps({ post: { type: Object, required: true }, mapping: Object })
+const media = computed(() => normalizePostMedia(props.post, props.mapping))
+const imageUrls = computed(() => media.value.filter(item => item.type === 'image' && item.url).map(item => item.url))
 const failedUrls = ref(new Set())
 watch(() => props.post, () => { failedUrls.value = new Set() })
 </script>

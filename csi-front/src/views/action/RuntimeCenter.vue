@@ -152,10 +152,20 @@
         </el-timeline>
         <article v-for="(site, name) in selected.collectors" :key="name">
           <b>{{ name }} · {{ site.version }}</b>
-          <p>{{ selected.item_counts?.[name] ?? '—' }} 条 · {{ selected.site_seconds?.[name] ?? '—' }} 秒</p>
-          <RequestUsage :stats="selected.request_stats?.[name]" :mobile="isMobile"/>
+          <template v-if="name === 'telegram' && selected.telegram">
+            <p>{{ selected.telegram.verified ? '身份核验通过' : '重放待确认页' }} · {{ selected.telegram.rpc_calls }} 次客户端操作</p>
+            <p v-if="selected.telegram.conversation_id">会话 ID <code>{{ selected.telegram.conversation_id }}</code></p>
+            <p v-if="selected.telegram.messages != null">消息 {{ selected.telegram.messages }} 条 · {{ selected.telegram.exhausted ? '当前范围已读完' : '可继续读取' }}</p>
+            <p v-if="selected.telegram.coverage">成员 {{ selected.telegram.members }} 人 · {{ ({complete:'完整名单',partial:'部分可见',running:'待续跑',restricted:'受限'})[selected.telegram.coverage] }}</p>
+            <p v-if="selected.telegram.users != null">用户资料 {{ selected.telegram.users }} 条</p>
+            <p v-if="selected.telegram.unresolved_users">未解析 {{ selected.telegram.unresolved_users }} 人</p>
+            <p>已投递 {{ selected.item_counts?.[name] ?? 0 }} 个分项 · {{ selected.site_seconds?.[name] ?? '—' }} 秒</p>
+          </template>
+          <p v-else>{{ selected.item_counts?.[name] ?? '—' }} 条 · {{ selected.site_seconds?.[name] ?? '—' }} 秒</p>
+          <RequestUsage v-if="name !== 'telegram'" :stats="selected.request_stats?.[name]" :mobile="isMobile"/>
           <small>{{ site.sha256 }}</small>
         </article>
+        <p v-if="selected.total_stored != null">已入库 {{ selected.total_stored }} 条</p>
         <p v-for="item in selected.failed_sites" :key="item.name">{{ item.name }} · {{ item.diagnosis || item.error }}</p>
         <el-button v-if="hasPerm(PERM.pages.action.detail.access)" type="primary" @click="router.push('/action/' + selected.action_id)">查看原行动</el-button>
         <template v-if="selected.canLog">

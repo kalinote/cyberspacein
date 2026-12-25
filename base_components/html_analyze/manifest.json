@@ -1,13 +1,13 @@
 {
   "component_id": "6968a5786d9534925bd9f933",
   "name": "HTML静态分析",
-  "version": "1.0.9",
+  "version": "1.0.12",
   "entrypoint": "main:run",
   "packages": [
     "analyzer"
   ],
   "dependencies": {
-    "csi-base-component-sdk": "2.19.0",
+    "csi-base-component-sdk": "2.20.1",
     "python-dotenv": "1.2.2",
     "pika": "1.4.1",
     "beautifulsoup4": "4.14.3",

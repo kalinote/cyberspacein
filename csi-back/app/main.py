@@ -42,7 +42,9 @@ async def lifespan(app: FastAPI):
     from app.service.alert_source_bootstrap import register_builtin_alert_sources
     register_builtin_alert_sources()
     from app.service.native_nodes import sync_builtin_native_nodes
+    from app.service.action.telegram import sync_telegram_node
     await sync_builtin_native_nodes()
+    await sync_telegram_node()
     await init_redis()
     await init_elasticsearch()
     from app.service.action.log import ActionLogService

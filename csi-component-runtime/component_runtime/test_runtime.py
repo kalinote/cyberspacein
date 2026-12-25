@@ -199,8 +199,9 @@ class TestRuntime(unittest.TestCase):
         with patch.dict(self.lock["packages"], {"csi-base-component-sdk": "0.0.0"}):
             with self.assertRaisesRegex(ValueError, "采集器需要 SDK"):
                 validate(raw, self.lock)
-        publish(self.root, "import", "collector_bearblog", VERSION, self.lock, raw)
-        release = read_catalog(self.root)["versions"]["collector_bearblog"][VERSION]["release"]
+        version = json.loads((sources / "bearblog/manifest.json").read_bytes())["version"]
+        publish(self.root, "import", "collector_bearblog", version, self.lock, raw)
+        release = read_catalog(self.root)["versions"]["collector_bearblog"][version]["release"]
         sample = sources / "samples" / "bearblog.json"
         child = launch(self.root, release, self.lock, sample=sample)
         self.addCleanup(terminate, child)
@@ -606,8 +607,8 @@ class TestRuntime(unittest.TestCase):
             "               raw_content='本机采集', crawled_at='2026-01-01 08:00:00')\n",
             encoding="utf8",
         )
-        publish(self.root, "import", "collector_demo", VERSION, self.lock, pack(demo))
-        record = read_catalog(self.root)["versions"]["collector_demo"][VERSION]["release"]
+        publish(self.root, "import", "collector_demo", manifest["version"], self.lock, pack(demo))
+        record = read_catalog(self.root)["versions"]["collector_demo"][manifest["version"]]["release"]
         tasks.append(
             {
                 **task,

@@ -20,6 +20,8 @@ from app.schemas.action.interface import BlueprintInterfaceSpec
 from app.schemas.constants import ActionInvocationModeEnum, ActionSchedulingModeEnum
 from app.schemas.constants import COLLECTOR_COMPONENT_ID, LOCAL_BACKEND, ActionExecutionDriverEnum
 from app.schemas.constants import ActionNodeKindEnum
+from app.service.files.graph import freeze_files
+from app.service.action.telegram import TELEGRAM_KEY, TELEGRAM_NODE_ID, freeze_telegram
 from app.service.boundary_binding_validator import validate_boundary_bindings
 from app.service.native_nodes.compiler_registry import (
     CompilerContext,
@@ -335,6 +337,23 @@ class BlueprintCompiler:
                 **(unpack_dict(node.data.form_data) or {}),
                 **node.data.instance_config,
             }
+            telegram = definition.id == TELEGRAM_NODE_ID
+            if telegram:
+                if definition.builtin_key != TELEGRAM_KEY or definition.related_components != [COLLECTOR_COMPONENT_ID]:
+                    raise ValueError("Telegram 采集节点定义与内置版本不一致")
+                instance_config = freeze_telegram(
+                    instance_config, node.id, effective_edges, definitions, node_by_id, debug,
+                )
+            elif COLLECTOR_COMPONENT_ID in definition.related_components:
+                selected = instance_config.get("platforms", [])
+                if isinstance(selected, dict):
+                    selected = selected.get("value", [])
+                if isinstance(selected, str):
+                    selected = selected.split(",")
+                if instance_config.get("account_target") == "telegram" or (
+                    isinstance(selected, list) and any(str(k).strip() == "telegram" for k in selected)
+                ):
+                    raise ValueError("请使用独立的 Telegram 采集节点")
             if COLLECTOR_COMPONENT_ID in definition.related_components and AccountBinding.model_fields.keys() & instance_config.keys():
                 try:
                     AccountBinding.model_validate(instance_config)
@@ -350,7 +369,7 @@ class BlueprintCompiler:
                 for component_id in definition.related_components:
                     if component_id == COLLECTOR_COMPONENT_ID:
                         sites = {key.removeprefix("collector_"): value for key, value in releases.items()
-                                 if key.startswith("collector_")}
+                                 if key.startswith("collector_") and (key == "collector_telegram") == telegram}
                         if local_releases is not None and not any(sites.values()):
                             raise ValueError("没有可用采集器，请先发布需要采集的站点")
                         continue
@@ -438,6 +457,7 @@ class BlueprintCompiler:
                     reference_protocol="eos-v1",
                 )
             )
+        freeze_files(plan_nodes, plan_edges, revision_id, debug=debug)
         return BlueprintExecutionPlan(
             plan_schema_version=3,
             revision_id=revision_id,

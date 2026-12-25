@@ -7,7 +7,7 @@ class EvidenceEntityRef(BaseModel):
     """指向全局数据对象，不复制正文。"""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    entity_type: Literal["article", "forum", "post", "wiki"]
+    entity_type: Literal["article", "forum", "post", "wiki", "message"]
     uuid: str = Field(min_length=1, max_length=128, pattern=r"^[\w.:-]+$")
 
 

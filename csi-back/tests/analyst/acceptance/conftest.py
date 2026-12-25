@@ -27,8 +27,12 @@ async def database(monkeypatch):
     name = f"csi_analysis_test_{uuid4().hex}"
     db = client[name]
     monkeypatch.setattr(mongodb, "mongodb_db", db)
+    models = get_all_models()
+    # Beanie 把集合连接绑定到模型类。验收库关闭后必须恢复原绑定，避免污染后续行动测试。
+    for model in models:
+        monkeypatch.setattr(model, "_document_settings", model._document_settings)
     try:
-        await init_beanie(database=db, document_models=get_all_models())
+        await init_beanie(database=db, document_models=models)
         yield db
     finally:
         if db.name == name and name.startswith("csi_analysis_test_"):

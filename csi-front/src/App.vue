@@ -1,6 +1,6 @@
 <template>
   <div :class="{ 'mobile-app': mobileShell, 'mobile-keyboard-open': keyboardOpen }">
-    <MobileNavigation v-if="mobileShell" />
+    <MobileNavigation v-if="mobileShell && !['message-detail', 'message-reference'].includes(route.name)" />
     <router-view v-slot="{ Component }">
       <keep-alive :key="cacheIdentity" :include="cachedViewNames">
         <component :is="Component" :key="contentKey" />
@@ -30,7 +30,7 @@ const mobileShell = computed(() => isMobile.value && Boolean(getAuthState().acce
 const cacheIdentity = computed(() => getAuthState().sessionId || getAuthState().accessToken || 'anonymous')
 // 区分两种模式的内容缓存，避免切换时卸载其他页面的编辑草稿。
 const contentViews = new Set(['home', 'platform', 'platform-list', 'target-management', 'highlight-target-list',
-  'article-detail', 'forum-detail', 'post-detail'])
+  'article-detail', 'forum-detail', 'post-detail', 'message-detail', 'message-reference'])
 const contentKey = computed(() => contentViews.has(route.name) ? `${route.name}:${safeMode.value}` : undefined)
 
 watch(() => [route.fullPath, cacheIdentity.value], () => rememberRecentVisit(route), { immediate: true })

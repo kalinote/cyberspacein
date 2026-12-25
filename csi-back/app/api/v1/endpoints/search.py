@@ -3,9 +3,10 @@ import re
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.db.elasticsearch import get_es
+from app.service.message import search_with_messages
 from app.models.search_template import SearchTemplateModel
 from app.schemas.general import PageParamsSchema, PageResponseSchema
 from app.schemas.response import ApiResponseSchema
@@ -28,7 +29,7 @@ router = APIRouter(
 
 
 @router.post("/entity", response_model=PageResponseSchema[SearchResultSchema], summary="搜索实体")
-async def search_entity(params: EntitySearchRequestSchema):
+async def search_entity(params: EntitySearchRequestSchema, request: Request):
     """
     搜索实体接口，支持关键词/向量/融合三种搜索模式，多种过滤条件
     """
@@ -36,6 +37,8 @@ async def search_entity(params: EntitySearchRequestSchema):
     if not es:
         return ApiResponseSchema.error(code=250001, message="Elasticsearch连接未初始化")
 
+    if "message" in (params.entity_type or []) or params.message_records or params.conversation_id:
+        return await search_with_messages(es, params, request.state.auth_context.user)
     try:
         return await search_entity_service(es, params, instruct="Given a web search query, retrieve relevant passages that answer the query")
     except HTTPException:

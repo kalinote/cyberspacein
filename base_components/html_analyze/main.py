@@ -14,7 +14,8 @@ from csi_base_component_sdk import (
     ReferenceStreamTransportError,
 )
 from analyzer import html_analyzer
-from analyzer.media_localizer import MediaLocalizer
+from analyzer.media_localizer import MediaLocalizer, OutputMedia
+from csi_base_component_sdk.files import CONTROL, FileProtocolError
 
 if TYPE_CHECKING:
     from csi_base_component_sdk import RabbitMQClient
@@ -70,10 +71,13 @@ def _parse_size_limit(size_str: str) -> int | None:
 def process_single_data(data, process_fields, enable_clean_content, enable_safe_raw_content, 
                         enable_media_localization, base_url_field, download_size_limit,
                         heartbeat_callback: Callable[[], None] | None = None,
-                        media_localization_timeout_seconds: float = 600):
+                        media_localization_timeout_seconds: float = 600, files=None, forward=False):
     if process_fields not in data:
         raise ValueError(f"数据中未找到字段 '{process_fields}'")
     
+    channel = files if getattr(files, "enabled", False) is True else None
+    if not forward or not channel or not channel.forward:
+        data.pop(CONTROL, None)
     content = data[process_fields]
     
     if not isinstance(content, str):
@@ -96,6 +100,7 @@ def process_single_data(data, process_fields, enable_clean_content, enable_safe_
 
     if enable_safe_raw_content:
         try:
+            localizer = None
             cleaned_html = html_analyzer.clean_html(content)
             if enable_media_localization:
                 links = html_analyzer.extract_resource_links(content)
@@ -104,6 +109,8 @@ def process_single_data(data, process_fields, enable_clean_content, enable_safe_
                     download_size_limit=download_size_limit,
                     timeout_seconds=media_localization_timeout_seconds,
                 )
+                if channel and channel.check_storage(localizer.uploader.endpoint, localizer.uploader.bucket):
+                    localizer.uploader.files, localizer.uploader.owner = channel, data
                 data["safe_raw_content"] = localizer.localize(
                     cleaned_html, links, heartbeat_callback=heartbeat_callback
                 )
@@ -111,7 +118,17 @@ def process_single_data(data, process_fields, enable_clean_content, enable_safe_
             else:
                 data["safe_raw_content"] = cleaned_html
                 logger.debug("safe_raw_content 处理完成")
-        except (ComponentCancelled, ComponentTimedOut, ReferenceStreamTransportError):
+            if channel and channel.enabled and data.get("entity_type") in ("article", "forum"):
+                positions = OutputMedia(localizer.uploader.uploads if localizer else {}, localizer.attempted if localizer else set())
+                try:
+                    positions.feed(data["safe_raw_content"])
+                    positions.close()
+                    channel.publish(data, "collected_html", positions.items, forward=forward)
+                except (ValueError, AssertionError, FileProtocolError):
+                    if channel.required:
+                        raise FileProtocolError("正文文件登记失败，未确认输入") from None
+                    logger.warning("正文文件旁路登记失败，保留正文并等待补扫")
+        except (ComponentCancelled, ComponentTimedOut, ReferenceStreamTransportError, FileProtocolError):
             raise
         except Exception as e:
             logger.error(f"safe_raw_content 处理失败: {e}")
@@ -187,7 +204,8 @@ def run(component: ComponentContext) -> dict:
                                 data = process_single_data(data, process_fields, enable_clean_content, enable_safe_raw_content,
                                                           enable_media_localization, base_url_field, download_size_limit,
                                                           heartbeat_callback=heartbeat_callback,
-                                                          media_localization_timeout_seconds=media_localization_timeout_seconds)
+                                                          media_localization_timeout_seconds=media_localization_timeout_seconds,
+                                                          files=getattr(component, "files", None), forward=True)
                             except (ValueError, TypeError) as e:
                                 logger.warning(f"{e}，跳过处理")
                                 component.rabbitmq.ack_message(message['delivery_tag'])
@@ -209,7 +227,7 @@ def run(component: ComponentContext) -> dict:
                                 component.rabbitmq.nack_message(message['delivery_tag'], requeue=True)
                                 failed_count += 1
                                 
-                        except (ComponentCancelled, ComponentTimedOut, ReferenceStreamTransportError):
+                        except (ComponentCancelled, ComponentTimedOut, ReferenceStreamTransportError, FileProtocolError):
                             raise
                         except json.JSONDecodeError as e:
                             logger.error(f"消息解析失败: {e}")
@@ -231,9 +249,10 @@ def run(component: ComponentContext) -> dict:
                                                            None,
                                                            component.raise_if_cancelled,
                                                        ),
-                                                       media_localization_timeout_seconds=media_localization_timeout_seconds)
+                                                       media_localization_timeout_seconds=media_localization_timeout_seconds,
+                                                       files=getattr(component, "files", None))
                     logger.info("字典处理完成")
-                except (ComponentCancelled, ComponentTimedOut, ReferenceStreamTransportError):
+                except (ComponentCancelled, ComponentTimedOut, ReferenceStreamTransportError, FileProtocolError):
                     raise
                 except Exception as e:
                     logger.error(f"字典处理失败: {e}")

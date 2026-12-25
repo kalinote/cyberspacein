@@ -150,6 +150,58 @@ test('授权编辑使用当前用户 UUID，失去授权管理权限立即清空
   assert.deepEqual(state.grants.value, [])
 })
 
+test('Telegram 专用节点只可绑定站点的使用凭据授权，通用采集不能绑定 Telegram', async t => {
+  const config = { related_components: [accountData.COLLECTOR_COMPONENT_ID], inputs: [{ id: 'sites', name: 'platforms' }] }
+  assert.equal(accountData.collectorSite({ config, sites: ['telegram'] }), '')
+  for (const mobile of [false, true]) {
+    const data = { config: { ...config, builtin_key: 'telegram.collect' } }
+    const { state, events, render } = mount(t, 'AccountBindingSelector', {
+      componentPath: 'components/action/accounts/AccountBindingSelector.vue', props: { data, mobile },
+      api: { getAvailableAccounts: async site => {
+        assert.equal(site, 'telegram')
+        return { data: [{ id: 'tg', account_name: '合成账号', scopes: [
+          { target: 'telegram', operation: 'report_status' }, { target: 'other', operation: 'use_credentials' },
+          { target: 'telegram', operation: 'use_credentials' },
+        ] }] }
+      } },
+    })
+    await Vue.nextTick()
+    assert.equal(state.choices.value.length, 1)
+    state.choose(state.choices.value[0])
+    assert.deepEqual(events, [['change', { account_id: 'tg', account_target: 'telegram', account_operation: 'use_credentials' }]])
+    assert.ok(render())
+  }
+})
+
+test('Telegram 范围与预算按任务切换，手机三步均能读取已有参数', t => {
+  for (const mobile of [false, true]) {
+    const data = { config: { inputs: [{ name: 'telegram_mode', options: [] }] }, telegram_mode: 'verify' }
+    const { state, props, render } = mount(t, 'TelegramFields', {
+      componentPath: 'components/action/nodes/TelegramFields.vue', props: { data, mobile, showAccount: true },
+    })
+    assert.ok(render())
+    assert.equal(state.warning.value, '')
+    props.data.telegram_mode = 'history'
+    state.step.value = 1
+    assert.match(state.warning.value, /会话 ID/)
+    props.data.conversation_id = '-1001234567890'
+    assert.match(state.warning.value, /时间/)
+    Object.assign(props.data, { start_time: 0, end_time: 60, max_messages: 5, max_runtime_seconds: 60 })
+    assert.equal(state.warning.value, '')
+    assert.ok(render())
+    state.step.value = 2
+    assert.equal(state.budgetField.value, 'max_messages')
+    assert.ok(render())
+    props.data.telegram_mode = 'incremental'
+    assert.equal(state.scopeField.value, 'incremental_start')
+    props.data.telegram_mode = 'members'
+    assert.equal(state.scopeField.value, 'member_filter')
+    assert.equal(state.budgetField.value, 'max_members')
+    props.data.telegram_mode = 'refresh'
+    assert.ok(render())
+  }
+})
+
 test('蓝图仅查询单站点授权，绑定不携带会话、用户或账号详情', async t => {
   const data = { config: { related_components: [accountData.COLLECTOR_COMPONENT_ID], inputs: [{ id: 'sites', name: 'platforms' }] }, sites: ['news'] }
   let reads = 0

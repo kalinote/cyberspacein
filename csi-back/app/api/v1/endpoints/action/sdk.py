@@ -12,6 +12,8 @@ from app.models.action.node import ActionNodeModel
 from app.schemas.action.log import ComponentLogBatchRequest, ComponentLogBatchResponse
 from app.schemas.action.sdk import (
     SDKAccountRequest,
+    SDKMessageRequest,
+    SDKFilesRequest,
     SDKAccountReportRequest,
     SDKComponentInitResponse,
     SDKHeartbeatRequest,
@@ -33,8 +35,12 @@ from app.schemas.response import ApiResponseSchema
 from app.service.action import ActionInstanceService
 from app.service.action.account.runtime import account_attempt, account_token_options, get_credentials, report_account_status
 from app.service.action.account.service import USE_CREDENTIALS
+from app.service.action.messaging import exchange_batch
+from app.service.action.telegram import TELEGRAM_NODE_ID, VERIFY_STORAGE_ID, TelegramOptions
 from app.service.action.log import ActionLogService
 from app.service.component_signal.ingestion import ComponentSignalIngestionService
+from app.service.files.graph import capabilities as file_capabilities, file_token_options
+from app.service.files.ingest import exchange_files
 from app.utils.dict_helper import unpack_dict
 
 
@@ -60,6 +66,7 @@ async def exchange_component_token(component_run_id: str, request: Request):
                 context.node_instance_id,
                 component_run_id,
                 **await account_token_options(component_run),
+                **file_token_options(component_run),
             ),
             "attempt": component_run.attempt,
         }
@@ -300,6 +307,12 @@ async def get_component_init(component_run_id: str):
         return ApiResponseSchema.error(code=240420, message="组件运行实例已结束")
 
     instance_config = getattr(node_instance, "instance_config", {}) or {}
+    telegram = getattr(node_instance, "definition_id", None) == TELEGRAM_NODE_ID
+    if telegram:
+        if inputs or set(component_run.collector_releases) != {"telegram"}:
+            raise ForbiddenException("Telegram 运行快照与专用节点不匹配")
+        config = {k: v for k, v in instance_config.items() if k in TelegramOptions.model_fields}
+        config.update(platforms=["telegram"], crawler_type="default")
     feedback = bool(account_attempt(component_run) and instance_config.get("account_id"))
     return ApiResponseSchema.success(
         data=SDKComponentInitResponse(
@@ -308,6 +321,8 @@ async def get_component_init(component_run_id: str):
             component_run_id=component_run.id,
             component_id=component_run.component_id,
             attempt=component_run.attempt,
+            files=file_capabilities(component_run),
+            messaging=telegram or component_run.component_id == VERIFY_STORAGE_ID,
             credential_access=feedback and instance_config.get("account_operation") == USE_CREDENTIALS,
             account_feedback=feedback,
             config=config,
@@ -398,6 +413,7 @@ async def heartbeat(component_run_id: str, data: SDKHeartbeatRequest):
         component_run.node_instance_id,
         component_run.id,
         **await account_token_options(component_run),
+        **file_token_options(component_run),
     )
     return ApiResponseSchema.success(
         data=SDKHeartbeatResponse(
@@ -406,6 +422,32 @@ async def heartbeat(component_run_id: str, data: SDKHeartbeatRequest):
             component_token=refreshed,
         )
     )
+
+
+@router.post("/{component_run_id}/files/resolve", summary="确认文件复用与上传意图")
+@router.post("/{component_run_id}/files/register", summary="登记文件清单")
+@router.post("/{component_run_id}/files/status", summary="登记未归档位置")
+@router.post("/{component_run_id}/files/prepare", summary="准备实体文件引用")
+@router.post("/{component_run_id}/files/commit", summary="确认已写实体和文件引用")
+@router.post("/{component_run_id}/files/receipts", summary="核对本轮文件回执")
+async def file_batch(component_run_id: str, data: SDKFilesRequest, request: Request, response: Response):
+    """从已经匹配的固定路径确认操作种类，不能通过请求载荷提升权限。"""
+    context = request.state.component_context
+    if context.component_run_id != component_run_id:
+        raise ForbiddenException("文件请求的运行身份不一致")
+    operation = request.scope["route"].path.rsplit("/", 1)[-1]
+    response.headers["Cache-Control"] = "no-store"
+    return ApiResponseSchema.success(data=await exchange_files(context, operation, data))
+
+
+@router.post("/{component_run_id}/messaging", summary="核验消息批次、暂存与入库确认")
+async def messaging_batch(component_run_id: str, data: SDKMessageRequest, request: Request, response: Response):
+    """从本轮组件令牌关联生产者与入库节点，不接受调用方指定账号或库表。"""
+    context = request.state.component_context
+    if context.component_run_id != component_run_id or context.claims.get("message_attempt") != data.attempt:
+        raise ForbiddenException("消息执行身份或运行次数不匹配")
+    response.headers["Cache-Control"] = "no-store"
+    return ApiResponseSchema.success(data=await exchange_batch(context, data))
 
 
 @router.post(

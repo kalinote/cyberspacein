@@ -42,12 +42,13 @@ export const COLLECTOR_COMPONENT_ID = '694251b96d9534925bd9f6f3'
 /** """与后端一致，仅单站点的采集节点允许使用绑定的账号。""" */
 export function collectorSite(data) {
   if (!data?.config?.related_components?.includes(COLLECTOR_COMPONENT_ID)) return ''
+  if (data.config.builtin_key === 'telegram.collect') return 'telegram'
   const input = data.config.inputs?.find(item => item.name === 'platforms')
   const raw = data[input?.id]
   const value = raw?.type ? raw.value : raw
   const sites = [...new Set((Array.isArray(value) ? value : String(value || '').split(','))
     .filter(site => typeof site === 'string').map(site => site.trim()).filter(Boolean))]
-  return sites.length === 1 ? sites[0] : ''
+  return sites.length === 1 && sites[0] !== 'telegram' ? sites[0] : ''
 }
 
 export const loginStates = {

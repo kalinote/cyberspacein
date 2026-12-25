@@ -23,6 +23,7 @@ from app.schemas.wiki import (
     revision_to_detail,
     schema_infobox_to_model,
 )
+from app.service.files.recovery import after_save, before_save
 from app.service.wiki.wiki_revision_diff import build_revision_diff
 from app.service.wiki.exceptions import (
     WikiPageNotFoundError,
@@ -89,6 +90,7 @@ class WikiPageService:
         now = datetime.now()
         page.last_modified = now
         page.updated_at = now
+        sync = await before_save("wiki", page.id, page.revision)
         collection = WikiPageModel.get_motor_collection()
         previous = await collection.find_one_and_update(
             {"_id": page.id, "revision": page.revision - 1},
@@ -116,6 +118,7 @@ class WikiPageService:
             if not snapshot:
                 await collection.replace_one({"_id": page.id, "revision": page.revision}, previous)
             raise
+        await after_save(sync)
         return page
 
     @classmethod
@@ -147,6 +150,7 @@ class WikiPageService:
             updated_at=now,
         )
         page.search_blob = build_search_blob(page.title, page.content_tree)
+        sync = await before_save("wiki", page.id, page.revision)
         await page.insert()
         await WikiRevisionService.append_snapshot(
             page,
@@ -154,6 +158,7 @@ class WikiPageService:
             operator=operator,
             operation_id=operation_id,
         )
+        await after_save(sync)
         return cls._to_detail(page)
 
     @classmethod

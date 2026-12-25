@@ -12,6 +12,7 @@ from app.core.safe_mode import BLOCKED_MESSAGE, content_blocked
 from app.db.elasticsearch import get_es
 from app.db.mongodb import get_mongodb
 from app.schemas.response import ApiResponseSchema
+from app.service.files.recovery import after_save, before_save
 
 
 class SafeContentEdit(BaseModel):
@@ -100,6 +101,7 @@ async def write_safe_content(
     if not html:
         return ApiResponseSchema.error(code=240409, message="清洗后的内容不能为空")
     version = uuid4().hex
+    sync = await before_save("edit", f"{kind}:{uuid}", version)
     try:
         # 版本不匹配时 upsert 会触发主键冲突，覆盖并发首次创建的情况。
         await db.safe_content_edits.update_one(
@@ -110,4 +112,5 @@ async def write_safe_content(
         )
     except DuplicateKeyError:
         return conflict
+    await after_save(sync)
     return ApiResponseSchema.success(data={"safe_raw_content": html, "safe_content_version": version})

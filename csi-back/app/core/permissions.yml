@@ -1,4 +1,4 @@
-version: "2026-12-19.1"
+version: "2026-12-20.2"
 
 # 新增权限维护说明：
 # 1. 页面权限使用 page:<模块>[:<页面或Tab>]:visible/access，仅控制前端展示和访问，backend_enforced 必须为 false。
@@ -7,6 +7,15 @@ version: "2026-12-19.1"
 # 4. 新增或修改后端接口权限时，还要同步更新 route_permissions.yml；新增前端权限判断时，同步更新 csi-front/src/utils/permissions.js。
 # 5. 修改完成后运行后端权限/路由测试和前端测试；应用启动会将本清单幂等同步到 MongoDB，但不会重新启用已被管理员手动禁用的权限。
 permissions:
+  - {code: "page:files:visible", name: "文件库入口可见", module: "files", resource: "page", description: "显示文件库入口", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
+  - {code: "page:files:access", name: "文件库页面访问", module: "files", resource: "page", description: "访问文件库和文件详情", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
+  - {code: "operation:files:catalog:read", name: "查看文件目录", module: "files", resource: "catalog", description: "检索本人可见的文件及来源引用", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:files:preview:read", name: "预览文件", module: "files", resource: "preview", description: "查看获准的预览和缩略图", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:files:download:execute", name: "下载原件", module: "files", resource: "download", description: "下载获准的文件原件", tags: [execute], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:files:upload:create", name: "手动上传文件", module: "files", resource: "upload", description: "仅允许在本人文件区创建上传", tags: [create], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:files:reference:update", name: "移除正文图片引用", module: "files", resource: "reference", description: "仅可在有编辑权限的人工修订中按版本移除单个图片位置，不会删除文件", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:files:maintenance:read", name: "读取文件维护信息", module: "files", resource: "maintenance", description: "查看技术统计、任务进度与脱敏异常", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:files:maintenance:execute", name: "控制文件维护任务", module: "files", resource: "maintenance", description: "控制已登记的扫描任务", tags: [execute], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "page:evidence:visible", name: "证据链入口可见", module: "target", resource: "evidence-page", description: "证据链入口可见", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
   - {code: "page:evidence:access", name: "证据链页面访问", module: "target", resource: "evidence-page", description: "证据链页面访问", tags: [page], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: false}
   - {code: "operation:evidence:chain:read", name: "读取证据链", module: "target", resource: "evidence", description: "读取证据链", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
@@ -100,6 +109,9 @@ permissions:
   - {code: "operation:search:template:delete", name: "删除检索模板", module: "search", resource: "template", description: "删除检索模板", tags: [delete], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:article:read", name: "读取文章", module: "content", resource: "article", description: "读取文章详情", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:article:update", name: "更新文章安全内容", module: "content", resource: "article", description: "更新文章安全内容", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:content:message:read", name: "读取消息", module: "content", resource: "message", description: "检索已授权的会话并查看消息流与回复", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:content:message-members:read", name: "查看会话成员", module: "content", resource: "message-members", description: "读取会话内的成员及其可见资料", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
+  - {code: "operation:content:message-media:read", name: "查看消息媒体", module: "content", resource: "message-media", description: "查看会话中的附件和媒体元数据", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:post:read", name: "读取贴文", module: "content", resource: "post", description: "读取贴文详情及媒体内容", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:forum:read", name: "读取论坛内容", module: "content", resource: "forum", description: "读取论坛及评论", tags: [read], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}
   - {code: "operation:content:forum:update", name: "更新论坛安全内容", module: "content", resource: "forum", description: "更新论坛安全内容", tags: [update], system_reserved: false, delegable: true, default_enabled: true, backend_enforced: true}

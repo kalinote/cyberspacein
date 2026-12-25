@@ -222,13 +222,13 @@
                                                 <div v-else-if="editableSafeRawContent" v-html="sanitizedPostContent"></div>
                                                 <p v-else class="text-gray-400">该贴文没有文字正文</p>
                                             </div>
-                                            <PostMediaGallery :post="articleData" />
+                                            <PostMediaGallery :post="articleData" :mapping="mapping" />
                                         </template>
                                         <div
                                             v-else
                                             ref="renderedContentRef"
                                             class="prose max-w-none article-content marking-content select-text"
-                                            v-html="safePreview"
+                                            v-html="readingPreview"
                                             @mouseup="handleRenderedContentMouseUp"
                                             @touchend="handleRenderedContentMouseUp"
                                         ></div>
@@ -254,7 +254,7 @@
                                     <el-tab-pane v-if="articleData.safe_raw_content && !isPost" label="安全内容代码" name="safe-raw">
                                         <MobileSafeEditor v-if="isMobile" :key="uuid" v-model="editableSafeRawContent"
                                             :editable="hasPerm(PERM.operations.content.article.update)" :version="Boolean(articleData.safe_content_version)"
-                                            :saving="savingContent" :preview="safePreview" @save="handleSaveSafeContent" />
+                                            :saving="savingContent" :preview="readingPreview" @save="handleSaveSafeContent" />
                                         <MonacoEditor v-else
                                             ref="safeRawEditorRef"
                                             v-model="editableSafeRawContent"
@@ -303,6 +303,9 @@
                                 class="flex h-full min-h-0 flex-col gap-6"
                                 :class="hasCenterBottomExtraCards ? 'overflow-y-auto overflow-x-hidden' : 'overflow-hidden'"
                             >
+                                <RelatedFiles v-if="isMobile && hasFiles" compact
+                                    :items="related" :busy="filesBusy" :failed="filesFailed" :allow-detach="canDetach"
+                                    @changed="loadArticleDetail" @retry="reloadFiles" />
                             <Timeline
                                 v-if="showArticleTimeline"
                                 :fill-height="!hasCenterBottomExtraCards && workbenchHeightEnabled"
@@ -428,6 +431,9 @@
                                     @toggle-keyword="toggleKeyword"
                                     @toggle-entity="toggleEntity"
                                 />
+                                <RelatedFiles v-if="rightPanel === 'files' && !isMobile && hasFiles"
+                                    :items="related" :busy="filesBusy" :failed="filesFailed" :allow-detach="canDetach"
+                                    @changed="loadArticleDetail" @retry="reloadFiles" />
                                 <ArticleDetailAnalysisPanel
                                     v-show="rightPanel === 'analysis'"
                                     :session-id="activeSessionId"
@@ -557,6 +563,9 @@
 </template>
 
 <script setup>
+import RelatedFiles from '@/components/files/RelatedFiles.vue'
+import { useManagedFiles } from '@/composables/useManagedFiles'
+import { bindHtml } from '@/utils/managedMedia'
 import AddToEvidenceButton from '@/components/evidence/AddToEvidenceButton.vue'
 import MobileDetailHeader from '@/components/detail/MobileDetailHeader.vue'
 import MobileDetailActions from '@/components/detail/MobileDetailActions.vue'
@@ -621,10 +630,18 @@ let detailRequest = 0
 const { isLgUp: workbenchHeightEnabled } = useMinLg()
 
 const rightPanel = ref('info')
-const rightRailItems = [
+const { items: related, busy: filesBusy, failed: filesFailed, mapping, reload: reloadFiles } =
+    useManagedFiles(() => isPost.value ? 'post' : 'article', articleData)
+const hasFiles = computed(() => filesFailed.value || related.value.some(item =>
+    item.file || ['metadata_only', 'failed', 'restricted'].includes(item.reference.archive_status)))
+watch([hasFiles, isMobile], ([available, mobile]) => {
+    if ((!available || mobile) && rightPanel.value === 'files') rightPanel.value = 'info'
+})
+const rightRailItems = computed(() => [
     { key: 'info', icon: 'mdi:information-outline', label: '信息栏' },
     { key: 'analysis', icon: 'mdi:brain', label: '分析框' },
-]
+    ...(!isMobile.value && hasFiles.value ? [{ key: 'files', icon: 'mdi:paperclip', label: '相关文件' }] : []),
+])
 
 const activeSessionId = ref('')
 const activeAgentId = ref('')
@@ -991,6 +1008,13 @@ const articleInfoItems = computed(() => {
 })
 
 const { savingContent, safePreview, handleSaveSafeContent } = useSafeContentSave(articleApi, uuid, articleData, editableSafeRawContent)
+const readingPreview = computed(() => bindHtml(safePreview.value, mapping.value, articleData.value))
+const canDetach = computed(() => {
+    const current = articleData.value
+    if (savingContent.value || current?.safe_content_version?.length !== 32) return false
+    const original = current.safe_raw_content || ''
+    return editableSafeRawContent.value === original || editableSafeRawContent.value === convertRelativeLinks(original, current.url)
+})
 
 const handleFormat = async () => {
     if (activeTab.value === 'safe-raw' && safeRawEditorRef.value) {
@@ -1112,7 +1136,7 @@ watch(activeTab, async (newTab, oldTab) => {
 watch([activeTab, selectedKeywords, selectedEntityKeys], () => {
     applyContentHighlights()
 }, { deep: true })
-watch(editableSafeRawContent, () => {
+watch(readingPreview, () => {
     if (activeTab.value === 'rendered') applyContentHighlights()
 })
 

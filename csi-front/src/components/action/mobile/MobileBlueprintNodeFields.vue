@@ -1,5 +1,7 @@
 <template>
-  <div class="mobile-blueprint-node-fields">
+  <TelegramFields v-if="node.data?.config?.builtin_key === 'telegram.collect'" :key="node.id"
+    :data="node.data" :disabled="disabled" mobile @change="(inputId, value) => emit('field-change', { inputId, value })" />
+  <div v-else class="mobile-blueprint-node-fields">
     <p v-if="!groups.length" class="node-fields-empty">此节点没有可编辑参数。</p>
     <details v-for="(group, index) in groups" :key="group.key" :open="index === 0" class="node-field-group">
       <summary>{{ group.label }} <span>{{ group.inputs.filter(input => input.type !== 'comment').length }} 项</span></summary>
@@ -13,6 +15,7 @@
 <script setup>
 import { computed } from 'vue'
 import InputRenderer from '@/components/action/nodes/components/InputRenderer.vue'
+import TelegramFields from '@/components/action/nodes/TelegramFields.vue'
 import AccountBindingSelector from '@/components/action/accounts/AccountBindingSelector.vue'
 import { COLLECTOR_COMPONENT_ID } from '@/utils/action/collectionAccount'
 const props = defineProps({ node: { type: Object, required: true }, disabled: { type: Boolean, default: false } })

@@ -3,6 +3,7 @@ import io
 from typing import Optional, BinaryIO, Dict, List
 from contextlib import asynccontextmanager
 from aioboto3 import Session
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from app.core.config import settings
 
@@ -50,11 +51,11 @@ async def close_cos():
 
 
 @asynccontextmanager
-async def get_cos_client():
-    """获取COS客户端实例（异步上下文管理器）"""
+async def get_cos_client(*, config: Optional[Config] = None):
+    """获取独立的异步 COS 客户端，可为本次请求单独指定重试策略。"""
     if cos_session is None or cos_config is None:
         raise RuntimeError("COS未初始化，请先调用 init_cos()")
-    async with cos_session.client('s3', **cos_config) as client:
+    async with cos_session.client('s3', config=config, **cos_config) as client:
         yield client
 
 

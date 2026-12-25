@@ -236,7 +236,7 @@
                                         <div
                                             ref="renderedContentRef"
                                             class="prose max-w-none forum-content marking-content select-text"
-                                            v-html="safePreview"
+                                            v-html="readingPreview"
                                             @mouseup="handleRenderedContentMouseUp"
                                             @touchend="handleRenderedContentMouseUp"
                                         ></div>
@@ -262,7 +262,7 @@
                                     <el-tab-pane v-if="forumData.safe_raw_content" label="安全内容代码" name="safe-raw">
                                         <MobileSafeEditor v-if="isMobile" :key="uuid" v-model="editableSafeRawContent"
                                             :editable="hasPerm(PERM.operations.content.forum.update)" :version="Boolean(forumData.safe_content_version)"
-                                            :saving="savingContent" :preview="safePreview" @save="handleSaveSafeContent" />
+                                            :saving="savingContent" :preview="readingPreview" @save="handleSaveSafeContent" />
                                         <MonacoEditor v-else
                                             ref="safeRawEditorRef"
                                             v-model="editableSafeRawContent"
@@ -279,6 +279,9 @@
                                 class="flex h-full min-h-0 flex-col gap-6"
                                 :class="hasCenterBottomExtraCards ? 'overflow-y-auto overflow-x-hidden' : 'overflow-hidden'"
                             >
+                                <RelatedFiles v-if="isMobile && hasFiles" compact
+                                    :items="related" :busy="filesBusy" :failed="filesFailed" :allow-detach="canDetach"
+                                    @changed="loadForumDetail" @retry="reloadFiles" />
                                 <Timeline
                                     v-if="showForumTimeline"
                                     :fill-height="!hasCenterBottomExtraCards && workbenchHeightEnabled"
@@ -297,8 +300,8 @@
                                     </h3>
                                     <div class="grid grid-cols-2 md:grid-cols-3 gap-4">
                                         <div v-for="(url, index) in forumData.files_urls" :key="index" class="relative group">
-                                            <a :href="url" target="_blank" class="block aspect-square bg-gray-100 rounded-lg overflow-hidden hover:shadow-md transition-shadow">
-                                                <img v-if="isImageUrl(url)" :src="url" :alt="`附件${index + 1}`" class="w-full h-full object-cover" />
+                                            <a :href="attachmentUrl(url, index) || undefined" target="_blank" rel="noopener noreferrer" class="block aspect-square bg-gray-100 rounded-lg overflow-hidden hover:shadow-md transition-shadow">
+                                                <img v-if="attachmentUrl(url, index) && isImageUrl(url)" :src="attachmentUrl(url, index)" loading="lazy" :alt="`附件${index + 1}`" class="w-full h-full object-cover" />
                                                 <div v-else class="w-full h-full flex items-center justify-center">
                                                     <Icon icon="mdi:file" class="text-4xl text-gray-400" />
                                                 </div>
@@ -421,6 +424,9 @@
                                         @toggle-keyword="toggleKeyword"
                                         @toggle-entity="toggleEntity"
                                     />
+                                    <RelatedFiles v-if="rightPanel === 'files' && !isMobile && hasFiles"
+                                        :items="related" :busy="filesBusy" :failed="filesFailed" :allow-detach="canDetach"
+                                        @changed="loadForumDetail" @retry="reloadFiles" />
                                     <ArticleDetailAnalysisPanel
                                         v-show="rightPanel === 'analysis'"
                                         :session-id="activeSessionId"
@@ -568,6 +574,9 @@
 </template>
 
 <script setup>
+import RelatedFiles from '@/components/files/RelatedFiles.vue'
+import { useManagedFiles } from '@/composables/useManagedFiles'
+import { bindHtml } from '@/utils/managedMedia'
 import AddToEvidenceButton from '@/components/evidence/AddToEvidenceButton.vue'
 import MobileDetailHeader from '@/components/detail/MobileDetailHeader.vue'
 import MobileDetailActions from '@/components/detail/MobileDetailActions.vue'
@@ -620,13 +629,28 @@ const error = ref(null)
 const { isLgUp: workbenchHeightEnabled } = useMinLg()
 
 const rightPanel = ref('info')
-const rightRailItems = [
+const { items: related, busy: filesBusy, failed: filesFailed, mapping, reload: reloadFiles } =
+    useManagedFiles(() => 'forum', forumData)
+const hasFiles = computed(() => filesFailed.value || related.value.some(item =>
+    item.file || ['metadata_only', 'failed', 'restricted'].includes(item.reference.archive_status)))
+watch([hasFiles, isMobile], ([available, mobile]) => {
+    if ((!available || mobile) && rightPanel.value === 'files') rightPanel.value = 'info'
+})
+const rightRailItems = computed(() => [
     { key: 'info', icon: 'mdi:information-outline', label: '信息栏' },
     { key: 'analysis', icon: 'mdi:brain', label: '分析框' },
-]
+    ...(!isMobile.value && hasFiles.value ? [{ key: 'files', icon: 'mdi:paperclip', label: '相关文件' }] : []),
+])
 
 const activeSessionId = ref('')
 const activeAgentId = ref('')
+
+/** """镜像的论坛附件可复用本楼层相同文件的正文位置。""" */
+function attachmentUrl(raw, index) {
+    const id = forumData.value.uuid
+    const selected = mapping.value.bind(id, 'files_urls', '[' + index + ']', raw)
+    return selected === raw ? mapping.value.bind(id, 'safe_raw_content', '', raw, true) : selected
+}
 
 const forumEntityUuid = computed(() => forumData.value?.uuid || '')
 const forumEntityType = computed(() => forumData.value?.entity_type || 'forum')
@@ -984,6 +1008,13 @@ const forumInfoItems = computed(() => {
 })
 
 const { savingContent, safePreview, handleSaveSafeContent } = useSafeContentSave(forumApi, uuid, forumData, editableSafeRawContent)
+const readingPreview = computed(() => bindHtml(safePreview.value, mapping.value, forumData.value))
+const canDetach = computed(() => {
+    const current = forumData.value
+    if (savingContent.value || current?.safe_content_version?.length !== 32) return false
+    const original = current.safe_raw_content || ''
+    return editableSafeRawContent.value === original || editableSafeRawContent.value === convertRelativeLinks(original, current.url)
+})
 
 const handleFormat = async () => {
     if (activeTab.value === 'safe-raw' && safeRawEditorRef.value) {
@@ -1228,7 +1259,7 @@ watch(activeTab, async (newTab, oldTab) => {
 watch([activeTab, selectedKeywords, selectedEntityKeys], () => {
     applyContentHighlights()
 }, { deep: true })
-watch(editableSafeRawContent, () => {
+watch(readingPreview, () => {
     if (activeTab.value === 'rendered') applyContentHighlights()
 })
 

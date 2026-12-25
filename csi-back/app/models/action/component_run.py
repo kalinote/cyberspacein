@@ -17,6 +17,7 @@ class ComponentRunModel(Document):
     local_release: dict[str, str] | None = None
     collector_releases: dict[str, dict[str, str]] = Field(default_factory=dict)
     collector_reference_output: bool = False
+    file_access: dict[str, Any] | None = None
     local_claim_id: str | None = None
     local_priority: int = 5
     attempt: int = 1

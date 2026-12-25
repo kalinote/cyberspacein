@@ -23,6 +23,10 @@ class ResponseMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
             response.headers.add_vary_header("X-Safe-Mode")
+            # 原生播放票据使用 Cookie，同主机不同端口时浏览器要求精确来源。
+            if origin := getattr(request.state, "file_ticket_origin", None):
+                response.headers["Access-Control-Allow-Origin"] = origin
+                response.headers.add_vary_header("Origin")
             authorization_version = getattr(request.state, "authorization_version", None)
             if isinstance(authorization_version, int):
                 response.headers["X-Authorization-Version"] = str(authorization_version)

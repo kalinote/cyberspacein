@@ -196,9 +196,14 @@ def launch(
                 env["CSI_SAMPLE_PREVIEW"] = str(preview.resolve())
         else:
             env.update(collector_environment(root, bool(task.get("collector_reference_output"))))
-        args.extend(
-            ["-m", "csi_base_component_sdk.runner", "run", "csi_base_component_sdk.collector.main:run"]
-        )
+        if "telegram" in sites and len(sites) != 1:
+            raise ValueError("消息采集器不能与其他站点同时执行")
+        if "telegram" in sites and Path("/opt/csi/telegram-libs").is_dir():
+            args.extend(["-c", "import sys, runpy; sys.path.append('/opt/csi/telegram-libs'); "
+                         "runpy.run_module('csi_base_component_sdk.runner', run_name='__main__')"])
+        else:
+            args.extend(["-m", "csi_base_component_sdk.runner"])
+        args.extend(["run", "csi_base_component_sdk.collector.main:run"])
     else:
         code = verified_release(root, release, lock)
         component = release["component_id"]
@@ -378,6 +383,7 @@ def main():
             command.add_argument("destination", type=Path)
     commands.add_parser("list")
     check = commands.add_parser("check-deployment", help="从标准输入读取 packages.json，检查首次部署")
+    check.add_argument("--file-profile", action="store_true", help="只输出文件协议验收结果，供后端冻结运行计划使用")
     check.add_argument("--probe", action="store_true", help="额外通过固定代理请求一次 Bearblog 公开列表")
     bindings = commands.add_parser("check-bindings")
     bindings.add_argument("component_id", choices=sorted(_BINDINGS))
@@ -440,13 +446,15 @@ def main():
             sites = {cid for cid in records if cid.startswith("collector_")} - {"collector_example_news"}
             if (
                 len(records) != len(rows)
-                or len(sites) != 10
+                or len(sites) != 11
+                or "collector_telegram" not in sites
                 or "collector_bearblog" not in sites
                 or len(records.keys() - sites - {"collector_example_news"}) != 7
                 or not _BINDINGS.keys() <= records.keys()
             ):
-                parser.error("请提供本次部署的 7 个组件和 10 个生产站点清单")
+                parser.error("请提供本次部署的 7 个组件和 11 个生产站点清单")
             versions = read_catalog(root)["versions"]
+            profile, storage = {}, set()
             for cid, row in records.items():
                 if cid == "collector_example_news":
                     continue
@@ -461,7 +469,12 @@ def main():
                     raise ValueError("制品未完成审核试跑或摘要不一致")
                 code = verified_release(root, release, lock)
                 if cid in _BINDINGS:
-                    service_bindings(release)
+                    values = service_bindings(release)
+                    if args.file_profile and cid in {_HTML, _MEDIA}:
+                        from csi_base_component_sdk.files import fingerprint
+                        storage.add(fingerprint([values["COS_ENDPOINT"].rstrip("/"), values["COS_BUCKET"]]))
+                    if args.file_profile and cid in {_HTML, _MEDIA, _EMBEDDING, _VERIFY}:
+                        profile[cid] = release
                 if cid == "collector_bearblog":
                     bearblog = json.loads((code / "manifest.json").read_bytes())
             current = "在线采集设置和队列"
@@ -474,7 +487,26 @@ def main():
                 (Path(temp) / "check").write_bytes(b"ok")
         except (AttributeError, KeyError, TypeError, ValueError, OSError):
             parser.error(f"检查失败，请核对 {current}、制品目录、环境和绑定")
-        print("17 个生产制品、绑定、采集设置和导出目录检查通过，未连接业务队列")
+        if args.file_profile:
+            from csi_base_component_sdk.backend_client import BackendClient
+            from csi_base_component_sdk.context import ComponentContext
+            from csi_base_component_sdk.files import PROTOCOL, FileChannel
+            required = ["resolve", "register", "register_batch", "report_status", "prepare_references",
+                        "commit_references", "receipts", "publish", "plan_object", "check_storage", "put_if_absent"]
+            environments = {value["environment"] for value in profile.values()}
+            if (
+                args.probe or PROTOCOL != "csi.files.v1" or len(environments) != 1
+                or len(storage) != 1 or len(profile) != 4 or "files" not in ComponentContext.__dataclass_fields__
+                or not callable(getattr(BackendClient, "file_batch", None))
+                or not all(callable(getattr(FileChannel, name, None)) for name in required)
+            ):
+                parser.error("文件 SDK 方法、存储或环境不一致。验收不可与外部探测合并执行")
+            print(json.dumps({
+                "protocol": PROTOCOL, "environment": environments.pop(), "binding": storage.pop(),
+                "components": {k: v["sha256"] for k, v in profile.items()},
+            }, sort_keys=True))
+            raise SystemExit(0)
+        print("18 个生产制品、绑定、采集设置和导出目录检查通过，未连接业务队列")
         if args.probe:
             try:
                 ctx = CollectorContext(bearblog, {}, {}, lambda: None)

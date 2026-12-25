@@ -1,4 +1,4 @@
-"""CSI 采集器协议 1.0 至 1.3。"""
+"""CSI 采集器协议 1.0 至 1.4。"""
 
 import re
 
@@ -23,8 +23,15 @@ def validate_manifest(manifest: dict) -> None:
         raise ValueError("采集器清单字段无效")
     domains = manifest["domains"]
     modes = manifest["capabilities"]
+    messaging = manifest["id"] == "telegram" or manifest["spec_version"] == "1.4"
+    if messaging and (
+        manifest["id"] != "telegram" or manifest["spec_version"] != "1.4" or manifest["runtime"] != "python"
+        or modes != ["default"] or domains != ["telegram.org", "t.me"]
+        or manifest["output"] != {"type": "message", "schema_version": "1.0"}
+    ):
+        raise ValueError("Telegram 需使用专用的消息采集协议")
     if (
-        manifest["spec_version"] not in ("1.0", "1.1", "1.2", "1.3")
+        manifest["spec_version"] not in ("1.0", "1.1", "1.2", "1.3", "1.4")
         or manifest["type"] != "collector"
         or manifest["runtime"] not in ("python", "rules")
         or (manifest["runtime"] == "rules" and modes != ["default"])
@@ -47,7 +54,8 @@ def validate_manifest(manifest: dict) -> None:
             for d in domains
         )
         or not (
-            manifest["output"] == {"type": "article", "schema_version": "1.0"}
+            messaging
+            or manifest["output"] == {"type": "article", "schema_version": "1.0"}
             or (
                 manifest["runtime"] == "python"
                 and manifest["spec_version"] == "1.3"

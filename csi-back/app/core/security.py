@@ -144,6 +144,9 @@ def create_component_token(
     component_run_id: str,
     account_attempt: int | None = None,
     account_report_only: bool = False,
+    message_attempt: int | None = None,
+    file_attempt: int | None = None,
+    file_scopes: list[str] | None = None,
 ) -> str:
     now = datetime.now(timezone.utc)
     exp = now + timedelta(minutes=settings.COMPONENT_TOKEN_EXPIRE_MINUTES)
@@ -165,8 +168,14 @@ def create_component_token(
                 "sdk:logs",
                 "sdk:signals",
                 *(["sdk:account:credentials"] if account_attempt is not None and not account_report_only else []),
+                *([s for s in file_scopes or () if s in {
+                    "sdk:files:register", "sdk:files:commit", "sdk:files:receipts",
+                }] if file_attempt is not None else []),
+                *(["sdk:messaging"] if message_attempt is not None else []),
                 *(["sdk:account:report"] if account_attempt is not None else []),
             ],
+            **({"file_attempt": file_attempt} if file_attempt is not None else {}),
+            **({"message_attempt": message_attempt} if message_attempt is not None else {}),
             **({"account_attempt": account_attempt} if account_attempt is not None else {}),
         }
     )

@@ -23,6 +23,11 @@
             <Icon icon="mdi:bookmark-outline" />模板
           </el-button>
         </div>
+        <div v-if="canReadMessages" class="message-scope" role="group" aria-label="快捷检索范围">
+          <button v-for="option in messageScopes" :key="option.label" type="button"
+            :aria-pressed="option.value ? categories.length === 1 && categories[0] === option.value : !categories.length"
+            @click="categories = option.value ? [option.value] : []; handleSearchFromResults()">{{ option.label }}</button>
+        </div>
         <p v-if="mobileFilterCount" class="mobile-filter-summary">{{ mobileFilterSummary }}</p>
       </section>
 
@@ -56,12 +61,12 @@
         <div v-else class="mobile-results-list" v-loading="loading">
           <article v-for="result in searchResults" :key="result.uuid" class="mobile-result-card">
             <div class="mobile-result-tags">
-              <el-tag size="small" effect="plain">{{ entityTypeLabels[result.entity_type] || result.entity_type }}</el-tag>
-              <el-tag :type="getConfidenceInfo(result.confidence).type" size="small">{{ getConfidenceInfo(result.confidence).text }}置信度</el-tag>
+              <el-tag size="small" effect="plain">{{ entityTypeLabels[result.record_type || result.entity_type] || result.entity_type }}</el-tag>
+              <el-tag v-if="result.entity_type !== 'message'" :type="getConfidenceInfo(result.confidence).type" size="small">{{ getConfidenceInfo(result.confidence).text }}置信度</el-tag>
               <el-tag v-if="result.nsfw" type="danger" size="small">NSFW</el-tag>
               <el-tag v-if="result.is_highlighted" type="warning" size="small">重点</el-tag>
             </div>
-            <router-link v-if="getDetailRoute(result.entity_type, result.uuid)" :to="getDetailRoute(result.entity_type, result.uuid)" class="mobile-result-body">
+            <router-link v-if="getDetailRoute(result.entity_type, result.uuid, result)" :to="getDetailRoute(result.entity_type, result.uuid, result)" class="mobile-result-body">
               <h2 class="search-highlight" v-html="sanitizeHtml(result.title || '无标题')"></h2>
               <p class="search-highlight" v-html="sanitizeHtml(truncateContent(result.clean_content, 140)) || '暂无正文摘要'"></p>
             </router-link>
@@ -104,6 +109,8 @@
               <el-checkbox-button value="article">文章</el-checkbox-button>
               <el-checkbox-button value="forum">论坛</el-checkbox-button>
               <el-checkbox-button value="post">贴文</el-checkbox-button>
+              <el-checkbox-button v-if="canReadMessages" value="conversation">群组与频道</el-checkbox-button>
+              <el-checkbox-button v-if="canReadMessages" value="message">消息</el-checkbox-button>
             </el-checkbox-group>
           </fieldset>
           <fieldset v-if="!safeMode">
@@ -159,7 +166,7 @@
             <Icon :icon="mobileSelectedResult.is_highlighted ? 'mdi:star' : 'mdi:star-outline'" />
             {{ mobileSelectedResult.is_highlighted ? '取消重点目标' : '设置重点目标' }}
           </el-button>
-          <router-link v-if="getDetailRoute(mobileSelectedResult.entity_type, mobileSelectedResult.uuid)" :to="getDetailRoute(mobileSelectedResult.entity_type, mobileSelectedResult.uuid)"
+          <router-link v-if="getDetailRoute(mobileSelectedResult.entity_type, mobileSelectedResult.uuid, mobileSelectedResult)" :to="getDetailRoute(mobileSelectedResult.entity_type, mobileSelectedResult.uuid, mobileSelectedResult)"
             @click="mobileResultActionsVisible = false">查看详情<Icon icon="mdi:arrow-right" /></router-link>
           <router-link v-if="mobileSelectedResult.platform_id" :to="`/details/platform/${mobileSelectedResult.platform_id}`"
             @click="mobileResultActionsVisible = false">查看来源平台</router-link>
@@ -193,6 +200,11 @@
             </el-button>
           </div>
 
+          <div v-if="canReadMessages" class="message-scope" role="group" aria-label="快捷检索范围">
+            <button v-for="option in messageScopes" :key="option.label" type="button"
+              :aria-pressed="option.value ? categories.length === 1 && categories[0] === option.value : !categories.length"
+              @click="categories = option.value ? [option.value] : []; handleSearchFromResults()">{{ option.label }}</button>
+          </div>
           <div class="flex flex-wrap gap-3 mb-4">
             <el-button plain @click="showAdvancedFilters = !showAdvancedFilters"
               :class="{ 'bg-blue-400! text-white!': hasActiveFilters }">
@@ -267,7 +279,7 @@
                     <h3 class="font-bold text-gray-900">实体类型</h3>
                   </div>
                   <div class="space-y-3">
-                    <div v-for="(option, index) in filterOptions.categories" :key="index" class="flex items-center">
+                    <div v-for="(option, index) in filterOptions.categories.filter(item => canReadMessages || !['conversation','message'].includes(item.value))" :key="index" class="flex items-center">
                       <input type="checkbox" :id="`cat-${index}`" v-model="categories" :value="option.value"
                         class="h-4 w-4 text-blue-500 border-gray-300 rounded focus:ring-blue-400">
                       <label :for="`cat-${index}`" class="ml-2 text-gray-700">{{ option.label }}</label>
@@ -379,7 +391,7 @@
             <p class="text-gray-600">共 <span class="font-bold text-blue-600">{{ totalResults }}</span> 条相关情报</p>
           </div>
           <div class="flex items-center space-x-4 mt-4 sm:mt-0">
-            <el-button v-if="canViewResultAnalysis" type="primary">
+            <el-button v-if="canViewResultAnalysis && !messageSummary" type="primary">
               <template #icon>
                 <Icon icon="mdi:chart-bar" />
               </template>
@@ -389,6 +401,11 @@
         </div>
 
         <div class="mb-6 bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+          <div v-if="canReadMessages" class="message-scope" role="group" aria-label="快捷检索范围">
+            <button v-for="option in messageScopes" :key="option.label" type="button"
+              :aria-pressed="option.value ? categories.length === 1 && categories[0] === option.value : !categories.length"
+              @click="categories = option.value ? [option.value] : []; handleSearchFromResults()">{{ option.label }}</button>
+          </div>
           <div class="flex gap-3">
             <div class="flex-1">
               <el-input 
@@ -447,15 +464,19 @@
               class="bg-white rounded-xl shadow-sm border border-gray-200 p-6 hover:shadow-md transition-shadow">
               <div class="flex justify-between items-start mb-4">
                 <div class="flex flex-wrap items-center gap-2">
-                  <el-tag size="small" effect="plain">{{ entityTypeLabels[result.entity_type] || result.entity_type }}</el-tag>
+                  <el-tag size="small" effect="plain">{{ entityTypeLabels[result.record_type || result.entity_type] || result.entity_type }}</el-tag>
                   <el-tag v-if="result.section" size="small">{{ result.section }}</el-tag>
-                  <el-tag :type="getConfidenceInfo(result.confidence).type" size="small">{{ getConfidenceInfo(result.confidence).text }}</el-tag>
+                  <el-tag v-if="result.entity_type !== 'message'" :type="getConfidenceInfo(result.confidence).type" size="small">{{ getConfidenceInfo(result.confidence).text }}</el-tag>
                   <el-tag v-if="result.nsfw" type="danger" size="small">NSFW</el-tag>
                 </div>
                 <span class="text-sm text-gray-500 shrink-0">{{ formatDateTime(result.update_at) }}</span>
               </div>
-              <h3 class="text-lg font-bold text-gray-900 mb-3 search-highlight" v-html="sanitizeHtml(result.title)"></h3>
-              <p class="text-gray-600 mb-4 search-highlight" v-html="sanitizeHtml(truncateContent(result.clean_content, 200)) || '暂无分析内容'"></p>
+              <router-link v-if="result.entity_type === 'message' && canReadMessages" :to="getDetailRoute(result.entity_type, result.uuid, result)" class="block mb-3 hover:text-blue-600">
+                <h3 class="text-lg font-bold search-highlight" v-html="sanitizeHtml(result.title)"></h3>
+                <p class="text-gray-600 mt-2 break-words" v-html="sanitizeHtml(result.clean_content)"></p>
+              </router-link>
+              <h3 v-else class="text-lg font-bold text-gray-900 mb-3 search-highlight" v-html="sanitizeHtml(result.title)"></h3>
+              <p v-if="result.entity_type !== 'message'" class="text-gray-600 mb-4 search-highlight" v-html="sanitizeHtml(truncateContent(result.clean_content, 200)) || '暂无分析内容'"></p>
               <div class="flex flex-wrap gap-2 mb-4">
                 <el-tag v-for="tag in result.keywords" :key="tag" size="small" type="info" effect="plain">
                   {{ tag }}
@@ -469,7 +490,8 @@
                   </router-link>
                   <span v-else class="font-medium">{{ result.platform }}</span>
                 </span>
-                <span>作者: 
+                <span v-if="result.record_type === 'conversation'">会话 ID {{ result.conversation_id }}</span>
+                <span v-else>{{ result.record_type === 'message' ? '发送者' : '作者' }}
                   <router-link v-if="result.author_uuid" :to="`/user/${result.author_uuid}`"
                     class="text-blue-600 hover:text-blue-800 items-center underline">
                     <span class="font-medium">{{ result.author_name }}</span>
@@ -490,7 +512,7 @@
                     </template>
                     {{ result.is_highlighted ? '取消重点目标' : '设置重点目标' }}
                   </el-button>
-                  <router-link v-if="getDetailRoute(result.entity_type, result.uuid)" :to="getDetailRoute(result.entity_type, result.uuid)" class="text-blue-600 hover:text-blue-800 flex items-center">
+                  <router-link v-if="getDetailRoute(result.entity_type, result.uuid, result)" :to="getDetailRoute(result.entity_type, result.uuid, result)" class="text-blue-600 hover:text-blue-800 flex items-center">
                     查看详情
                     <Icon icon="mdi:arrow-right" class="ml-1" />
                   </router-link>
@@ -504,7 +526,16 @@
             </div>
           </div>
 
-          <div class="space-y-6">
+          <aside v-if="messageSummary" class="space-y-6">
+            <section class="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+              <h3 class="text-lg font-bold text-gray-900 mb-4">本页消息概况</h3>
+              <div class="flex justify-between text-sm mb-3" v-for="[name, count] in messageSummary" :key="name">
+                <span class="text-gray-600">{{ name }}</span><strong>{{ count }}</strong>
+              </div>
+              <p class="text-sm text-gray-500 border-t border-gray-100 pt-3">点击群组或频道查看最新记录，点击消息定位原文及前后对话。</p>
+            </section>
+          </aside>
+          <div v-else class="space-y-6">
             <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
               <h3 class="text-lg font-bold text-gray-900 mb-4">检索结果分析</h3>
               <div class="space-y-3">
@@ -620,6 +651,7 @@ import Header from '@/components/Header.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileKnowledgeNav from '@/components/mobile/MobileKnowledgeNav.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
+import { messageKindLabel } from '@/utils/message'
 import { searchApi } from '@/api/search'
 import { safeMode } from '@/stores/safeMode'
 import { highlightApi } from '@/api/highlight'
@@ -637,7 +669,9 @@ const nsfwFilter = ref(1)
 const aigcFilter = ref(1)
 const timeRange = ref('all')
 const categories = ref([])
-const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文' }
+const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文', message: '消息', conversation: '群组与频道' }
+const canReadMessages = computed(() => hasPerm(PERM.operations.content.message.read))
+const messageScopes = [{ value: '', label: '全部' }, { value: 'conversation', label: '群组与频道' }, { value: 'message', label: '消息' }]
 const sources = ref([])
 const priorities = ref([])
 const sortBy = ref('relevance')
@@ -677,7 +711,8 @@ const filterOptions = {
   categories: [
     { value: 'forum', label: 'Forum' },
     { value: 'article', label: 'Article' },
-    { value: 'post', label: '贴文' }
+    { value: 'post', label: '贴文' },
+    ...messageScopes.slice(1)
   ],
   sources: [
     { value: '明网', label: '明网' },
@@ -919,6 +954,17 @@ async function submitOverwriteTemplate() {
 }
 
 const searchResults = ref([])
+const messageSummary = computed(() => {
+  const rows = searchResults.value.filter(row => row.entity_type === 'message')
+  if (!rows.length && !categories.value.some(key => ['message','conversation'].includes(key))) return null
+  const messages = rows.filter(row => row.record_type === 'message')
+  return [
+    ['涉及会话', new Set(rows.map(row => row.conversation_id)).size],
+    ['群组与频道资料', rows.length - messages.length],
+    ['消息记录', messages.length],
+    ['已设为重点', rows.filter(row => row.is_highlighted).length],
+  ]
+})
 
 watch(safeMode, () => {
   // 先清除旧卡片和操作面板，再请求当前模式下的第一页。
@@ -1042,7 +1088,12 @@ function truncateContent(content, maxLength) {
       }
     }
 
-    function getDetailRoute(entityType, uuid) {
+    function getDetailRoute(entityType, uuid, result) {
+      if (entityType === 'message' && uuid && canReadMessages.value) {
+        if (!result?.conversation_id) return '/details/message/' + encodeURIComponent(uuid)
+        const base = '/details/message/telegram/' + encodeURIComponent(result.conversation_id)
+        return result.record_type === 'conversation' ? base : base + '?anchor=' + encodeURIComponent(uuid)
+      }
       if (!uuid || !['article', 'forum', 'post'].includes(entityType) || !hasPerm(PERM.operations.content[entityType].read)) return ''
       return `/details/${entityType}/${uuid}`
     }
@@ -1185,16 +1236,24 @@ function truncateContent(content, maxLength) {
         if (start_at) params.start_at = start_at
         if (end_at) params.end_at = end_at
 
-        if (categories.value && categories.value.length > 0) {
-          params.entity_type = [...categories.value]
-        }
+        const selected = categories.value.length ? categories.value : (canReadMessages.value
+          ? ['article', 'forum', 'post', 'conversation', 'message'] : [])
+        const roles = selected.filter(v => v === 'message' || v === 'conversation')
+        if (roles.length) params.message_records = roles
+        if (selected.length) params.entity_type = [...new Set(selected.map(v => v === 'conversation' ? 'message' : v))]
 
         const response = await searchApi.searchEntity(params)
         // 快速切换条件时，只接收最后一次检索，避免旧响应覆盖当前结果。
         if (requestId !== searchRequestId) return
 
         if (response.code === 0 && response.data) {
-          searchResults.value = response.data.items || []
+          searchResults.value = (response.data.items || []).map(item => {
+            if (item.entity_type !== 'message') return item
+            const label = { group: '普通群', supergroup: '超级群', channel: '频道' }[item.section] || '会话'
+            const detail = item.record_type === 'conversation' ? (item.member_count == null ? '' : item.member_count + ' 人')
+              : messageKindLabel(item.message_type)
+            return { ...item, section: [label, detail].filter(Boolean).join(' · ') }
+          })
           totalResults.value = response.data.total || 0
           if (searchResults.value.length === 0 && !isMobile.value && route.name === 'search') {
             ElMessage({
@@ -1372,6 +1431,11 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.message-scope { display:flex; gap:6px; margin: 0 0 12px; font-size:14px }
+.message-scope button { padding:6px 15px; color:#475569; border-radius:8px; cursor:pointer }
+.message-scope button[aria-pressed=true] { background:#e6f0ff; color:#1d4ed8; font-weight:600 }
+.mobile-search .message-scope { margin: 8px 0 0 }
+.mobile-search .message-scope button { min-height:40px; flex: 1; padding:4px; white-space:nowrap }
 .search-highlight :deep(em) {
   font-style: normal;
   color: #dc2626;

@@ -1,5 +1,26 @@
-version: "2026-12-19.2"
+version: "2026-12-20.3"
 routes:
+  - {method: GET, path: "/files/capabilities", principal: user, permission: "operation:files:catalog:read"}
+  - {method: POST, path: "/files/search", principal: user, permission: "operation:files:catalog:read"}
+  - {method: POST, path: "/files/references/search", principal: user, permission: "operation:files:catalog:read"}
+  - {method: POST, path: "/files/references/resolve", principal: user, permission: "operation:files:catalog:read"}
+  - {method: POST, path: "/files/references/owners", principal: user, permission: "operation:files:catalog:read"}
+  - {method: POST, path: "/files/references/{ref_id}/detach", principal: user, permission: "operation:files:reference:update"}
+  - {method: GET, path: "/files/content/batch/{batch_id}/{ref_id}/{purpose}", principal: user, permission: "operation:files:catalog:read"}
+  - {method: POST, path: "/files/references/{ref_id}/access", principal: user, permission: "operation:files:catalog:read"}
+  - {method: GET, path: "/files/content/{ref_id}/{purpose}", principal: user, permission: "operation:files:catalog:read"}
+  - {method: GET, path: "/files/uploads", principal: user, permission: "operation:files:upload:create"}
+  - {method: POST, path: "/files/uploads", principal: user, permission: "operation:files:upload:create"}
+  - {method: GET, path: "/files/uploads/{upload_id}", principal: user, permission: "operation:files:upload:create"}
+  - {method: PUT, path: "/files/uploads/{upload_id}/content", principal: user, permission: "operation:files:upload:create"}
+  - {method: POST, path: "/files/uploads/{upload_id}/complete", principal: user, permission: "operation:files:upload:create"}
+  - {method: DELETE, path: "/files/uploads/{upload_id}", principal: user, permission: "operation:files:upload:create"}
+  - {method: GET, path: "/files/maintenance/summary", principal: user, permission: "operation:files:maintenance:read"}
+  - {method: GET, path: "/files/maintenance/jobs/{job_id}", principal: user, permission: "operation:files:maintenance:read"}
+  - {method: POST, path: "/files/maintenance/jobs", principal: user, permission: "operation:files:maintenance:execute"}
+  - {method: POST, path: "/files/maintenance/jobs/{job_id}/actions", principal: user, permission: "operation:files:maintenance:execute"}
+  - {method: GET, path: "/files/{file_id}/references", principal: user, permission: "operation:files:catalog:read"}
+  - {method: GET, path: "/files/{file_id}", principal: user, permission: "operation:files:catalog:read"}
   - {method: GET, path: "/evidence/overview", principal: user, permission: "operation:evidence:chain:read"}
   - {method: GET, path: "/evidence/chains", principal: user, permission: "operation:evidence:chain:read"}
   - {method: POST, path: "/evidence/chains", principal: user, permission: "operation:evidence:chain:create"}
@@ -37,6 +58,12 @@ routes:
   - {method: GET, path: "/alerts/worker/status", principal: user, permission: "operation:alert:worker:read"}
   - {method: GET, path: "/article/detail/{uuid}", principal: user, permission: "operation:content:article:read"}
   - {method: PUT, path: "/article/{uuid}/safe-content", principal: user, permission: "operation:content:article:update"}
+  - {method: GET, path: "/message/detail/{uuid}", principal: user, permission: "operation:content:message:read"}
+  - {method: GET, path: "/message/conversations/telegram/{cid}", principal: user, permission: "operation:content:message:read"}
+  - {method: GET, path: "/message/conversations/telegram/{cid}/stream", principal: user, permission: "operation:content:message:read"}
+  - {method: GET, path: "/message/{uuid}/replies", principal: user, permission: "operation:content:message:read"}
+  - {method: GET, path: "/message/conversations/telegram/{cid}/members", principal: user, permission: "operation:content:message-members:read"}
+  - {method: PUT, path: "/message/{uuid}/highlight", principal: user, permission: "operation:target:highlight:update"}
   - {method: GET, path: "/post/detail/{uuid}", principal: user, permission: "operation:content:post:read"}
   - {method: GET, path: "/forum/detail/{uuid}", principal: user, permission: "operation:content:forum:read"}
   - {method: PUT, path: "/forum/{uuid}/safe-content", principal: user, permission: "operation:content:forum:update"}
@@ -173,6 +200,13 @@ routes:
   - {method: POST, path: "/action/sdk/{component_run_id}/heartbeat", principal: component, scope: "sdk:heartbeat"}
   - {method: POST, path: "/action/sdk/{component_run_id}/log-batches", principal: component, scope: "sdk:logs"}
   - {method: POST, path: "/action/sdk/{component_run_id}/signals", principal: component, scope: "sdk:signals"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/files/resolve", principal: component, scope: "sdk:files:register"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/files/register", principal: component, scope: "sdk:files:register"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/files/status", principal: component, scope: "sdk:files:register"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/files/prepare", principal: component, scope: "sdk:files:commit"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/files/commit", principal: component, scope: "sdk:files:commit"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/files/receipts", principal: component, scope: "sdk:files:receipts"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/messaging", principal: component, scope: "sdk:messaging"}
   - {method: POST, path: "/action/sdk/{component_run_id}/account/credentials", principal: component, scope: "sdk:account:credentials"}
   - {method: POST, path: "/action/sdk/{component_run_id}/account/report", principal: component, scope: "sdk:account:report"}
 

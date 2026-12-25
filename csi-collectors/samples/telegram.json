@@ -1,0 +1,92 @@
+{
+  "config": {
+    "platforms": [
+      "telegram"
+    ],
+    "crawler_type": "default",
+    "telegram_mode": "history",
+    "conversation_id": "-1000000000456",
+    "all_history": true,
+    "max_messages": 5,
+    "max_runtime_seconds": 60,
+    "samples": {
+      "telegram": {
+        "observed": "2026-01-01T01:00:00+00:00",
+        "chat": {
+          "_": "Channel",
+          "id": 456,
+          "title": "合成测试群",
+          "megagroup": true
+        },
+        "full": {
+          "about": "离线消息校验",
+          "participants_count": 2,
+          "pinned_msg_id": 104
+        },
+        "messages": [
+          {
+            "id": 106,
+            "peer_id": {
+              "_": "PeerChannel",
+              "channel_id": 456
+            },
+            "from_id": {
+              "_": "PeerUser",
+              "user_id": 10001
+            },
+            "sender": {
+              "_": "User",
+              "id": 10001,
+              "first_name": "示例用户"
+            },
+            "message": "",
+            "date": "2026-01-01T00:01:00+00:00",
+            "reply_to": {
+              "reply_to_msg_id": 104,
+              "reply_to_top_id": 102
+            },
+            "media": {
+              "_": "MessageMediaDocument",
+              "document": {
+                "id": 1004,
+                "size": 1024,
+                "mime_type": "application/pdf",
+                "attributes": [
+                  {
+                    "_": "DocumentAttributeFilename",
+                    "file_name": "合成示例.pdf"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": 104,
+            "peer_id": {
+              "_": "PeerChannel",
+              "channel_id": 456
+            },
+            "message": "📎示例",
+            "date": "2026-01-01T00:00:00+00:00",
+            "entities": [
+              {
+                "_": "MessageEntityCustomEmoji",
+                "offset": 0,
+                "length": 2,
+                "document_id": 77
+              }
+            ]
+          }
+        ],
+        "participants": [
+          {
+            "_": "ChannelParticipantAdmin",
+            "user_id": 10001
+          }
+        ]
+      }
+    }
+  },
+  "inputs": {},
+  "outputs": {}
+}

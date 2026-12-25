@@ -1,23 +1,32 @@
 <template>
   <div class="investigation">
     <Header />
+    <FunctionalPageHeader :mobile="isMobile" title-prefix="调查" title-suffix="与报告"
+      :subtitle="taskId ? '调查详情' : '查看调查进度、运行记录与报告'"
+      :back-handler="taskId ? () => router.push(taskLink()) : undefined">
+      <template v-if="taskId" #title>
+        <h1 class="truncate text-2xl font-bold text-gray-900 mb-1" :title="task?.title">{{ task?.title || '调查详情' }}</h1>
+      </template>
+      <template #actions>
+        <div class="heading">
+          <div v-if="isMobile" class="min-w-0">
+            <router-link class="text-sm text-blue-700" :to="taskId ? taskLink() : '/agent/sessions'">
+              ← {{ taskId ? '调查与报告' : '分析会话' }}
+            </router-link>
+            <h1>{{ task?.title || (taskId ? '调查详情' : '调查与报告') }}</h1>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" class="refresh" :disabled="loading" @click="load" aria-label="刷新">
+              <el-icon :class="{ 'animate-spin': loading }"><Refresh /></el-icon>
+            </button>
+            <AgentStartButton v-if="!taskId && canStart" button-text="新建调查" compact element-primary
+              formal-only :agent-options="agents" @started="openNewTask" />
+            <el-button v-if="!isMobile && canRerun" type="primary" @click="rerunOpen = true">重新调查</el-button>
+          </div>
+        </div>
+      </template>
+    </FunctionalPageHeader>
     <main>
-      <div class="heading">
-        <div class="min-w-0">
-          <router-link class="text-sm text-blue-700" :to="taskId ? taskLink() : '/agent/sessions'">
-            ← {{ taskId ? '调查与报告' : '分析会话' }}
-          </router-link>
-          <h1>{{ task?.title || (taskId ? '调查详情' : '调查与报告') }}</h1>
-        </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <button type="button" class="refresh" :disabled="loading" @click="load" aria-label="刷新">
-            <el-icon :class="{ 'animate-spin': loading }"><Refresh /></el-icon>
-          </button>
-          <AgentStartButton v-if="!taskId && canStart" button-text="新建调查" compact element-primary
-            formal-only :agent-options="agents" @started="openNewTask" />
-          <el-button v-if="!isMobile && canRerun" type="primary" @click="rerunOpen = true">重新调查</el-button>
-        </div>
-      </div>
       <div v-if="!canRead" class="card">当前账号没有读取调查与会话的权限。</div>
       <div v-else-if="error" role="alert" class="card text-center">
         {{ error }} <el-button link type="primary" @click="load">重新读取</el-button>
@@ -154,6 +163,7 @@ import { computed, ref, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
 import Header from '@/components/Header.vue'
+import FunctionalPageHeader from '@/components/page-header/FunctionalPageHeader.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileActionBar from '@/components/mobile/MobileActionBar.vue'
 import AgentStartButton from '@/components/agent/AgentStartButton.vue'
@@ -391,8 +401,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .investigation { min-height: 100vh; background: #f6f8fc; color: #182437; }
 main { max-width: 1480px; margin: auto; padding: 28px clamp(20px, 4vw, 60px) 72px; overflow-wrap: anywhere; }
-.heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
-h1 { font-size: 28px; font-weight: 700; line-height: 1.4; margin-top: 6px; }
+.heading { display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
+.heading h1 { overflow-wrap: anywhere; font-weight: 700; line-height: 1.4; margin-top: 6px; }
 .refresh { display: grid; place-items: center; color: #335997; background: white; border: 1px solid #dde4ee; border-radius: 10px; width: 40px; height: 40px; font-size: 20px; }
 .card { background: white; padding: 20px; border: 1px solid #e2e8f0; border-radius: 16px; }
 .task-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 345px), 1fr)); gap: 16px; }
@@ -404,8 +414,8 @@ h1 { font-size: 28px; font-weight: 700; line-height: 1.4; margin-top: 6px; }
 .version.chosen { background: #edf4ff; color: #1d4ed8; font-weight: 600; }
 @media (max-width: 767px) {
   main { padding: 16px 12px calc(var(--mobile-nav-height) + 24px); }
-  h1 { font-size: 21px; }
-  .heading { gap: 6px; margin-bottom: 12px; }
+  .heading h1 { font-size: 21px; }
+  .heading { gap: 6px; padding: 16px 12px 0; }
   .refresh { width: 44px; height: 44px; }
   .card { padding: 14px; }
   .task-layout { display: block; }

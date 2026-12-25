@@ -309,7 +309,7 @@ class SystemConfigManager:
         with self.lock:
             state = self._read_unlocked()
             overrides = dict(state.get("active") or {})
-            if os.environ.get("CSI_PROCESS_ROLE") == "analysis-worker":
+            if os.environ.get("CSI_PROCESS_ROLE") in {"analysis-worker", "file-catalog"}:
                 # 独立 Worker 只读取 API 已提交的版本，不消耗待重启配置的尝试次数。
                 self._version = int(state.get("version") or 0)
                 return self._candidate(overrides)

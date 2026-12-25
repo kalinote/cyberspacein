@@ -2,7 +2,7 @@
   "spec_version": "1.0",
   "id": "ifeng_news",
   "name": "凤凰网",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "type": "collector",
   "runtime": "python",
   "domains": [

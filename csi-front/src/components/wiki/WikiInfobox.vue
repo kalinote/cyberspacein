@@ -42,14 +42,16 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import { Icon } from '@iconify/vue'
 
 /**
  * @typedef {import('@/types/wiki.js').WikiInfobox} WikiInfobox
  */
 
+const files = inject('wikiFileView', null)
 const props = defineProps({
+  filePath: String,
   /** @type {import('vue').PropType<WikiInfobox|null>} */
   infobox: {
     type: Object,
@@ -62,7 +64,9 @@ const display = computed(() => {
   return {
     caption: props.infobox.caption,
     series: props.infobox.series || '',
-    image: props.infobox.image ?? null,
+    image: files && props.filePath
+      ? files.mapping.value.bind(files.record.value?.id, 'content_tree', props.filePath + '.infobox.image', props.infobox.image)
+      : props.infobox.image ?? null,
     rows: Array.isArray(props.infobox.rows) ? props.infobox.rows : [],
   }
 })

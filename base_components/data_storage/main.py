@@ -29,6 +29,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from csi_base_component_sdk import ComponentContext, ComponentFailure, RabbitMQClient
+from csi_base_component_sdk.files import validate_target, without_manifests
 from mongodb import MongoDBStorage
 from elasticsearch_storage import ElasticsearchStorage
 from redis_storage import RedisStorage
@@ -331,6 +332,7 @@ def process_messages(
     elasticsearch_config = get_elasticsearch_config()
     redis_config = get_redis_config()
     
+    validate_target(target, target_name)
     selected_messages = messages
     if storage_filter and conditions:
         filter_func = build_redis_filter(conditions)
@@ -339,7 +341,7 @@ def process_messages(
                 item for item in messages if filter_func(item['body'])
             ]
 
-    message_bodies = [item['body'] for item in selected_messages]
+    message_bodies = [without_manifests(item['body']) for item in selected_messages]
     message_ids = [item.get('message_id') for item in selected_messages]
     
     if not message_bodies:
@@ -419,6 +421,7 @@ def read_from_storage(
     elasticsearch_config = get_elasticsearch_config()
     redis_config = get_redis_config()
     
+    validate_target(target, target_name)
     documents = []
     message_ids: List[str | None] = []
     pending_delivery_tags: List[int] = []
@@ -481,6 +484,7 @@ def read_from_storage(
         logger.error(f"从存储读取数据失败: {e}")
         raise
     
+    documents = without_manifests(documents)
     if include_delivery_tags:
         if len(message_ids) != len(documents):
             message_ids = [None] * len(documents)
@@ -502,6 +506,7 @@ def run(base_component: ComponentContext) -> dict:
             target = config.get('target', '')
             target_name = config.get('target_name', '')
             
+            validate_target(target, target_name)
             if not target or not target_name:
                 raise ComponentFailure("配置缺少target或target_name")
             

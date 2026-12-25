@@ -1,6 +1,9 @@
 import os
 import re
 import base64
+from html.parser import HTMLParser
+from csi_base_component_sdk.files import FileProtocolError, fingerprint
+from csi_base_component_sdk import ComponentCancelled, ComponentTimedOut
 import logging
 import threading
 import time
@@ -14,6 +17,68 @@ from analyzer.cos_uploader import COSUploader
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+
+
+class OutputMedia(HTMLParser):
+    """从最终 HTML 逐位置关联上传结果，保留重复出现、海报和来源属性。"""
+
+    def __init__(self, uploads, attempted):
+        """接收本条记录的成功上传映射及尝试过的原链接。"""
+        super().__init__(convert_charrefs=True)
+        self.uploads, self.attempted = uploads, attempted
+        self.items = []
+        self.in_style = False
+
+    def add(self, name, value):
+        """只传来源指纹和处理事实，不把外链、内联字节写进清单。"""
+        if len(self.items) >= 2000:
+            raise FileProtocolError("正文中媒体位置超过文件协议上限")
+        record = self.uploads.get(value)
+        if not record:
+            state = "failed" if value in self.attempted else "external" if value else "unresolved"
+            record = {"status": state, "source_hash": fingerprint(value)}
+        self.items.append({**record, "attribute": name, "role": "poster" if "poster" in name else "inline"})
+
+    def handle_starttag(self, tag, attrs):
+        """按最终属性定位已保留的资源，优先采用成功本地化的地址。"""
+        values = dict(attrs)
+        self.in_style = tag == "style"
+        if values.get("style"):
+            self.styles(values["style"])
+        if tag == "a" and "download" in values:
+            self.add("href", values.get("href"))
+        if tag not in {"img", "image", "video", "audio", "source", "picture", "track"}:
+            return
+        if tag == "video" and (values.get("poster") or values.get("data-poster")):
+            self.add("poster", values.get("poster") or values.get("data-poster"))
+        keys = ("href", "xlink:href") if tag == "image" else (
+            "data-src", "data-original", "data-lazy-src", "data-lazyload", "data-actualsrc", "data-url", "src",
+        )
+        links = {values[k]: k.replace(":", "-") for k in keys if values.get(k)}
+        local = {url: name for url, name in links.items() if url in self.uploads}
+        for url, name in (local or links).items():
+            self.add(name, url)
+        candidates = values.get("data-srcset") or values.get("srcset")
+        if candidates:
+            for match in re.finditer(r"(?:^|,)\s*(data:[^\s]+|[^,\s]+)(?:\s+[^,]*)?", candidates):
+                self.add("srcset", match[1].rstrip(","))
+        elif not links and tag in ("img", "image", "source"):
+            self.add("src", "")
+
+    def styles(self, css):
+        """解析保留在样式内的 URL。"""
+        for match in re.finditer(r"""url\(\s*(['"]?)([^)'"]{1,8192})\1\s*\)""", css, re.I):
+            self.add("style", match[2].strip())
+
+    def handle_data(self, data):
+        """样式元素之外的文字不当成资源。"""
+        if self.in_style:
+            self.styles(data)
+
+    def handle_endtag(self, tag):
+        """样式元素结束时恢复普通解析。"""
+        if tag == "style":
+            self.in_style = False
 
 
 class MediaLocalizer:
@@ -55,6 +120,7 @@ class MediaLocalizer:
         self._localized_bytes = 0
         self._localized_bytes_lock = threading.Lock()
         self.uploader = COSUploader()
+        self.attempted = set()
 
     def localize(
         self,
@@ -98,6 +164,7 @@ class MediaLocalizer:
             logger.warning("媒体本地化预算已耗尽，URL资源保留原链接")
             return html_content
 
+        self.attempted.update(unique_links)
         url_mapping = self._download_and_upload(
             unique_links,
             heartbeat_callback,
@@ -236,13 +303,16 @@ class MediaLocalizer:
                     file_hash,
                     content_type,
                     deadline=deadline,
+                    source=original_link,
                 )
                 if cos_url:
-                    logger.debug(f"资源本地化成功: {original_link} -> {cos_url}")
+                    logger.debug("媒体资源本地化成功")
                     return original_link, cos_url
                 return original_link, None
             except Exception as e:
-                logger.warning(f"下载上传失败: {original_link} - {e}")
+                if isinstance(e, (FileProtocolError, ComponentCancelled, ComponentTimedOut)):
+                    raise
+                logger.warning("媒体下载上传失败，类型=%s", type(e).__name__)
                 return original_link, None
             finally:
                 downloader.close()
@@ -280,8 +350,10 @@ class MediaLocalizer:
                         orig, cos_url = future.result()
                         if cos_url:
                             url_mapping[orig] = cos_url
+                    except (FileProtocolError, ComponentCancelled, ComponentTimedOut):
+                        raise
                     except Exception as e:
-                        logger.warning(f"处理下载结果失败: {link} - {e}")
+                        logger.warning("处理下载结果失败，类型=%s", type(e).__name__)
 
                     next_link = next(link_iterator, None)
                     if (
@@ -367,6 +439,7 @@ class MediaLocalizer:
                 file_hash,
                 content_type,
                 deadline=deadline,
+                source=data_uri,
             )
             b64_cache[data_uri] = cos_url
             if cos_url:

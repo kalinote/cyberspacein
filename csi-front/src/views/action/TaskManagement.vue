@@ -21,12 +21,11 @@
       </div>
     </main>
     <template v-else>
-    <section class="bg-linear-to-br from-blue-50 to-white py-12">
+    <FunctionalPageHeader title-prefix="定时" title-suffix="任务" subtitle="管理行动的定时计划，查看执行记录及运行状态" />
+    <section class="bg-gray-50 py-6">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
           <div class="lg:col-span-2">
-            <h1 class="text-4xl font-bold text-gray-900 mb-4"><span class="text-blue-500">基础组件</span>任务</h1>
-            <p class="text-gray-600 text-lg mb-6">统一管理完整行动的定时计划与执行记录，节点按所选调度模式和依赖关系运行。</p>
             <div class="flex flex-wrap gap-4">
               <div v-for="item in metricCards" :key="item.label" class="bg-white rounded-xl p-4 shadow-sm border border-blue-100 flex items-center gap-3">
                 <div class="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" :class="item.bgClass">
@@ -133,6 +132,7 @@ import { computed, onActivated, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import Header from '@/components/Header.vue'
+import FunctionalPageHeader from '@/components/page-header/FunctionalPageHeader.vue'
 import { actionScheduleApi } from '@/api/actionSchedule'
 import { formatDateTime, formatDuration, getStatusTagType, getStatusText } from '@/utils/action'
 import { PERM } from '@/utils/permissions'

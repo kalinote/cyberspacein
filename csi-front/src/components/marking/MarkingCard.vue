@@ -11,7 +11,7 @@
         <Icon :icon="getStyleIcon(marking.style)" class="text-lg" :style="{ color: getStyleColor(marking.style) }" />
         <span class="text-xs text-gray-500">{{ formatDate(marking.createdAt) }}</span>
       </div>
-      <button
+      <button v-if="canDelete" aria-label="删除标注"
         @click="handleDelete"
         class="p-1 rounded hover:bg-gray-200 transition-colors text-gray-400 hover:text-red-600"
         title="删除标注"
@@ -20,6 +20,7 @@
       </button>
     </div>
     
+    <slot name="source" />
     <div class="mb-2">
       <div class="text-xs text-gray-600 mb-1 line-clamp-2">
         {{ getTargetText() }}
@@ -59,6 +60,8 @@ const props = defineProps({
     type: Object,
     required: true
   },
+  canDelete: { type: Boolean, default: true },
+  canEdit: { type: Boolean, default: true },
   isActive: {
     type: Boolean,
     default: false
@@ -71,6 +74,7 @@ const isEditing = ref(false)
 const editContent = ref('')
 
 function handleEdit() {
+  if (!props.canEdit) return
   isEditing.value = true
   editContent.value = props.marking.content || ''
   setTimeout(() => {

@@ -34,6 +34,7 @@ CONTENT_PERMISSIONS = {
     "article": "operation:content:article:read",
     "forum": "operation:content:forum:read",
     "post": "operation:content:post:read",
+    "message": "operation:content:message:read",
     "wiki": "operation:target:wiki:read",
 }
 ENTITY_FIELDS = [
@@ -319,6 +320,13 @@ async def require_content_access(user, entity_type: str) -> None:
 async def read_entity(ref: EvidenceEntityRef, user) -> dict:
     """读取一个确定版本，源数据缺失时保留引用状态。"""
     await require_content_access(user, ref.entity_type)
+    if ref.entity_type == "message":
+        from app.service.message import resolve
+
+        row = await resolve(user, ref.uuid)
+        return {**ref.model_dump(), "title": row.get("conversation_name") or "会话",
+                "platform": row["platform"], "last_edit_at": row.get("publish_at") or row["crawled_at"],
+                "clean_content": "请打开原始材料查看授权范围内的消息。"}
     if ref.entity_type == "wiki":
         doc = await WikiPageModel.get_motor_collection().find_one(
             {"_id": ref.uuid}, {"title": 1, "source_note": 1, "updated_at": 1}

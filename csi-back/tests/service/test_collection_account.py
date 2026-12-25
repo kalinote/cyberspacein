@@ -1127,3 +1127,135 @@ async def test_database_index_preflight(account_env):
     assert "sensitive-value" not in str(duplicate.value)
     await collection.update_one({"_id": "before-2"}, {"$set": {"is_deleted": True}})
     await check_identity_index(previous)
+
+
+async def test_telegram_batch_replay_and_identity(account_env, monkeypatch):
+    """用真实账号授权、执行计划和隔离库验证身份冻结、串行、漏回执重投及重复确认。"""
+    from app.models.action.node import ActionNodeModel
+    from app.schemas.action.sdk import SDKMessageRequest
+    from app.service.action import messaging, telegram
+    from app.service.action.compiler import BlueprintCompiler
+    from app.models.action.blueprint import GraphModel
+    from app.service.component.catalog import select_collectors
+
+    db = AccountModel.get_motor_collection().database
+    monkeypatch.setattr(telegram, "get_mongodb", lambda: db)
+    monkeypatch.setattr(messaging, "get_mongodb", lambda: db)
+    monkeypatch.setattr(ActionNodeModel, "_document_settings", ActionNodeModel._document_settings)
+    await init_beanie(database=db, document_models=[ActionNodeModel])
+    await telegram.sync_telegram_node()
+    await telegram.sync_telegram_node()
+    node = await ActionNodeModel.get(telegram.TELEGRAM_NODE_ID)
+    assert node.builtin_key == "telegram.collect"
+    platform = await PlatformModel.get("legacy")
+    await platform.set({"spider_name": "telegram", "type": "message"})
+    created = await api.create_account(AccountCreateRequest(platform_id="legacy", account_name="消息联调"), account_env.user)
+    account = await load_account(created.data.id)
+    await credentials.change(account, CredentialChange(
+        revision=0, action="save", fields=[{"name": k, "value": v} for k, v in {
+            "api_id": "1", "api_hash": "a" * 32, "session": SESSION,
+        }.items()],
+    ), account_env.user.id)
+    account = await load_account(account.id)
+    await service.change_grants(account, GrantUpdate(auth_version=account.auth_version, grants=[
+        {"user_id": account_env.user.id, "target": "telegram", "operation": "use_credentials"},
+    ]))
+    binding = dict(account_id=account.id, account_target="telegram", account_operation="use_credentials",
+                   platforms=["telegram"], telegram_mode="verify")
+    plan, run = await prepare_bound_run(account_env, binding, site="telegram")
+    plan.nodes[0].definition_id = node.id
+    await ActionInstanceModel.get_motor_collection().update_one({"_id": "a"}, {"$set": {"execution_plan_snapshot": plan.model_dump()}})
+    await ActionInstanceNodeModel.get_motor_collection().update_one({"_id": "ni"}, {"$set": {"definition_id": node.id}})
+    identity = dict(action_id="a", node_instance_id="ni", component_run_id="run", component_id=COLLECTOR_COMPONENT_ID)
+    grant = await runtime.account_token_options(run)
+    claims = decode_component_token(create_component_token("a", "ni", "run", **grant))
+    producer = ComponentContext(**identity, claims=claims, scopes=frozenset(claims["scope"]))
+    assert "sdk:messaging" in producer.scopes
+
+    async def exchange(operation, ctx=producer, **data):
+        """模拟经过令牌验证的批次接口调用。"""
+        command = SDKMessageRequest(operation=operation, data=data, attempt=1)
+        return await messaging.exchange_batch(ctx, command)
+
+    await exchange("open")
+    await exchange("identity", user_id="42")
+    await exchange("close")
+    await exchange("open")
+    with pytest.raises(ForbiddenException):
+        await exchange("identity", user_id="43")
+    await exchange("close")
+    sink = ActionNodeModel(
+        id="store", name="最终实体存储", type="storage", version="1", description="", inputs=[],
+        execution={"driver": "component", "handler": "component.run"},
+        related_components=[telegram.VERIFY_STORAGE_ID],
+        handles=[dict(id=telegram.STORAGE_PORT, type="target", position="left", data_type="reference",
+                      interface_type_id=telegram.STORAGE_PORT)],
+    )
+    cfg = dict(binding, telegram_mode="history", all_history=True, conversation_id="-1000000000456", max_messages=5)
+    cfg.pop("platforms")
+    graph = GraphModel(
+        viewport={"x": 0, "y": 0, "zoom": 1},
+        nodes=[dict(id=name, type=definition.type, position={"x": 0, "y": 0}, data={
+            "definition_id": definition.id, "version": definition.version, "form_data": [], "instance_config": options,
+        }) for name, definition, options in [("node", node, cfg), ("sink", sink, {})]],
+        edges=[dict(id="stream", source="node", target="sink", sourceHandle=telegram.OUTPUT_PORT, targetHandle=telegram.STORAGE_PORT)],
+    )
+    release = {"component_id": telegram.VERIFY_STORAGE_ID, "version": "1.0.10", "sha256": "c" * 64, "environment": "b" * 64}
+    releases = {"collector_telegram": {**run.collector_releases["telegram"], "capabilities": "default"},
+                telegram.VERIFY_STORAGE_ID: release}
+    definitions = {node.id: node, sink.id: sink}
+    with pytest.raises(ValueError):
+        BlueprintCompiler.compile(graph, definitions, "standalone", debug=True, local_releases=releases)
+    graph.nodes[0].data.instance_config["output"] = "bypass"
+    with pytest.raises(ValueError):
+        BlueprintCompiler.compile(graph, definitions, "standalone", local_releases=releases)
+    graph.nodes[0].data.instance_config.pop("output")
+    plan = BlueprintCompiler.compile(graph, definitions, "standalone", local_releases=releases)
+    await runtime.freeze_accounts(plan, account_env.user.id)
+    await ActionInstanceModel.get_motor_collection().update_one({"_id": "a"}, {"$set": {"execution_plan_snapshot": plan.model_dump()}})
+    await ActionInstanceNodeModel.get_motor_collection().update_one({"_id": "ni"}, {"$set": {"instance_config": plan.nodes[0].instance_config}})
+    source = await ActionInstanceNodeModel.get("ni")
+    assert select_collectors(source, {"telegram": releases["collector_telegram"]}) == run.collector_releases
+    source.definition_id = "generic"
+    source.inputs = {"platforms": SimpleNamespace(type="value", key="platforms", value=["telegram"])}
+    with pytest.raises(ValueError):
+        select_collectors(source, {"telegram": releases["collector_telegram"]})
+    state = await exchange("open")
+    assert state["revision"] == 0
+    with pytest.raises(ForbiddenException):
+        await exchange("stage", parts=[], cursor={}, revision=0)
+    await exchange("identity", user_id="42")
+    parts = [dict(schema="csi.messaging.v1", kind="user", part_key=f"user:telegram:user:{uid}", payload={
+        "platform": "Telegram", "user_id": uid, "source_id": "telegram:user:" + uid,
+        "display_name": "测试", "crawled_at": "2026-02-01T00:00:00+00:00",
+    }) for uid in ["12", "13"]]
+    staged = await exchange("stage", parts=parts, cursor={"high": 106, "before": 104}, revision=0)
+    await exchange("close")
+    await ActionInstanceNodeModel(
+        id="si", node_id="sink", action_id="a", definition_id=sink.id, status="running",
+        definition_snapshot={}, execution_spec_snapshot=plan.nodes[1].execution, configs=[],
+    ).insert()
+    writer = ComponentRunModel(
+        id="writer", action_id="a", node_instance_id="si", component_id=telegram.VERIFY_STORAGE_ID, status="running",
+        local_release=release, execution_backend=LOCAL_BACKEND, lease_expires_at=datetime.now() + timedelta(minutes=2),
+    )
+    await writer.insert()
+    target = SimpleNamespace(action_id="a", component_run_id=writer.id, node_instance_id="si")
+    keys = list((await db.message_sync.find_one({}))["pending"]["parts"])
+    page = staged["page"]
+    with pytest.raises(ForbiddenException):
+        await exchange("commit", target, page=page, keys=keys)
+    with pytest.raises(ForbiddenException):
+        await exchange("prepare", producer, page=page, keys=keys)
+    await exchange("prepare", target, page=page, keys=keys[:1])
+    receipt = await exchange("commit", target, page=page, keys=keys[:1])
+    assert receipt["remaining"] == 1
+    resumed = await exchange("open")
+    assert len(resumed["pending"]) == 1 and resumed["cursor"] == {}
+    await exchange("close")
+    await exchange("prepare", target, page=page, keys=keys[1:])
+    assert (await exchange("commit", target, page=page, keys=keys[1:]))["committed"]
+    assert (await exchange("commit", target, page=page, keys=keys))["duplicate"]
+    assert await db.external_users.count_documents({}) == 2
+    assert (await exchange("open"))["cursor"]["before"] == 104
+    await exchange("close")

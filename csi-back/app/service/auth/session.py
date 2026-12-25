@@ -166,6 +166,11 @@ async def authenticate_access_token(token: str) -> AuthContext:
     if claims is None:
         raise UnauthorizedException("登录已失效，请重新登录")
 
+    return await verify_login_session(claims)
+
+
+async def verify_login_session(claims: dict) -> AuthContext:
+    """复核已验证凭据对应的当前登录状态、有效期和凭据版本。"""
     user_id = str(claims.get("sub") or "")
     session_id = str(claims.get("sid") or "")
     if not user_id or not session_id:

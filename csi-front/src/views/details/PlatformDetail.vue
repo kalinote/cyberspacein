@@ -1,7 +1,7 @@
 <template>
     <div>
         <Header />
-        <MobilePlatformDetail v-if="isMobile" :platform="platformDetail" :loading="detailLoading" :error="detailError"
+        <MobilePlatformDetail v-if="isMobile" :platform="platformView" :files="platformFiles" :loading="detailLoading" :error="detailError"
             :range="currentRange" :buckets="mobileTrendBuckets" :trend-loading="platformTrendLoading" :trend-error="trendError" :daily="trendDailyDisplay" :change="trendChangeDisplay"
             :intelligence="relatedIntelligence" :intelligence-loading="intelligenceLoading" :intelligence-error="intelligenceError" :sort="intelligenceSortBy" :page="intelligenceCurrentPage" :page-size="intelligencePageSize" :total="intelligenceTotalResults"
             @retry="loadPlatformDetail" @range-change="currentRange = $event; onTrendRangeChange()" @retry-trend="fetchPlatformNewDataStatus" @retry-intelligence="loadRelatedIntelligence" @sort-change="intelligenceSortBy = $event" @page-change="intelligenceCurrentPage = $event" @highlight="toggleHighlight" />
@@ -11,7 +11,7 @@
         <DetailPageHeader
             :title="platformDetail.name"
             :subtitle="platformDetail.uuid"
-            :logo="getLogoUrl(platformDetail.logo)"
+            :logo="getCosUrl(platformView.logo)"
             :tags="[
                 { text: platformDetail.status, type: getStatusType(platformDetail.status) },
                 { text: platformDetail.type, type: 'primary' },
@@ -26,6 +26,9 @@
             <CredentialManager :key="platformDetail.uuid" :resource-id="platformDetail.uuid" :name="platformDetail.name" />
         </div>
 
+        <div v-if="platformFiles.length" class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 my-3">
+            <RelatedFiles compact label="平台文件" :items="platformFiles" />
+        </div>
         <!-- 统计信息卡片 -->
         <section class="py-8 bg-white">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -548,6 +551,9 @@
 </template>
 
 <script setup>
+import RelatedFiles from '@/components/files/RelatedFiles.vue'
+import { useManagedFiles } from '@/composables/useManagedFiles'
+
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw } from "vue";
 import { useRoute } from "vue-router";
 import { Icon } from "@iconify/vue";
@@ -601,6 +607,11 @@ const trendChangeRateRaw = ref(null);
 const platformDetail = ref({
     uuid: "", name: "", description: "", type: "", status: "", netType: "", createdAt: "", updatedAt: "", spiderName: "", url: "", logo: "", tags: [], sections: [], category: "", subCategory: ""
 });
+const { items: platformFiles, mapping: logoMap } = useManagedFiles('platform', platformDetail)
+const platformView = computed(() => {
+    const value = platformDetail.value
+    return { ...value, logo: logoMap.value.bind(value.uuid, 'logo', 'logo', value.logo) }
+})
 const statistics = ref({ totalData: 125430, related_actions: 3420, lastUpdate: "2小时前", todayNew: 1250 });
 const categoryStats = ref([
     { name: "视频内容", count: 45230, percentage: 36, color: "bg-blue-500" },
@@ -689,9 +700,6 @@ async function loadPlatformDetail() {
     function getStatusType(status) {
         const statusMap = { 正常: "success", 异常: "danger", 维护中: "warning", 已停用: "info" };
         return statusMap[status] || "info";
-    }
-    function getLogoUrl(logo) {
-        return getCosUrl(logo);
     }
     function formatBucketLabel(periodStart, unit) {
         const d = new Date(periodStart);

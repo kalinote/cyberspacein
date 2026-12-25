@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.db.mongodb import get_mongodb
 from app.models.action.action import ActionInstanceNodeModel
 from app.schemas.constants import ActionExecutionDriverEnum, COLLECTOR_COMPONENT_ID, LOCAL_BACKEND
+from app.service.action.telegram import TELEGRAM_NODE_ID
 from app.utils.dict_helper import unpack_dict
 
 
@@ -27,6 +28,11 @@ def select_collectors(
         for key, val in options.items()
     }
     inputs = {item.key: item.value for item in node.inputs.values() if item.type == "value"}
+    telegram = getattr(node, "definition_id", None) == TELEGRAM_NODE_ID
+    if telegram:
+        if node.inputs or set(catalog) != {"telegram"}:
+            raise ValueError("Telegram 站点必须由专用节点单独冻结")
+        options = node.instance_config
     options.update(inputs)
     platforms = options.get("platforms")
     if isinstance(platforms, str):
@@ -38,6 +44,11 @@ def select_collectors(
     ):
         raise ValueError("未提供有效的采集站点列表")
     selected = list(dict.fromkeys(name.strip() for name in platforms))
+    if telegram != ("telegram" in selected) or (telegram and (
+        selected != ["telegram"] or options.get("account_operation") != "use_credentials"
+        or options.get("crawler_type") != "default"
+    )):
+        raise ValueError("Telegram 采集必须使用已绑定账号的专用节点")
     mode = options.get("crawler_type") or "default"
     resources = options.get("resources_config") or {}
     if not isinstance(resources, dict):

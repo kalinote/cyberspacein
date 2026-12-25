@@ -77,6 +77,12 @@ const router = createRouter({
       meta: { keepAlive: true, requiresAuth: true, pagePermission: PERM.pages.search.access }
     },
     {
+      path: '/files/:fileId([a-f0-9]{32})?',
+      name: 'files',
+      component: () => import('../views/Files.vue'),
+      meta: { keepAlive: true, cacheName: 'FileLibrary', requiresAuth: true, pagePermission: PERM.pages.files.access }
+    },
+    {
       // 行动部署中心
       path: '/action',
       name: 'action-monitor',
@@ -256,6 +262,18 @@ const router = createRouter({
       path: '/details/post/:uuid',
       name: 'post-detail',
       component: () => import('../views/details/PostDetail.vue'),
+      meta: { requiresAuth: true, pagePermission: PERM.pages.search.access }
+    },
+    {
+      path: '/details/message/:platformKey/:conversationId',
+      name: 'message-detail',
+      component: () => import('../views/details/MessageDetail.vue'),
+      meta: { requiresAuth: true, pagePermission: PERM.pages.search.access }
+    },
+    {
+      path: '/details/message/:uuid',
+      name: 'message-reference',
+      component: () => import('../views/details/MessageDetail.vue'),
       meta: { requiresAuth: true, pagePermission: PERM.pages.search.access }
     },
     {

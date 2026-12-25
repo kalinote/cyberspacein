@@ -37,7 +37,7 @@
       class="mb-0!"
     >
       <template #icon>
-        <Icon icon="mdi:arrow-left" />
+        <Back />
       </template>
       返回
     </el-button>
@@ -52,7 +52,8 @@
 
 <script setup>
 import { useRouter } from 'vue-router'
-import { Icon } from '@iconify/vue'
+import { hasPerm } from '@/utils/permissionKit'
+import { returnToPage } from '@/utils/pageBack'
 
 const props = defineProps({
   title: {
@@ -71,7 +72,7 @@ const handleBack = () => {
   if (props.backHandler) {
     props.backHandler()
   } else {
-    router.back()
+    returnToPage(router, hasPerm)
   }
 }
 </script>

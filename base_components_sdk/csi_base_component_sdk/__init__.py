@@ -5,6 +5,7 @@ from .context import (
     ComponentSignalReportError,
     ComponentTimedOut,
 )
+from .files import FileChannel, FileProtocolError
 from .rabbitmq import (
     RabbitMQClient,
     ReferenceStreamAborted,
@@ -25,8 +26,10 @@ __all__ = [
     "ComponentSignalReportError",
     "ComponentSignalResult",
     "ComponentTimedOut",
+    "FileChannel",
+    "FileProtocolError",
     "RabbitMQClient",
     "ReferenceStreamAborted",
     "ReferenceStreamTransportError",
 ]
-__version__ = "2.19.0"
+__version__ = "2.20.1"

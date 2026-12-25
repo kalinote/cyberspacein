@@ -94,6 +94,7 @@ class ComponentNodeExecutor:
                     collector_reference_output=bool(
                         component_id == COLLECTOR_COMPONENT_ID and sites and node_instance.reference_queue_bindings
                     ),
+                    file_access=component_config.get("files") if len(component_ids) == 1 else None,
                     local_release=component_config.get("local_releases", {}).get(component_id),
                     attempt=1,
                     timeout_seconds=(

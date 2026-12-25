@@ -1,5 +1,6 @@
 export const PERM = Object.freeze({
   pages: {
+    files: { visible: 'page:files:visible', access: 'page:files:access' },
     evidence: { visible: 'page:evidence:visible', access: 'page:evidence:access' },
     overview: { visible: 'page:overview:visible', access: 'page:overview:access' },
     search: { visible: 'page:search:visible', access: 'page:search:access' },
@@ -73,6 +74,14 @@ export const PERM = Object.freeze({
     }
   },
   operations: {
+    files: {
+      catalog: { read: 'operation:files:catalog:read' },
+      preview: { read: 'operation:files:preview:read' },
+      download: { execute: 'operation:files:download:execute' },
+      upload: { create: 'operation:files:upload:create' },
+      reference: { update: 'operation:files:reference:update' },
+      maintenance: { read: 'operation:files:maintenance:read', execute: 'operation:files:maintenance:execute' }
+    },
     evidence: {
       chain: {
         read: 'operation:evidence:chain:read',
@@ -93,11 +102,16 @@ export const PERM = Object.freeze({
     content: {
       article: { read: 'operation:content:article:read', update: 'operation:content:article:update' },
       post: { read: 'operation:content:post:read' },
+      message: { read: 'operation:content:message:read', members: 'operation:content:message-members:read', media: 'operation:content:message-media:read' },
       forum: { read: 'operation:content:forum:read', update: 'operation:content:forum:update' },
       platform: { credential: 'operation:content:platform-credential:update', read: 'operation:content:platform:read', delete: 'operation:content:platform:delete', create: 'operation:content:platform:create' }
     },
     target: {
       highlight: { update: 'operation:target:highlight:update' },
+      annotation: {
+        read: 'operation:target:annotation:read', create: 'operation:target:annotation:create',
+        update: 'operation:target:annotation:update', delete: 'operation:target:annotation:delete'
+      },
       wiki: {
         read: 'operation:target:wiki:read',
         create: 'operation:target:wiki:create',

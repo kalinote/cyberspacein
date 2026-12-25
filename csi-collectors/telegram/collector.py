@@ -1,0 +1,573 @@
+"""Telegram 普通用户会话采集。只在在线分支连接，不发消息、不入群、不交互登录。"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import time
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+from telethon import TelegramClient, errors, functions, types, utils
+from telethon.sessions import StringSession
+
+from csi_base_component_sdk.context import ComponentFailure
+from csi_base_component_sdk.messaging import MessageFailure
+
+
+def _kind(value):
+    """兼容 Telethon 对象和脱敏样例中的构造名。"""
+    return getattr(value, "_", type(value).__name__)
+
+
+def _time(value):
+    """平台时间统一转为带时区的 UTC 字符串。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _peer(peer):
+    """保持群、频道和用户三种编号空间分离。"""
+    if peer is None:
+        return None
+    if isinstance(peer, SimpleNamespace):
+        if hasattr(peer, "channel_id"):
+            peer = types.PeerChannel(peer.channel_id)
+        elif hasattr(peer, "chat_id"):
+            peer = types.PeerChat(peer.chat_id)
+        elif hasattr(peer, "user_id"):
+            peer = types.PeerUser(peer.user_id)
+        else:
+            peer = types.PeerChat(peer.id) if _kind(peer) == "Chat" else types.PeerChannel(peer.id)
+    return str(utils.get_peer_id(peer))
+
+
+def _name(person):
+    """仅使用平台实际提供的显示名。"""
+    if not person:
+        return None
+    return getattr(person, "title", None) or " ".join(
+        v for v in (getattr(person, "first_name", None), getattr(person, "last_name", None)) if v
+    ) or None
+
+
+def _user(person, observed):
+    """从可见用户生成稀疏快照，不持久化手机号、授权参数、在线状态或原始对象。"""
+    uid = str(person.id)
+    row = {
+        "platform": "Telegram", "entity_type": "user", "user_id": uid, "source_id": f"telegram:user:{uid}",
+        "uuid": hashlib.md5(f"user:telegram:{uid}".encode()).hexdigest(),
+        "username": getattr(person, "username", None), "display_name": _name(person),
+        "is_bot": getattr(person, "bot", None), "verified": getattr(person, "verified", None),
+        "crawled_at": observed, "data_version": 1, "spider_name": "telegram",
+    }
+    if getattr(person, "deleted", False):
+        row["status"] = "deleted"
+    photo = getattr(person, "photo", None)
+    if getattr(photo, "photo_id", None):
+        row["avatar"] = {"media_id": str(photo.photo_id), "type": "image", "role": "avatar"}
+    return {k: v for k, v in row.items() if v is not None}
+
+
+def _blocks(body, entities):
+    """按 UTF-16 编码单元切分，保留表情、链接、提及与原始文字次序。
+
+    Args:
+        body: 文字或附件说明。
+        entities: Telegram 文本范围，可能包含重叠格式。
+    """
+    raw = body.encode("utf-16-le")
+    blocks, pos = [], 0
+    for entity in sorted(entities or [], key=lambda e: e.offset):
+        kind = _kind(entity)
+        if kind not in {"MessageEntityCustomEmoji", "MessageEntityUrl", "MessageEntityTextUrl",
+                        "MessageEntityMention", "MessageEntityMentionName"}:
+            continue
+        start, end = 2 * entity.offset, 2 * (entity.offset + entity.length)
+        if not pos <= start < end <= len(raw):
+            continue
+        try:
+            left = raw[pos:start].decode("utf-16-le")
+            value = raw[start:end].decode("utf-16-le")
+        except UnicodeError:
+            continue
+        if left:
+            blocks.append({"type": "text", "text": left})
+        block = {"text": value}
+        if kind == "MessageEntityCustomEmoji":
+            block.update(type="emoji", media_id=str(entity.document_id))
+        elif "Mention" in kind:
+            block.update(type="mention")
+        else:
+            block.update(type="link")
+            url = getattr(entity, "url", value)
+            if url.startswith(("https://", "http://")):
+                block["url"] = url
+        blocks.append(block)
+        pos = end
+    if pos < len(raw):
+        blocks.append({"type": "text", "text": raw[pos:].decode("utf-16-le")})
+    return blocks
+
+
+def _media(item):
+    """仅保留附件元数据，避免访问下载端点或保存临时文件引用。"""
+    media = getattr(item, "media", None)
+    action = getattr(item, "action", None)
+    if action:
+        return "service", [], _kind(action)
+    if media is None or _kind(media) == "MessageMediaEmpty":
+        return "text", [], None
+    photo, document = getattr(media, "photo", None), getattr(media, "document", None)
+    if getattr(photo, "id", None):
+        return "image", [{"media_id": str(photo.id), "type": "image", "role": "attachment"}], None
+    if getattr(document, "id", None):
+        attrs = {_kind(attr): attr for attr in document.attributes}
+        kind = "file"
+        if "DocumentAttributeSticker" in attrs or "DocumentAttributeCustomEmoji" in attrs:
+            kind = "sticker"
+        elif "DocumentAttributeAnimated" in attrs:
+            kind = "animation"
+        elif audio := attrs.get("DocumentAttributeAudio"):
+            kind = "voice" if audio.voice else "audio"
+        elif video := attrs.get("DocumentAttributeVideo"):
+            kind = "video_note" if video.round_message else "video"
+        entry = {
+            "media_id": str(document.id), "type": kind, "role": "attachment", "size": document.size,
+            "mime_type": document.mime_type, "file_name": getattr(attrs.get("DocumentAttributeFilename"), "file_name", None),
+        }
+        return kind, [{k: v for k, v in entry.items() if v is not None}], None
+    kind = {
+        "MessageMediaPoll": "poll", "MessageMediaGeo": "location", "MessageMediaGeoLive": "location",
+        "MessageMediaContact": "contact", "MessageMediaVenue": "location", "MessageMediaWebPage": "link",
+        "MessageMediaDice": "dice", "MessageMediaStory": "story",
+    }.get(_kind(media), "unknown")
+    return kind, [], kind
+
+
+def _conversation(chat, full, observed):
+    """按带符号会话 ID 合并基础资料和额外可见信息。"""
+    cid = _peer(chat)
+    username = getattr(chat, "username", None)
+    kind = "group" if _kind(chat) == "Chat" else ("channel" if getattr(chat, "broadcast", False) else "supergroup")
+    source = f"telegram:conversation:{cid}"
+    row = {
+        "record_type": "conversation", "entity_type": "message", "source_id": source,
+        "uuid": hashlib.md5(("message:" + source).encode()).hexdigest(), "data_version": 1,
+        "platform": "Telegram", "spider_name": "telegram", "crawled_at": observed,
+        "conversation_id": cid, "conversation_type": kind, "conversation_name": chat.title,
+        "conversation_username": username, "url": f"https://t.me/{username}" if username else None,
+        "visibility": "public" if username else "private", "verified": getattr(chat, "verified", None),
+        "has_topics": getattr(chat, "forum", None), "clean_content": getattr(full, "about", None),
+        "member_count": getattr(full, "participants_count", None) or getattr(chat, "participants_count", None),
+    }
+    if linked := getattr(full, "linked_chat_id", None):
+        row["linked_conversation_id"] = _peer(types.PeerChannel(linked))
+    if pinned := getattr(full, "pinned_msg_id", None):
+        row["pinned_message_ids"] = [f"telegram:{cid}:{pinned}"]
+    if photo := getattr(getattr(chat, "photo", None), "photo_id", None):
+        row["media_resources"] = [{"type": "image", "role": "avatar", "media_id": str(photo)}]
+    return {k: v for k, v in row.items() if v is not None}
+
+
+def _message(item, meta, users, observed):
+    """生成独立消息记录，回复目标与时间线顺序分别保存。
+
+    Args:
+        item: 当前会话中的一条原生消息或服务事件。
+        meta: 已核验的会话信息。
+        users: 本页允许写入的发送者字典。
+        observed: 此批次观察时间。
+    """
+    cid, mid = meta["conversation_id"], str(item.id)
+    if _peer(item.peer_id) != cid or item.id <= 0:
+        raise MessageFailure("消息与目标会话不匹配")
+    source = f"telegram:{cid}:{mid}"
+    body = getattr(item, "message", None) or ""
+    kind, media, summary = _media(item)
+    blocks = _blocks(body, getattr(item, "entities", []))
+    blocks.extend({"type": "media", "media_id": m["media_id"]} for m in media)
+    if summary:
+        blocks.append({"type": kind, "summary": summary})
+    sender = getattr(item, "sender", None)
+    peer = getattr(item, "from_id", None)
+    sender_id = _peer(peer)
+    sender_type = "unknown"
+    if _kind(peer) == "PeerUser":
+        sender_type = "bot" if getattr(sender, "bot", False) else "user"
+        if _kind(sender) == "User" and str(sender.id) == sender_id:
+            users[sender_id] = _user(sender, observed)
+    elif peer:
+        sender_type = "group" if _kind(peer) == "PeerChat" or getattr(sender, "megagroup", False) else "channel"
+    elif meta["conversation_type"] == "channel" and getattr(item, "post", False):
+        sender_type, sender_id = "channel", cid
+    row = {
+        "record_type": "message", "entity_type": "message", "platform": "Telegram", "spider_name": "telegram",
+        "data_version": 1, "source_id": source, "uuid": hashlib.md5(("message:" + source).encode()).hexdigest(),
+        "conversation_id": cid, "conversation_name": meta["conversation_name"],
+        "conversation_type": meta["conversation_type"], "message_id": mid, "sequence": item.id,
+        "publish_at": _time(item.date), "edit_at": _time(getattr(item, "edit_date", None)), "crawled_at": observed,
+        "sender_id": sender_id, "sender_type": sender_type, "sender_signature": getattr(item, "post_author", None),
+        "sender_name": meta["conversation_name"] if sender_id == cid else _name(sender),
+        "sender_username": meta.get("conversation_username") if sender_id == cid else getattr(sender, "username", None),
+        "message_type": kind, "clean_content": body, "content_blocks": blocks, "media_resources": media,
+        "media_summary": {"count": len(media)}, "view_count": getattr(item, "views", None),
+        "forward_count": getattr(item, "forwards", None), "reply_count": getattr(getattr(item, "replies", None), "replies", None),
+    }
+    if meta.get("url"):
+        row["url"] = f"{meta['url']}/{mid}"
+    for key, name in (("grouped_id", "media_group_id"), ("via_bot_id", "via_bot_id")):
+        if value := getattr(item, key, None):
+            row[name] = str(value)
+    reply = getattr(item, "reply_to", None)
+    if getattr(reply, "reply_to_msg_id", None):
+        parent = _peer(getattr(reply, "reply_to_peer_id", None)) or cid
+        row["reply_to"] = {"source_id": f"telegram:{parent}:{reply.reply_to_msg_id}"}
+        if top := getattr(reply, "reply_to_top_id", None):
+            row["thread_id"] = str(top)
+        if quote := getattr(reply, "quote_text", None):
+            row["quote"] = quote
+    elif reply is None:
+        row["reply_root_id"] = source
+    if origin := getattr(item, "fwd_from", None):
+        row["forward_origin"] = {k: v for k, v in {
+            "sender_id": _peer(getattr(origin, "from_id", None)), "sender_name": getattr(origin, "from_name", None),
+            "message_id": str(origin.channel_post) if getattr(origin, "channel_post", None) else None,
+            "publish_at": _time(getattr(origin, "date", None)),
+        }.items() if v is not None}
+    if reactions := getattr(item, "reactions", None):
+        row["reactions"] = [
+            {"emoji": getattr(r.reaction, "emoticon", None) or str(getattr(r.reaction, "document_id", "other")),
+             "count": r.count} for r in reactions.results
+        ]
+    content = json.dumps([kind, blocks, media], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    row["content_hash"] = hashlib.sha256(content.encode()).hexdigest()
+    return {k: v for k, v in row.items() if v is not None}
+
+
+def _member(participant, meta, observed):
+    """只有明确的参与者对象才能建立成员关系。"""
+    kind = _kind(participant)
+    uid = str(getattr(participant, "user_id", None) or _peer(getattr(participant, "peer", None)))
+    if not uid.isdigit():
+        return None
+    role = "owner" if kind.endswith("Creator") else "admin" if kind.endswith("Admin") else "member"
+    status = "active"
+    if kind.endswith("Left") or getattr(participant, "left", False):
+        status = "left"
+    if kind.endswith("Banned"):
+        if getattr(participant.banned_rights, "view_messages", False):
+            status = "banned"
+        else:
+            role = "restricted"
+    cid = meta["conversation_id"]
+    row = dict(platform="Telegram", source_id=f"telegram:membership:{cid}:{uid}", conversation_id=cid,
+               user_id=uid, role=role, status=status, crawled_at=observed)
+    if role == "member" and status == "active" and getattr(participant, "date", None):
+        row["joined_at"] = _time(participant.date)
+    return row
+
+
+class _Reader:
+    """每次运行独享一个客户端和事件循环，所有读取受同一时间预算约束。"""
+
+    def __init__(self, ctx, client):
+        """初始化本批次的访问预算。"""
+        self.ctx = ctx
+        self.client = client
+        self.params = ctx.params
+        self.end = time.monotonic() + self.params["max_runtime_seconds"]
+
+    async def call(self, method, *args, **kwargs):
+        """在请求前检查取消与剩余时间，不将平台返回内容写入日志。"""
+        self.ctx.raise_if_cancelled()
+        remaining = self.end - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        self.ctx.messaging_stats["rpc_calls"] += 1
+        return await asyncio.wait_for(method(*args, **kwargs), min(remaining, 25))
+
+    async def resolve(self):
+        """仅按用户名或可见对话中的标记 ID 解析群和频道，不自动加入。
+
+        Returns:
+            已验证会话对象，解析提示与预期 ID 冲突时中止。
+        """
+        target = self.params.get("conversation_id")
+        hint = self.params.get("conversation_username")
+        if hint:
+            chat = await self.call(self.client.get_entity, "@" + hint)
+        else:
+            dialogs = await self.call(self.client.get_dialogs, limit=100)
+            chat = next((d.entity for d in dialogs if str(d.id) == target), None)
+        if _kind(chat) not in ("Chat", "Channel") or (target and target != _peer(chat)):
+            raise MessageFailure("会话不可解析或 ID 不一致，请核对群、频道及公开用户名")
+        return chat
+
+    async def history(self, chat, meta, users, observed):
+        """倒序获取有界页。增量积压全部确认后才切换高水位。
+
+        Args:
+            chat: 核验过的会话。
+            meta: 本轮可见会话资料。
+            users: 仅保存实际发言者。
+            observed: 观察时间。
+        """
+        p, previous = self.params, self.ctx.cursor
+        incremental = p["telegram_mode"] == "incremental"
+        limit = p["max_messages"]
+        low = previous.get("low", 0)
+        high = previous.get("high")
+        before = previous.get("before", 0)
+        start, end = p.get("start_time"), p.get("end_time")
+        rows = []
+        done = False
+        initial = incremental and "low" not in previous
+        if initial and p.get("incremental_start") != "now":
+            raise MessageFailure("增量采集缺少历史基线，请先回补或明确选择从现在开始")
+        if not incremental and previous.get("done"):
+            self.ctx.next_cursor = previous
+            self.ctx.messaging_stats.update(messages=0, exhausted=True)
+            return rows
+        while len(rows) < limit:
+            if rows and self.end - time.monotonic() < 3:
+                break
+            count = 1 if initial else min(100, limit - len(rows))
+            page = await self.call(
+                self.client.get_messages, chat, limit=count, offset_id=before, min_id=low,
+                offset_date=datetime.fromtimestamp(end, timezone.utc) if end and not before else None,
+                wait_time=0,
+            )
+            if not page:
+                done = True
+                break
+            if high is None:
+                high = page[0].id
+            if initial:
+                done = True
+                break
+            old = before
+            for msg in page:
+                if msg.id <= low or (before and msg.id >= before) or msg.id > high:
+                    raise MessageFailure("消息分页顺序异常，已停止推进")
+                before = msg.id
+                stamp = msg.date.timestamp()
+                if start is not None and stamp < start:
+                    done = True
+                    break
+                if not end or stamp < end:
+                    rows.append(_message(msg, meta, users, observed))
+            if before == old:
+                raise MessageFailure("未取得新的消息边界")
+            if done or len(page) < count:
+                done = True
+                break
+        cursor = {"low": low, "high": high or 0, "before": before, "done": done}
+        if incremental and done:
+            cursor = {"low": max(high or 0, low)}
+        self.ctx.next_cursor = cursor
+        self.ctx.messaging_stats.update(messages=len(rows), exhausted=done)
+        return rows
+
+    async def members(self, chat, full, meta, users, observed):
+        """按可见范围分页。仅普通群显式完整的名单允许标记完整。
+
+        Args:
+            chat: 已核验会话对象。
+            full: 群或频道资料。
+            meta: 会话业务记录。
+            users: 当前可见用户快照。
+            observed: 本轮采集时刻。
+        """
+        p = self.params
+        previous = self.ctx.cursor
+        offset = previous.get("offset", 0)
+        limit = p["max_members"]
+        admins = p.get("member_filter") == "admins"
+        status = "running"
+        complete = False
+        records = {}
+        try:
+            if _kind(chat) == "Chat":
+                roster = getattr(full.full_chat, "participants", None)
+                if _kind(roster) != "ChatParticipants":
+                    raise MessageFailure("普通群未开放成员名单")
+                members = roster.participants
+                if admins:
+                    members = [m for m in members if _kind(m).endswith(("Admin", "Creator"))]
+                entries = members[offset:offset + limit]
+                people = full.users
+                complete = offset + len(entries) >= len(members)
+                status = "complete" if complete else "running"
+            else:
+                info = full.full_chat
+                if getattr(info, "participants_hidden", False) or not getattr(info, "can_view_participants", False):
+                    raise MessageFailure("当前身份无法查看此成员名单")
+                selection = types.ChannelParticipantsAdmins() if admins else types.ChannelParticipantsRecent()
+                page = await self.call(self.client, functions.channels.GetParticipantsRequest(
+                    channel=chat, filter=selection, offset=offset, limit=limit, hash=0,
+                ))
+                entries, people = page.participants, page.users
+                complete = len(entries) < limit or offset + len(entries) >= page.count
+                if complete:
+                    status = "partial"
+            for item in entries:
+                row = _member(item, meta, observed)
+                if row:
+                    records[row["user_id"]] = row
+            for person in people:
+                uid = str(person.id)
+                if uid in records and _kind(person) == "User":
+                    users[uid] = _user(person, observed)
+            fingerprint = hashlib.sha256(",".join(sorted(records)).encode()).hexdigest()
+            if offset and entries and fingerprint == previous.get("fingerprint"):
+                raise MessageFailure("成员名单重复，已停止推进")
+            self.ctx.next_cursor = {
+                "offset": 0 if complete else offset + len(entries),
+                "fingerprint": fingerprint, "coverage": status,
+                "scan": previous.get("scan") if offset else observed,
+            }
+        except (errors.ChatAdminRequiredError, errors.ChannelPrivateError):
+            status = "restricted"
+            self.ctx.next_cursor = {"coverage": status, "offset": 0}
+        self.ctx.messaging_stats.update(members=len(records), coverage=status)
+        return list(records.values())
+
+    async def read(self):
+        """登录后先比对用户身份，核验模式不产生消息。"""
+        await self.call(self.client.connect)
+        me = await self.call(self.client.get_me)
+        if me is None or not await self.call(self.client.is_user_authorized):
+            self.ctx.report_account_status("expired")
+            raise MessageFailure("Telegram 会话失效，请更新账号专属凭据")
+        if getattr(me, "bot", False) or getattr(me, "deleted", False):
+            raise MessageFailure("需要有效的 Telegram 普通用户会话")
+        self.ctx.confirm_identity(str(me.id))
+        mode = self.params["telegram_mode"]
+        if mode == "verify":
+            if self.params.get("conversation_username"):
+                chat = await self.resolve()
+                self.ctx.messaging_stats["conversation_id"] = _peer(chat)
+            return []
+        chat = await self.resolve()
+        full = None
+        if mode in {"members", "refresh"} or _kind(chat) == "Channel":
+            request = (functions.messages.GetFullChatRequest(chat.id) if _kind(chat) == "Chat"
+                       else functions.channels.GetFullChannelRequest(chat))
+            full = await self.call(self.client, request)
+        observed = _time(datetime.now(timezone.utc))
+        meta = _conversation(chat, getattr(full, "full_chat", None), observed)
+        users = {}
+        output = [dict(kind="message", payload=meta)]
+        if mode in {"history", "incremental"}:
+            messages = await self.history(chat, meta, users, observed)
+            output.extend(dict(kind="message", payload=msg) for msg in messages)
+        elif mode == "members":
+            members = await self.members(chat, full, meta, users, observed)
+            output.extend(dict(kind="membership", payload=m) for m in members)
+        elif mode == "refresh":
+            requested = set(self.params.get("user_ids", []))
+            if requested:
+                if _kind(chat) == "Chat":
+                    ids = {str(m.user_id) for m in getattr(full.full_chat.participants, "participants", [])}
+                    people = [u for u in full.users if str(u.id) in ids]
+                else:
+                    if getattr(full.full_chat, "participants_hidden", False) or not full.full_chat.can_view_participants:
+                        raise MessageFailure("此会话无法核实指定用户的成员身份")
+                    people = await self.call(self.client.get_participants, chat, limit=self.params["max_members"])
+                for user in people:
+                    if _kind(user) == "User" and str(user.id) in requested:
+                        users[str(user.id)] = _user(user, observed)
+                self.ctx.messaging_stats["unresolved_users"] = len(requested.difference(users))
+            self.ctx.next_cursor = {"refreshed_at": observed}
+        else:
+            raise MessageFailure("未知 Telegram 采集模式")
+        output.extend(dict(kind="user", payload=user) for user in users.values())
+        self.ctx.messaging_stats["users"] = len(users)
+        return output
+
+
+async def _online(ctx, account):
+    """用账号内同一组凭据恢复会话，只经固定出口读取，退出时不注销持有人。
+
+    Args:
+        ctx: 受限的采集上下文。
+        account: 账号专属凭据，不从平台组回退取值。
+    """
+    for name in ("api_id", "api_hash", "session"):
+        if not isinstance(account.get(name), str) or not account[name].strip():
+            raise MessageFailure(f"Telegram 账号缺少 {name}，请补全账号专属凭据")
+    try:
+        if not re.fullmatch("[1-9][0-9]{0,9}", account["api_id"]) or not re.fullmatch("[0-9a-fA-F]{32}", account["api_hash"]):
+            raise ValueError
+        session = StringSession(account["session"])
+        if not session.auth_key or session.save() != account["session"] or session.dc_id not in range(1, 6):
+            raise ValueError
+    except Exception:
+        raise MessageFailure("Telegram 账号的应用参数或 StringSession 格式无效") from None
+    # 外部库异常可能带有原始请求，任务日志只保留固定分类。
+    logger = logging.getLogger("csi.telegram.transport")
+    logger.setLevel(logging.CRITICAL + 1)
+    client = TelegramClient(
+        session, int(account["api_id"]), account["api_hash"], proxy=ctx.proxy,
+        receive_updates=False, timeout=12, connection_retries=1, request_retries=0,
+        auto_reconnect=False, flood_sleep_threshold=0, raise_last_call_error=True, base_logger=logger,
+    )
+    try:
+        reader = _Reader(ctx, client)
+        result = await reader.read()
+    except errors.FloodWaitError as exc:
+        ctx.report_account_status("limited", retry_after=max(1, min(31536000, exc.seconds)))
+        raise MessageFailure("Telegram 要求等待，已反馈账号冷却时间") from None
+    except (errors.UserDeactivatedBanError, errors.UserDeactivatedError):
+        ctx.report_account_status("banned")
+        raise MessageFailure("Telegram 账号已被停用") from None
+    except (errors.SessionRevokedError, errors.SessionExpiredError, errors.AuthKeyUnregisteredError, errors.AuthKeyDuplicatedError):
+        ctx.report_account_status("expired")
+        raise MessageFailure("Telegram 会话已失效，请更新账号专属凭据") from None
+    except (errors.ChatAdminRequiredError, errors.ChannelPrivateError, errors.UsernameNotOccupiedError, errors.UsernameInvalidError):
+        raise MessageFailure("群、频道或名单不可访问，请检查目标和当前身份权限") from None
+    except (TimeoutError, OSError):
+        raise MessageFailure("Telegram 连接或读取超时，请检查固定代理和运行预算") from None
+    except errors.RPCError:
+        raise MessageFailure("Telegram 未完成本次请求，请检查应用配置和会话访问范围") from None
+    finally:
+        await asyncio.wait_for(client.disconnect(), 8)
+    ctx.report_account_status("success")
+    return result
+
+
+def collect(ctx):
+    """按本轮预算产出一个完整业务页，离线样例不读取凭据或连接平台。
+
+    Args:
+        ctx: 通过 SDK 创建的单站点上下文。
+    """
+    if ctx.offline:
+        data = json.loads(json.dumps(ctx._samples), object_hook=lambda obj: SimpleNamespace(**obj))
+        meta = _conversation(data.chat, getattr(data, "full", None), data.observed)
+        users = {}
+        yield {"kind": "message", "payload": meta}
+        for entry in data.messages:
+            yield {"kind": "message", "payload": _message(entry, meta, users, data.observed)}
+        for member in getattr(data, "participants", []):
+            if relation := _member(member, meta, data.observed):
+                yield {"kind": "membership", "payload": relation}
+        for user in users.values():
+            yield {"kind": "user", "payload": user}
+        ctx.next_cursor = {"done": True}
+        return
+    if not ctx.has_credentials:
+        raise MessageFailure("请为 Telegram 节点绑定已授权使用凭据的账号")
+    try:
+        account = ctx.get_credentials()["account"]
+        results = asyncio.run(_online(ctx, account))
+    except ComponentFailure:
+        raise
+    except Exception:
+        raise MessageFailure("Telegram 采集未完成，请核对账号、运行版本及同步状态") from None
+    yield from results

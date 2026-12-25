@@ -34,6 +34,7 @@ jobs:
             csi-back/pyproject.toml
             base_components_sdk/requirements.txt
             csi-component-runtime/requirements.txt
+            csi-component-runtime/telegram-requirements.txt
       - name: 安装后端依赖
         working-directory: csi-back
         run: |
@@ -43,7 +44,7 @@ jobs:
       - name: 创建独立组件环境并安装仓库中的 SDK
         run: |
           python -m venv base_components/.venv
-          base_components/.venv/bin/python -m pip install -r csi-component-runtime/requirements.txt ./base_components_sdk
+          base_components/.venv/bin/python -m pip install -r csi-component-runtime/requirements.txt -r csi-component-runtime/telegram-requirements.txt ./base_components_sdk
           base_components/.venv/bin/python -m pip check
       - name: 运行后端及组件审核集成测试
         working-directory: csi-back

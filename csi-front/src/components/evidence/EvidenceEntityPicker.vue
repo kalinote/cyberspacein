@@ -12,7 +12,7 @@
         <div v-for="item in items" :key="keyOf(item)" class="evidence-entity-row flex gap-3 p-4 border-b border-gray-100 items-start">
           <el-checkbox :model-value="Boolean(selected[keyOf(item)])" :aria-label="`选择${plainEntityTitle(item.title)}`" @change="toggleSelected(item, $event)" />
           <div class="min-w-0 flex-1"><p class="font-medium text-gray-800">{{ plainEntityTitle(item.title) }}</p><p class="text-xs text-gray-400 mt-1">{{ item.entity_type }} · {{ item.platform || '专题事件' }} · {{ item.last_edit_at || item.update_at || '时间未提供' }}</p><p class="text-xs text-gray-500 line-clamp-2 mt-2">{{ plainEntityTitle(item.clean_content || item.sourceNote || '暂无摘要') }}</p></div>
-          <el-button v-if="item.entity_type !== 'wiki'" class="evidence-version-button" link type="primary" @click="openVersions(item)">选择版本</el-button>
+          <el-button v-if="!['wiki', 'message'].includes(item.entity_type)" class="evidence-version-button" link type="primary" @click="openVersions(item)">选择版本</el-button>
         </div>
         <el-empty v-if="!items.length && !loading && !error" description="暂无结果，请调整关键词或来源" :image-size="60" />
       </div>

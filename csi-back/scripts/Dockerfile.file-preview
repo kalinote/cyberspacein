@@ -1,0 +1,15 @@
+# 仅在预览任务中启用 PDF 首页渲染。构建目录只需本文件和已验证的 Linux 发行包。
+ARG CSI_FILE_IMAGE=csi-back-csi-back-api:latest
+FROM ${CSI_FILE_IMAGE} AS renderer
+WORKDIR /tmp/renderer
+COPY pymupdf-1.28.2-cp310-abi3-manylinux_2_28_x86_64.whl ./
+RUN echo '397d6715c1f0df7548a92d0afd8ce370fc48fa47aeefac16be2bc04a16a8227f  pymupdf-1.28.2-cp310-abi3-manylinux_2_28_x86_64.whl' | sha256sum -c - \
+    && python -m venv --system-site-packages --without-pip /opt/csi-file-preview/.venv \
+    && /opt/csi-file-preview/.venv/bin/python -m pip install --no-cache-dir --no-index --no-deps --no-compile ./*.whl \
+    && /opt/csi-file-preview/.venv/bin/python -I -B -c "import pymupdf; assert pymupdf.VersionBind == '1.28.2'"
+
+FROM ${CSI_FILE_IMAGE}
+COPY --from=renderer /opt/csi-file-preview/.venv /opt/csi-file-preview/.venv
+WORKDIR /app
+ENTRYPOINT ["/opt/csi-file-preview/.venv/bin/python", "-B", "-X", "utf8", "-m", "scripts.file_catalog", "derive"]
+CMD ["--help"]

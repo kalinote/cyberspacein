@@ -75,6 +75,12 @@ class CollectorHTTPError(ValueError):
         self.rate_limit_reset = response.getheader("X-Rate-Limit-Reset")
 
 
+TELEGRAM_FIELDS = (
+    "telegram_mode", "conversation_id", "conversation_username", "all_history", "incremental_start",
+    "start_time", "end_time", "member_filter", "user_ids", "max_messages", "max_members", "max_runtime_seconds",
+)
+
+
 class CollectorContext:
     """每站独立的参数和请求能力，不向站点传入完整组件上下文。"""
 
@@ -93,6 +99,13 @@ class CollectorContext:
             if self.site == "twitter"
             else {}
         )
+        if self.site == "telegram":
+            proxy = urlsplit(FIXED_PROXY)
+            self.proxy = (proxy.scheme, proxy.hostname, proxy.port)
+            self.params = {key: options[key] for key in TELEGRAM_FIELDS if options.get(key) is not None}
+            self.messaging_stats = {"rpc_calls": 0}
+            self.cursor = {}
+            self.next_cursor = None
         self.mode = options.get("crawler_type") or "default"
         if self.mode not in manifest["capabilities"]:
             raise ValueError("采集器不支持该采集模式")
@@ -155,6 +168,14 @@ class CollectorContext:
             )
         if any("\r" in v or "\n" in v for v in self._headers.values()):
             raise ValueError("请求头不能包含换行")
+
+    def confirm_identity(self, user_id: str) -> None:
+        """先核对普通用户的稳定身份，再允许解析会话或读取目标。"""
+        if self.site != "telegram" or self.offline:
+            raise RuntimeError("当前站点不支持在线身份核验")
+        self.raise_if_cancelled()
+        self._confirm_identity(user_id)
+        self.messaging_stats["verified"] = True
 
     def report_account_status(self, status: str, *, retry_after: int | None = None) -> dict:
         """反馈当前任务绑定账号的已知状态，返回后端回执。

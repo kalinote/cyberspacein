@@ -26,6 +26,12 @@ build = email.message_from_string(d.read_text("WHEEL")).get("Build"); \
 print(d.version + ("-" + build if build else ""))')" = "$CSI_RUNTIME_TAG" \
     && python -m pip check
 
+# 仅消息进程加载此目录，保留所有已审核制品的共享环境锁。
+COPY telegram-requirements.txt ./
+RUN python -m pip install --no-cache-dir --target /opt/csi/telegram-libs --no-deps -r telegram-requirements.txt \
+    && PYTHONPATH=/opt/csi/telegram-libs python -m pip check \
+    && PYTHONPATH=/opt/csi/telegram-libs python -c "import telethon, python_socks.async_.asyncio"
+
 COPY component_runtime/__init__.py component_runtime/artifacts.py component_runtime/component_entry.py component_runtime/review.py component_runtime/runtime.py ./component_runtime/
 USER 10002:10001
 ENTRYPOINT ["/opt/csi/.venv/bin/python", "-B", "-X", "utf8"]

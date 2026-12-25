@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from csi_base_component_sdk import ComponentContext, ComponentFailure
+from csi_base_component_sdk.files import CONTROL, PROTOCOL, describe_entity
 from es_client import ElasticsearchClient
 from validator import validate_and_transform
 
@@ -74,12 +75,26 @@ def _process_batch(
     messages: List[Dict[str, Any]],
 ) -> BatchStats:
     stats = BatchStats(read=len(messages))
-    batch_data: Dict[str, List[Tuple[Dict[str, Any], int]]] = {}
+    parts = []
+    batch_data: Dict[str, List[Tuple[Dict[str, Any], int, list]]] = {}
+    files = getattr(component, "files", None)
+    active = getattr(files, "enabled", False) is True and "prepare" in files.operations
 
     for message in messages:
         delivery_tag = message["delivery_tag"]
         try:
             data = _decode_message_body(message["body"])
+            if isinstance(data, dict) and data.get("schema") == "csi.messaging.v1":
+                parts.append((data, delivery_tag))
+                continue
+            data = dict(data)
+            envelope = data.pop(CONTROL, None)
+            manifests = []
+            if active and envelope is not None:
+                if isinstance(envelope, dict) and envelope.get("schema") == PROTOCOL and isinstance(envelope.get("manifests"), list):
+                    manifests = envelope["manifests"]
+                elif files.required:
+                    raise TypeError("文件清单协议不兼容")
             validated_data = validate_and_transform(data)
         except (json.JSONDecodeError, TypeError) as exc:
             logger.error(
@@ -114,17 +129,82 @@ def _process_batch(
             stats.rejected += 1
             continue
 
-        batch_data.setdefault(index_name, []).append((validated_data, delivery_tag))
+        batch_data.setdefault(index_name, []).append((validated_data, delivery_tag, manifests))
+
+    if parts:
+        from message_store import store_parts
+
+        store_parts(component, es_client.client, parts)
+        stats.stored += len(parts)
 
     for index_name, entries in batch_data.items():
-        documents = [document for document, _ in entries]
-        result = es_client.bulk_store(index_name, documents, id_field="uuid")
-        failures_by_position = {
-            failure.position: failure for failure in result.failures
-        }
+        prepared = [{} for _ in entries]
+        if active:
+            prepared = files.prepare_references([
+                describe_entity(document, manifests) for document, _, manifests in entries
+            ])
+        ready, constraints = [], []
+        strict = active and files.required
+        for (document, delivery_tag, _), record in zip(entries, prepared, strict=True):
+            if strict and record.get("status") == "already_committed":
+                component.mark_successful_result()
+                if component.rabbitmq.ack_message(delivery_tag):
+                    stats.stored += 1
+                else:
+                    stats.retryable += 1
+                continue
+            if strict and record.get("status") != "prepared":
+                if record.get("status") in {"conflict", "superseded", "rejected"}:
+                    _reject_without_requeue(component, delivery_tag)
+                    stats.rejected += 1
+                else:
+                    component.rabbitmq.nack_message(delivery_tag, requeue=True)
+                    stats.retryable += 1
+                continue
+            ready.append((document, delivery_tag, record.get("receipt_id") if record.get("status") == "prepared" else None))
+            if strict:
+                constraints.append(record["expected"])
+        if not ready:
+            continue
+        if active:
+            component.raise_if_cancelled()
+            component.rabbitmq.process_data_events()
+        documents = [document for document, _, _ in ready]
+        result = es_client.bulk_store(
+            index_name, documents, id_field="uuid", **({"conditions": constraints} if strict else {})
+        )
+        failures_by_position = {failure.position: failure for failure in result.failures}
+        committed = {}
+        if active:
+            component.rabbitmq.process_data_events()
+            receipts = {}
+            for position, (_, _, receipt_id) in enumerate(ready):
+                failure = failures_by_position.get(position)
+                if not receipt_id or failure and failure.retryable:
+                    continue
+                if failure:
+                    receipts[position] = {"receipt_id": receipt_id, "outcome": "conflict" if failure.status == 409 else "rejected"}
+                else:
+                    receipts[position] = {"receipt_id": receipt_id, **result.versions.get(position, {})}
+            if receipts:
+                answers = files.commit_references(list(receipts.values()))
+                committed = dict(zip(receipts, answers, strict=True))
+                component.rabbitmq.process_data_events()
 
-        for position, (document, delivery_tag) in enumerate(entries):
+        for position, (document, delivery_tag, _) in enumerate(ready):
             failure = failures_by_position.get(position)
+            if strict and (not failure or not failure.retryable):
+                decision = committed.get(position, {}).get("status")
+                if decision in {"committed", "duplicate"}:
+                    failure = None
+                elif decision in {"superseded", "rejected", "conflict"}:
+                    _reject_without_requeue(component, delivery_tag)
+                    stats.rejected += 1
+                    continue
+                else:
+                    component.rabbitmq.nack_message(delivery_tag, requeue=True)
+                    stats.retryable += 1
+                    continue
             if failure is None:
                 component.mark_successful_result()
                 if component.rabbitmq.ack_message(delivery_tag):

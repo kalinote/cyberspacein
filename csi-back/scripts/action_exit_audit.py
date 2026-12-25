@@ -26,7 +26,7 @@ def verified(release, cid, versions, environment=None):
 
 PRODUCTION_SITES = {
     "anwangxia", "ifeng_news", "javbus", "thepaper", "twitter", "wforum",
-    "bearblog", "huanqiu_news", "nytimes_cn_news", "sdm_bbs",
+    "bearblog", "huanqiu_news", "nytimes_cn_news", "sdm_bbs", "telegram",
 }
 
 
@@ -287,7 +287,7 @@ if __name__ == "__main__":
             baseline = {cid for cid in records if not cid.startswith("collector_")}
             required = baseline | {"collector_" + site for site in PRODUCTION_SITES}
             if len(records) != len(rows) or len(baseline) != 7 or required - records.keys():
-                parser.error("清单必须包含 7 个基础组件和 10 个生产站点，不能有重复标识")
+                parser.error("清单必须包含 7 个基础组件和 11 个生产站点，不能有重复标识")
             expected = {cid: records[cid] for cid in required}
             credentials = {"password": settings.REDIS_PASSWORD} if settings.REDIS_PASSWORD else {}
             with Redis.from_url(

@@ -11,7 +11,8 @@ from uuid import uuid4
 
 from ..context import ComponentCancelled, ComponentFailure, ComponentTimedOut
 from . import CollectorContext, validate_manifest
-from .context import FIXED_PROXY, collector_setting, values
+from ..messaging import MessageFailure, collect_page
+from .context import FIXED_PROXY, TELEGRAM_FIELDS, collector_setting, values
 from .diagnostics import MESSAGES, failure_code
 from .export import CollectorExport
 
@@ -79,10 +80,20 @@ def _collect_site(ctx, name, folder, options, resource, offline, events, stop):
             spec = importlib.util.spec_from_file_location(f"csi_collector_{name}", path / "collector.py")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            records = module.collect(site)
+            records = collect_page(ctx, site, module) if name == "telegram" else module.collect(site)
         entity = manifest["output"]["type"]
         for index, item in enumerate(records):
             check()
+            if entity == "message":
+                if offline and index < 3 and (preview := os.getenv("CSI_SAMPLE_PREVIEW")):
+                    row = {"source_id": item["kind"], "title": item["payload"].get("record_type", item["kind"])}
+                    with Path(preview).open("a", encoding="utf8") as output:
+                        output.write(json.dumps(row) + "\n")
+                events.put((name, item, confirmed))
+                while not confirmed.wait(0.1):
+                    check()
+                confirmed.clear()
+                continue
             if (
                 not isinstance(item, dict)
                 or not all(isinstance(key, str) for key in item)
@@ -161,7 +172,7 @@ def _collect_site(ctx, name, folder, options, resource, offline, events, stop):
         stats = raw_stats.copy() if type(raw_stats) is dict else None
         if site is not None and stats is None and error is None:
             error = ValueError("站点请求统计无效")
-        events.put((name, None, (error, stats, round(time.monotonic() - start, 3))))
+        events.put((name, None, (error, stats, round(time.monotonic() - start, 3), getattr(site, "messaging_stats", None))))
 
 
 def run(ctx) -> dict:
@@ -223,6 +234,14 @@ def run(ctx) -> dict:
         queue = options.get("rabbitmq_queue")
         if not queues and queue and str(queue).strip().lower() not in {"", "false", "none"}:
             raise ComponentFailure("旧任务指定了独立队列，请改用 Reference 输出")
+    if "telegram" in platforms:
+        if platforms != ["telegram"] or ctx.inputs or resources or any(
+            options.get(k) for k in ("output", "rabbitmq_queue", "proxy_url", "keywords", "sections")
+        ):
+            raise ComponentFailure("Telegram 仅支持独立采集节点")
+        options.update({key: ctx.get_config(key) for key in TELEGRAM_FIELDS})
+        if not offline and (len(queues) != int(options["telegram_mode"] != "verify") or not getattr(ctx, "_message_exchange", None)):
+            raise ComponentFailure("请检查 Telegram 专用节点和入库连接")
     options["platforms"] = platforms
     capacity = 1 if offline else collector_setting("CONCURRENCY")
     # 不同站点并发首次导入 bs4 和 bs4.dammit 时可能发生循环等待。
@@ -233,6 +252,7 @@ def run(ctx) -> dict:
     failures, durations, request_stats = {}, {}, {}
     events = SimpleQueue()
     stop = Event()
+    messaging = None
     export = None
     try:
         if options["output"] and not offline:
@@ -270,10 +290,10 @@ def run(ctx) -> dict:
                 result.set()
                 continue
 
-            error, stats, durations[name] = result
+            error, stats, durations[name], messaging = result
             code = None
             if error is not None:
-                if isinstance(error, (ComponentCancelled, ComponentTimedOut, DeliveryFailure)):
+                if isinstance(error, (ComponentCancelled, ComponentTimedOut, DeliveryFailure, MessageFailure)):
                     raise error
                 if not isinstance(error, Exception):
                     raise ComponentFailure("站点采集意外终止") from None
@@ -305,6 +325,8 @@ def run(ctx) -> dict:
             "site_seconds": durations,
             "request_stats": request_stats,
         }
+        if messaging is not None:
+            summary["telegram"] = messaging
         if export:
             summary["output_file"] = export.publish(ctx.raise_if_cancelled)
             ctx.mark_successful_result()

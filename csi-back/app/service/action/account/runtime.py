@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from app.core.exceptions import ApiException, ForbiddenException
+from app.db.mongodb import get_mongodb
 from app.models.action.accounts import AccountModel
 from app.models.action.action import ActionInstanceModel, ActionInstanceNodeModel
 from app.models.action.component_run import ComponentRunModel
@@ -17,6 +18,7 @@ from app.service.action.account.providers import ProviderFailure, get_provider
 from app.service.action.account.repository import load_account, update_account
 from app.service.action.account.scheduler import READ_REQUESTS, failure_changes, verify_available
 from app.service.action.account.service import REPORT_ONLY, USE_CREDENTIALS, feedback_site, granted_scopes
+from app.service.action.telegram import TELEGRAM_NODE_ID, VERIFY_STORAGE_ID
 from app.service.component.catalog import validate_site_release
 from app.utils import status_codes
 
@@ -36,6 +38,8 @@ def account_attempt(run: ComponentRunModel) -> int | None:
 
 async def account_token_options(run: ComponentRunModel) -> dict:
     """发证与续签都按绑定区分状态反馈和凭据读取，不向普通组件签发账号能力。"""
+    if getattr(run, "component_id", None) == VERIFY_STORAGE_ID and run.execution_backend == LOCAL_BACKEND:
+        return {"message_attempt": run.attempt}
     attempt = account_attempt(run)
     if attempt is None:
         return {}
@@ -46,7 +50,10 @@ async def account_token_options(run: ComponentRunModel) -> dict:
     config = (node or {}).get("instance_config", {})
     if "_account_version" not in config:
         return {}
-    return {"account_attempt": attempt, "account_report_only": config.get("account_operation") != USE_CREDENTIALS}
+    options = {"account_attempt": attempt, "account_report_only": config.get("account_operation") != USE_CREDENTIALS}
+    if "telegram" in run.collector_releases and not options["account_report_only"]:
+        options["message_attempt"] = attempt
+    return options
 
 
 async def authorized_account(binding: AccountBinding, user_id: str | None) -> AccountModel:
@@ -124,6 +131,10 @@ async def account_waiting(action: ActionInstanceModel, node_instance_id: str) ->
     })
     if not account:
         return False
+    if frozen.definition_id == TELEGRAM_NODE_ID and await get_mongodb().message_accounts.find_one(
+        {"_id": account.id, "lease_until": {"$gt": datetime.now(timezone.utc)}}, {"_id": 1},
+    ):
+        return True
     single = frozen.instance_config.get("account_operation") in (REPORT_ONLY, USE_CREDENTIALS)
     return account.scheduler.is_busy or next_available(
         account, datetime.now(timezone.utc), requests=1 if single else READ_REQUESTS,
@@ -165,6 +176,8 @@ async def check_run(
     if not frozen:
         raise denied
     component = frozen.execution.config.get("component", {})
+    if data.site == "telegram" and frozen.definition_id != TELEGRAM_NODE_ID:
+        raise denied
     release = component.get("collector_catalog", {}).get(data.site)
     if COLLECTOR_COMPONENT_ID not in component.get("component_ids", []):
         raise denied

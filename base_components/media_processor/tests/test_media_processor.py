@@ -28,6 +28,7 @@ from csi_base_component_sdk import (
     ReferenceStreamTransportError,
 )
 from csi_base_component_sdk.context import StructuredLogger
+from csi_base_component_sdk.files import CONTROL, PROTOCOL, FileChannel, FileProtocolError, fingerprint
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main
@@ -123,8 +124,9 @@ class MemoryStorage:
             )
         return {"ContentLength": len(value[0]), "ContentType": value[1]}
 
-    def put_object(self, Bucket, Key, Body, ContentLength, ContentType):
+    def put_object(self, Bucket, Key, Body, ContentLength, ContentType, IfNoneMatch=None):
         """保存上传流并核对声明的长度与内容哈希。"""
+        self.last_condition = IfNoneMatch
         content = Body.read()
         assert len(content) == ContentLength
         assert Key.endswith(hashlib.sha256(content).hexdigest())
@@ -204,6 +206,56 @@ class MediaProcessorTests(unittest.TestCase):
         context._rabbitmq = MagicMock()
         context._rabbitmq.ack_message.return_value = True
         return context
+
+    def test_required_uses_real_intent_and_manifest_offline(self):
+        """同图多用途只下载一次，重复处理使用 HEAD，媒体 ID 只登记描述。"""
+        calls = []
+
+        def exchange(operation, data):
+            """保留实际分片和 SDK 调用，隔离后端与网络。"""
+            calls.append((operation, data))
+            replies = []
+            for i, item in enumerate(data["items"]):
+                if operation == "resolve":
+                    answer = {"status": "upload", "intent_id": "a" * 64}
+                else:
+                    answer = {"status": "registered" if operation == "register" else "recorded",
+                              "manifest": {"count": item["total"], "digest": item["group_hash"],
+                                           "handle": "b" * 64, "layer": "attachments"}}
+                replies.append({"position": i, **answer})
+            return {"items": replies}
+
+        config = {"mode": "required", "protocol": PROTOCOL, "forward": True, "storage_aliases": ["media"],
+                  "binding": fingerprint([os.environ["COS_ENDPOINT"], "media"]),
+                  "operations": ["resolve", "register", "status", "receipts"]}
+        files = FileChannel(config, exchange=exchange, attempt=1, check=self.heartbeat)
+        processor = self.processor()
+        doc = {"entity_type": "post", "uuid": "abc", "media_resources": [
+            {"source_url": self.base + "/image", "role": "inline"},
+            {"source_url": self.base + "/image", "role": "poster"},
+            {"media_id": "metadata", "file_name": "未归档附件.pdf"},
+        ]}
+        first = processor.process(doc, self.heartbeat, files=files, forward=True)
+        self.assertEqual(first[CONTROL]["manifests"][0]["count"], 3)
+        self.assertEqual([op for op, _ in calls], ["resolve", "register", "status"])
+        self.assertEqual([r["role"] for r in calls[1][1]["items"]], ["inline", "poster"])
+        self.assertEqual(calls[-1][1]["items"][0]["status"], "metadata_only")
+        self.assertEqual(self.storage.last_condition, "*")
+        self.assertNotIn("http://", str(calls))
+        self.assertNotIn("未归档附件", str(calls))
+        calls.clear()
+        count = MediaHandler.counts.copy()
+        again = processor.process(first, self.heartbeat, files=files)
+        self.assertEqual(MediaHandler.counts, count)
+        self.assertEqual([op for op, _ in calls], ["register", "status"])
+        self.assertTrue(all(item["existing"] for item in calls[0][1]["items"]))
+        self.assertNotIn(CONTROL, again)
+        self.assertEqual(len(self.storage.puts), 1)
+        self.assertEqual(again["media_summary"]["stored"], 2)
+        invalid = FileChannel({**config, "binding": "invalid"}, exchange=exchange, attempt=1, check=self.heartbeat)
+        with self.assertRaises(FileProtocolError):
+            processor.process(doc, self.heartbeat, files=invalid)
+        self.assertEqual(MediaHandler.counts, count)
 
     def test_archive_preserves_content_metadata_order_and_deduplicates_urls(self):
         """归档图片和视频，保持业务字段且同一地址只下载一次。"""

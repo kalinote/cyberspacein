@@ -45,6 +45,7 @@
             {{ detail.snapshot.sourceNote }}
           </p>
         </div>
+        <RelatedFiles v-if="files.length" compact label="此修订的文件" :items="files" />
         <WikiSnapshotArticle :page="detail.snapshot" />
       </template>
     </div>
@@ -70,7 +71,9 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import RelatedFiles from '@/components/files/RelatedFiles.vue'
+import { useManagedFiles } from '@/composables/useManagedFiles'
+import { computed, provide, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import WikiSnapshotArticle from '@/components/wiki/WikiSnapshotArticle.vue'
 import { wikiApi } from '@/api/wiki.js'
@@ -111,6 +114,9 @@ const visible = ref(props.modelValue)
 const loading = ref(false)
 /** @type {import('vue').Ref<WikiRevisionDetail|null>} */
 const detail = ref(null)
+const record = computed(() => detail.value && visible.value ? { id: props.wikiId, revision: detail.value.revision } : null)
+const { items: files, mapping } = useManagedFiles('wiki', record, { history: true })
+provide('wikiFileView', { record, mapping })
 
 /** @type {Record<string, string>} */
 const STATUS_LABELS = {

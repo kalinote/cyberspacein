@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { messageKindLabel, dayRange, mergeStream, splitMessage } from '../src/utils/message.js'
 import * as Vue from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { PERM } from '../src/utils/permissions.js'
@@ -21,8 +22,9 @@ function pageHarness(t, file, options = {}) {
   const events = []
   const props = Vue.reactive(options.props || {})
   const bindings = {
+    useManagedFiles: () => ({ items: Vue.ref([]), mapping: Vue.ref({ bind: (_, field, slot, raw) => raw }) }),
     ref: Vue.ref, computed: Vue.computed, watch: Vue.watch, safeMode: Vue.ref(false),
-    nextTick: Vue.nextTick, markRaw: Vue.markRaw, PERM,
+    nextTick: Vue.nextTick, markRaw: Vue.markRaw, PERM, messageKindLabel,
     useRoute: () => Vue.reactive({ query: {}, params: { id: 'twitter-id' } }),
     useRouter: () => ({ push: path => events.push(path) }),
     useMobileViewport: () => ({ isMobile: Vue.ref(Boolean(options.mobile)) }),
@@ -177,4 +179,51 @@ test('缺少贴文读取权限时隐藏贴文入口，并保留有权限的文�
     assert.equal(page.getDetailRoute('post', 'post-1'), '')
     assert.equal(page.getDetailRoute('article', 'article-1'), '/details/article/article-1')
   }
+})
+
+test('群组和消息使用同一实体，只有消息附带上下文锚点', async t => {
+  const requests = []
+  const { page, nodes } = pageHarness(t, 'views/Search.vue', {
+    searchApi: { searchEntity: async params => {
+      requests.push(params)
+      return { code: 0, data: { items: [{ ...results[0], entity_type: 'message', record_type: 'message',
+        section: 'channel', conversation_id: '-91', message_type: 'voice', uuid: 'm' }], total: 1 } }
+    } },
+  })
+  page.categories.value = ['message']
+  await page.performSearch()
+  assert.deepEqual(requests[0].entity_type, ['message'])
+  assert.deepEqual(requests[0].message_records, ['message'])
+  assert.equal(page.searchResults.value[0].section, '频道 · 语音')
+  assert.ok(nodes().some(n => n.props?.to === '/details/message/telegram/-91?anchor=m'))
+  page.categories.value = ['conversation']
+  await page.performSearch()
+  assert.deepEqual(requests[1].entity_type, ['message'])
+  assert.deepEqual(requests[1].message_records, ['conversation'])
+  assert.equal(page.getDetailRoute('message', 'x', { record_type: 'conversation', conversation_id: '-91' }), '/details/message/telegram/-91')
+})
+
+test('无消息权限时默认搜索保留原有范围', async t => {
+  const requests = []
+  const { page } = pageHarness(t, 'views/Search.vue', {
+    hasPerm: code => code !== PERM.operations.content.message.read,
+    searchApi: { searchEntity: async params => { requests.push(params); return { code: 0, data: { items: [], total: 0 } } } },
+  })
+  await page.performSearch()
+  assert.equal(requests[0].message_records, undefined)
+  assert.equal(requests[0].entity_type, undefined)
+  assert.equal(page.getDetailRoute('message', 'm'), '')
+})
+
+test('聊天消息保留原文与重叠标注，跨页去重并按读取方向淘汰', () => {
+  const text = '📎会议<附件>'
+  const marks = [{ id: 'a', meta: {}, target: { textOffset: { start: 2, end: 4, text: '会议' } } }]
+  const pieces = splitMessage(text, marks, '议<')
+  assert.equal(pieces.map(p => p.text).join(''), text)
+  assert.ok(pieces.some(p => p.mark === 'a' && p.match))
+  assert.ok(!splitMessage('📎已编辑', marks).some(p => p.mark))
+  const rows = ['1', '2', '3', '4'].map(uuid => ({ uuid }))
+  assert.deepEqual(mergeStream(rows.slice(1), rows.slice(0, 2), true, 3), rows.slice(0, 3))
+  assert.deepEqual(mergeStream(rows.slice(0, 3), rows.slice(2), false, 3), rows.slice(1))
+  assert.equal(new Date(dayRange('2026-12-31').end).getFullYear(), 2027)
 })

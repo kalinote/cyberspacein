@@ -153,6 +153,17 @@ def validate(raw: bytes, lock: dict) -> tuple[dict, dict[str, bytes]]:
         from csi_base_component_sdk.collector import validate_manifest
 
         validate_manifest(manifest)
+        if manifest["id"] == "telegram":
+            private = Path("/opt/csi/telegram-libs")
+            packages_installed = lock["packages"]
+            if private.is_dir():
+                packages_installed = {
+                    re.sub(r"[-_.]+", "-", dist.name.lower()): dist.version
+                    for dist in metadata.distributions(path=[str(private)])
+                }
+            required = {"telethon": "1.46.0", "python-socks": "2.8.2", "pyaes": "1.6.1", "rsa": "4.9.1", "pyasn1": "0.6.5"}
+            if any(packages_installed.get(key) != value for key, value in required.items()):
+                raise ValueError("Telegram 采集依赖与锁定版本不一致")
         if rule_mode:
             from csi_base_component_sdk.collector.rules import validate_rules
 

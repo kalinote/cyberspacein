@@ -7,7 +7,7 @@
   
   Props:
   - showBack: 是否显示返回按钮（默认 true）
-  - backHandler: 自定义返回处理函数（默认使用 router.back()）
+  - backHandler: 自定义返回处理函数（默认返回来源或上级入口）
   
   插槽:
   - default: 主内容区域
@@ -21,8 +21,8 @@
 <template>
   <section class="bg-linear-to-br from-blue-50 to-white py-6 border-b border-gray-200">
     <div class="max-w-[1920px] mx-auto px-4 sm:px-6 lg:px-8">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-6">
+      <div class="flex items-center justify-between gap-6">
+        <div class="flex min-w-0 items-center gap-6">
           <el-button 
             v-if="showBack"
             type="primary" 
@@ -31,11 +31,11 @@
             class="shrink-0"
           >
             <template #icon>
-              <Icon icon="mdi:arrow-left" />
+              <Back />
             </template>
             返回
           </el-button>
-          <div v-if="showBack" class="border-l border-gray-300 h-8"></div>
+          <div v-if="showBack" class="shrink-0 border-l border-gray-300 h-8"></div>
           <slot></slot>
         </div>
         <slot name="actions"></slot>
@@ -46,7 +46,8 @@
 
 <script setup>
 import { useRouter } from 'vue-router'
-import { Icon } from '@iconify/vue'
+import { hasPerm } from '@/utils/permissionKit'
+import { returnToPage } from '@/utils/pageBack'
 
 const props = defineProps({
   showBack: {
@@ -65,7 +66,7 @@ const handleBack = () => {
   if (props.backHandler) {
     props.backHandler()
   } else {
-    router.back()
+    returnToPage(router, hasPerm)
   }
 }
 </script>

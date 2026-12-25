@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -112,6 +113,32 @@ class BackendClient:
         return self._request(
             "POST", "account/credentials", json={"site": site, "attempt": self.attempt},
             timeout=15, allow_redirects=False,
+        )
+
+    def file_batch(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """在已有组件通道提交有界文件批次，凭据仅随当前运行发送。"""
+        if not self._token or self.attempt is None or payload.get("attempt") != self.attempt:
+            raise RuntimeError("文件操作的执行次数失效")
+        if operation not in {"resolve", "register", "status", "prepare", "commit", "receipts"}:
+            raise RuntimeError("文件操作不受支持")
+        return self._request(
+            "POST", "files/" + operation, headers={"Content-Type": "application/json"},
+            data=json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(),
+            timeout=(4, 25), allow_redirects=False,
+        )
+
+    def message_batch(self, operation: str, **data) -> dict[str, Any]:
+        """为本次运行登记消息页、复核身份或确认持久写入。
+
+        Args:
+            operation: 消息同步协议的操作名。
+            data: 本次操作的参数，绑定身份由服务端从冻结计划获取。
+        """
+        if not self._token or self.attempt is None:
+            raise RuntimeError("消息批次需要有效的运行凭证")
+        return self._request(
+            "POST", "messaging", json={"attempt": self.attempt, "operation": operation, "data": data},
+            timeout=30, allow_redirects=False,
         )
 
     def report_account_status(self, site: str, status: str, retry_after: int | None = None) -> dict[str, Any]:

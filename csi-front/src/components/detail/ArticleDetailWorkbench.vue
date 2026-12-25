@@ -14,7 +14,8 @@
                     data-marking-sidebar
                     class="flex h-full min-h-0 flex-col overflow-hidden p-1"
                 >
-                    <MarkingSidebar
+                    <slot name="left" v-if="$slots.left" />
+                    <MarkingSidebar v-else
                         class="h-full min-h-0"
                         :sorted-markings="sortedMarkings"
                         :active-marking-id="activeMarkingId"
@@ -26,7 +27,8 @@
             </Pane>
 
             <Pane :size="sizes.horizontal[1]" :min-size="28">
-                <Splitpanes
+                <div v-if="$slots.center" class="flex h-full min-h-0 flex-col p-1"><slot name="center" /></div>
+                <Splitpanes v-else
                     horizontal
                     class="default-theme article-detail-splitpanes article-detail-splitpanes--vertical h-full"
                     @resized="onCenterVerticalResized"

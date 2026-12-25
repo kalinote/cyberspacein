@@ -18,6 +18,7 @@ import boto3
 import requests
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from csi_base_component_sdk.files import CONTROL, fingerprint
 
 
 class MediaError(Exception):
@@ -166,6 +167,12 @@ class MediaProcessor:
                         if isinstance(digest, str)
                         else ""
                     )
+                    recorded = previous.get("storage_key")
+                    if isinstance(recorded, str) and re.fullmatch(
+                        re.escape(self.prefix) + r"/allocated/[0-9a-f]{32}/" + re.escape(existing_key[len(self.prefix) + 1:]),
+                        recorded,
+                    ):
+                        existing_key = recorded
                     if (
                         previous.get("status") == "stored"
                         and isinstance(digest, str)
@@ -345,24 +352,36 @@ class MediaProcessor:
             file_hash = digest.hexdigest()
             key = f"{self.prefix}/{file_hash[:2]}/{file_hash}"
             self._check_budget(budget)
-            try:
-                self.client.head_object(Bucket=self.bucket, Key=key)
-            except ClientError as exc:
-                if str(exc.response.get("Error", {}).get("Code")) not in (
-                    "404",
-                    "NoSuchKey",
-                    "NotFound",
-                ):
-                    raise
+            channel = budget.get("files")
+            reuse = False
+            if channel:
+                plan, reuse = channel.plan_object(
+                    budget["owner"], "attachments", key, size, file_hash, content_type, source=source_url
+                )
+                key = plan["key"]
+                with budget["lock"]:
+                    budget["objects"][source_url] = plan
+                self._check_budget(budget)
+            write = not reuse
+            if write and not (channel and channel.create_mode == "reserved"):
+                try:
+                    existing = self.client.head_object(Bucket=self.bucket, Key=key)
+                    if channel and channel.required and existing["ContentLength"] != size:
+                        raise MediaError("size_mismatch", "已有对象长度不一致")
+                    write = False
+                except ClientError as exc:
+                    if str(exc.response.get("Error", {}).get("Code")) not in ("404", "NoSuchKey", "NotFound"):
+                        raise
+            if write:
                 self._check_budget(budget)
                 content.seek(0)
-                self.client.put_object(
-                    Bucket=self.bucket,
-                    Key=key,
-                    Body=content,
-                    ContentLength=size,
-                    ContentType=content_type or "application/octet-stream",
-                )
+                if channel and channel.required:
+                    channel.put_if_absent(self.client, self.bucket, key, content, size, content_type)
+                else:
+                    self.client.put_object(
+                        Bucket=self.bucket, Key=key, Body=content, ContentLength=size,
+                        ContentType=content_type or "application/octet-stream",
+                    )
             return {
                 "stored_url": f"{self.base_url}/{key}",
                 "storage_key": key,
@@ -371,12 +390,14 @@ class MediaProcessor:
                 "content_type": content_type or "application/octet-stream",
             }
 
-    def process(self, data: dict, heartbeat: Callable[[], None]) -> dict:
+    def process(self, data: dict, heartbeat: Callable[[], None], *, files=None, forward=False) -> dict:
         """处理一条业务数据，仅更新媒体清单、文件地址及媒体统计。
 
         Args:
             data: 业务对象；优先读取 media_resources，否则读取 files_urls。
             heartbeat: 在主线程维持 SDK 心跳并检查取消的回调。
+            files: 可选的文件登记通道。
+            forward: 仅在安全的队列投递链中传递清单。
 
         Returns:
             保留原业务字段并附带媒体处理结果的新对象。
@@ -387,6 +408,8 @@ class MediaProcessor:
         heartbeat()
         if not isinstance(data, dict):
             raise ValueError("输入数据必须是 JSON 对象")
+        if data.get("schema") == "csi.messaging.v1":
+            raise ValueError("消息批次不能使用通用 HTTP 媒体处理")
         resources = data.get("media_resources")
         if resources is None:
             resources = data.get("files_urls")
@@ -402,6 +425,9 @@ class MediaProcessor:
                 if isinstance(resource, str)
                 else deepcopy(resource)
             )
+            if isinstance(entry, dict) and not entry.get("source_url") and (entry.get("media_id") or entry.get("file_name")):
+                entries.append({**entry, "status": "skipped", "attempts": 0, "error": {"code": "metadata_only"}})
+                continue
             if (
                 not isinstance(entry, dict)
                 or not isinstance(entry.get("source_url"), str)
@@ -412,7 +438,7 @@ class MediaProcessor:
             entries.append(entry)
             if entry["source_url"] not in unique or entry.get("status") == "stored":
                 unique[entry["source_url"]] = entry
-        if entries and self.client is None:
+        if unique and self.client is None:
             settings = {
                 name: os.getenv(name)
                 for name in (
@@ -449,6 +475,11 @@ class MediaProcessor:
             "downloaded": 0,
             "lock": threading.Lock(),
         }
+        channel = files if getattr(files, "enabled", False) is True else None
+        if channel and unique and not channel.check_storage(os.getenv("COS_ENDPOINT"), self.bucket):
+            channel = None
+        if channel and data.get("entity_type") in ("post", "forum"):
+            budget.update(files=channel, owner=data, objects={})
         referer = data.get("url")
         if not isinstance(referer, str) or not referer.startswith(
             ("http://", "https://")
@@ -490,7 +521,9 @@ class MediaProcessor:
             for future in pending:
                 future.cancel()
             raise
-        processed = [{**entry, **results[entry["source_url"]]} for entry in entries]
+        processed = [
+            {**entry, **results[entry["source_url"]]} if entry.get("source_url") else entry for entry in entries
+        ]
         counts = {
             state: sum(item["status"] == state for item in processed)
             for state in ("stored", "failed", "skipped")
@@ -504,20 +537,47 @@ class MediaProcessor:
             if counts["stored"]
             else "failed"
         )
-        if self.failure_policy == "fail" and (counts["failed"] or counts["skipped"]):
-            raise ValueError(
-                f"媒体归档未全部完成：成功 {counts['stored']}，失败 {counts['failed']}，跳过 {counts['skipped']}"
-            )
-        return {
+        output = {
             **data,
             "media_resources": processed,
             "files_urls": list(
                 dict.fromkeys(
-                    item["stored_url"] or item["source_url"] for item in processed
+                    item.get("stored_url") or item["source_url"] for item in processed if item.get("stored_url") or item.get("source_url")
                 )
             ),
             "media_summary": {"status": status, "total": len(processed), **counts},
         }
+        if channel and budget.get("files") and channel.required and resources == [] and (
+            data.get("media_resources") is None and data.get("files_urls") is None
+        ):
+            # 上游没有提供媒体位置时，不交付清空文件层的声明。
+            output.pop("media_resources", None)
+            output.pop("files_urls", None)
+        if channel and budget.get("files") and (data.get("media_resources") is not None or data.get("files_urls") is not None):
+            report = []
+            for entry in processed:
+                url = entry.get("source_url")
+                if entry["status"] == "stored":
+                    facts = budget["objects"].get(url) or {
+                        "storage_alias": channel.storage_aliases[0], "existing": True,
+                        "key": entry["storage_key"], "size": entry["size"], "sha256": entry["sha256"],
+                    }
+                else:
+                    facts = {"status": entry["status"] if url else "metadata_only"}
+                record = {**facts, "source_hash": fingerprint(url or entry.get("media_id") or entry.get("file_name"))}
+                if re.fullmatch(r"[A-Za-z0-9_-]{1,48}", str(entry.get("role") or "")):
+                    record["role"] = str(entry["role"])
+                report.append(record)
+            channel.publish(output, "attachments", report, forward=forward)
+            heartbeat()
+        if not forward or not channel or not channel.forward:
+            output.pop(CONTROL, None)
+        if self.failure_policy == "fail" and (counts["failed"] or counts["skipped"]):
+            raise ValueError(
+                f"媒体归档未全部完成：成功 {counts['stored']}，失败 {counts['failed']}，跳过 {counts['skipped']}"
+            )
+        return output
+
 
     def close(self) -> None:
         """停止待执行任务并释放本组件持有的线程和存储连接。"""

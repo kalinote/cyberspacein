@@ -882,21 +882,21 @@ SDK 2.16.0 wheel SHA-256 为 `1DD59E9774D3E80E9BDDF44876DA6F82FC858F420385C90F7D
 
 本节适用于保留原数据库、其余行动系统全量重部署的单机环境。**只启用 CSI 自研平台**。第 9～15 节记录历史方案，旧版本号、双平台回退和分批切换步骤不适用于本次部署。维护期间保持计划和外部触发关闭。操作顺序为备份、排空旧系统、启动新 API、审核与执行服务、上传及发布、检查放行、启动调度和告警、业务验收、恢复计划。
 
-**从 P7 升级到 P8。** 确认无在途任务，记录当前计划状态，备份三个部署目录、配置与镜像。替换后端源码目录并移除旧平台地址、令牌和切换开关。保留数据库、制品、绑定、运行记录和业务配置。设置 CSI_RUNTIME_TAG 为 2.19.0-2，构建后端和组件镜像。对比 packages.json 与已发布版本及摘要，未变化的制品不重复上传、审核或发布。依次更新 API、执行与审核服务、调度和告警、前端静态文件。运行两项部署检查和隔离的采集写入测试，核对历史详情，保持原计划启停状态。旧节点的命令字段不再使用，组件入口由发布制品定义。旧执行计划不能直接重试，需从蓝图新建。
+**从 P7 升级到 P8。** 确认无在途任务，记录当前计划状态，备份三个部署目录、配置与镜像。替换后端源码目录并移除旧平台地址、令牌和切换开关。保留数据库、制品、绑定、运行记录和业务配置。设置 CSI_RUNTIME_TAG 为 2.19.0-7，构建后端和组件镜像。对比 packages.json 与已发布版本及摘要，未变化的制品不重复上传、审核或发布。依次更新 API、执行与审核服务、调度和告警、前端静态文件。运行两项部署检查和隔离的采集写入测试，核对历史详情，保持原计划启停状态。旧节点的命令字段不再使用，组件入口由发布制品定义。旧执行计划不能直接重试，需从蓝图新建。
 
 ### 16.1 交付内容
 
 | 目录或文件 | 需要执行的操作 |
 |---|---|
-| `dist/csi-action-P1-P8-2.19.0-2.zip` | 首次部署只需这一份。包含后端镜像构建上下文、组件系统、前端静态文件、中文手册 DEPLOY.txt、清单、空白绑定、18 个上传包及配套样本 |
-| `dist/csi-component-runtime-2.19.0-2.zip` | 仅需单独构建组件服务时使用。与完整包内的同名项目逐文件一致，无需重复部署 |
+| `dist/csi-action-P1-P8-2.19.0-7.zip` | 首次部署只需这一份。包含后端镜像构建上下文、组件系统、前端静态文件、中文手册 DEPLOY.txt、清单、空白绑定、19 个上传包及配套样本 |
+| `dist/csi-component-runtime-2.19.0-7.zip` | 仅需单独构建组件服务时使用。与完整包内的同名项目逐文件一致，无需重复部署 |
 | `csi-back/` | 构建 `csi-back-api`、`csi-action-scheduler`、`csi-alert-worker`。三者共用后端代码和配置，先启动 API |
 | `csi-component-runtime/` | 单独构建镜像，分别运行一个 `csi-component-review` 和一个 `csi-component-executor`。前者无网络，后者领取在线任务并启动独立子进程 |
 | `csi-front/dist/` | 整体替换静态资源，配置单页路由回退。桌面端和手机端共用一次构建。请先核对第 16.4 节中打包时使用的地址 |
-| `uploads/`、`samples/`、`packages.json` | 按清单逐个导入 7 个普通组件和 10 个生产站点。`example_news` 仅为规则示例。审核必须由可信管理员完成 |
+| `uploads/`、`samples/`、`packages.json` | 按清单逐个导入 7 个普通组件和 11 个生产站点。`example_news` 仅为规则示例。审核必须由可信管理员完成 |
 | `bindings.example.json` | 5 个需要外部服务的组件按本次 ZIP 的 SHA-256 授权。模板不含业务凭证 |
 
-两个 Compose 项目独立构建和升级，部署在同一 Docker 主机，通过宿主机内网 IP 和发布端口通信，共用少数挂载目录。后端负责蓝图、计划、权限、版本启用、运行状态及统计。执行服务独立维护制品和共享环境。组件镜像随附 `csi_base_component_sdk-2.19.0-2-py3-none-any.whl`，SHA-256 为 `e0b38e1330827ddf8f45b7d36feed1f06d12a843102c95f36e4f277cceabbb50`。无需在后端或宿主机另装 SDK，不安装 Crawlab、Scrapy 或旧系统服务单元。
+两个 Compose 项目独立构建和升级，部署在同一 Docker 主机，通过宿主机内网 IP 和发布端口通信，共用少数挂载目录。后端负责蓝图、计划、权限、版本启用、运行状态及统计。执行服务独立维护制品和共享环境。组件镜像随附 `csi_base_component_sdk-2.19.0-7-py3-none-any.whl`，摘要以交付包内 `sdk.sha256` 为准。镜像按 `telegram-requirements.txt` 单独安装并校验 Telegram 专用依赖，仅消息子进程加载。无需在后端或宿主机另装 SDK，不安装 Crawlab、Scrapy 或旧系统服务单元。
 
 采集器源码和离线样本位于目录 csi-collectors/，旧爬虫工程已删除。站点按审核后的 ZIP 加载，无需在服务器上放置源码目录或启动常驻爬虫。`snapshot` 没有原组件目录映射，不在 7 个基础组件内。若实际库中另有自定义组件或站点，须先补齐并验证。
 
@@ -982,7 +982,7 @@ install -m 0600 -o 10002 -g 10001 bindings.example.json "$root/bindings/bindings
 | `API_V1_STR` | 默认 `/api/v1`。前缀以单个正斜线开始，与后端路由一致 |
 | `LOCAL_EXECUTOR_TOKEN` | 两套服务使用同一份独立随机值，推荐 32 随机字节转 64 位十六进制，至少 32 个非空白可打印 ASCII 字符。审核服务不接收 |
 | `LOCAL_COMPONENT_CATALOG`、`LOCAL_COMPONENT_INBOX` | Compose 自动设置。API 只读挂载 `/app/component-catalog`，读写挂载 `/app/component-inbox`。调度器从数据库读取生效记录，无需加载站点源码 |
-| `CSI_RUNTIME_TAG` | 组件项目必填，模板已填写 `2.19.0-2`（SDK 2.19.0，第 2 次修订构建）。Compose 用同一值设置两个服务的镜像标签，并传给 Dockerfile 选择本地 SDK wheel。须与随包版本及构建号完全一致。使用旧 `.env` 时检查此项，避免终端中的同名变量覆盖它 |
+| `CSI_RUNTIME_TAG` | 组件项目必填，模板已填写 `2.19.0-7`（SDK 2.19.0，第 7 次修订构建）。Compose 用同一值设置两个服务的镜像标签，并传给 Dockerfile 选择本地 SDK wheel。须与随包版本及构建号完全一致。使用旧 `.env` 时检查此项，避免终端中的同名变量覆盖它 |
 | `CSI_EXECUTOR_CAPACITY` | 仅组件项目设置，默认 `2`。单执行服务最多同时运行 1～32 个组件进程 |
 | `ACTION_SCHEDULER_POLL_SECONDS`、`ACTION_SCHEDULER_BATCH_SIZE`、`ACTION_SCHEDULER_LOCK_SECONDS`、`ACTION_SCHEDULER_HEARTBEAT_TTL_SECONDS` | 默认依次为 10、100、30、30。`ACTION_TIMEOUT_CHECK_INTERVAL_SECONDS` 默认 1 秒 |
 | `COLLECTOR_AI_MODEL_ID` | 可留空。启用 AI 时配置 `agent_models._id`，核对模型地址、密钥和模型名。AI 生成物仍经人工审核和离线试跑 |
@@ -1085,16 +1085,18 @@ docker compose exec -T csi-component-executor python -m pip check
 
 1. 在「调度中心 → 上传审核」上传 `uploads/` 中的单个 ZIP，核对 `packages.json` 内的标识、版本及 SHA-256。不要把完整部署 ZIP 当作组件上传。
 2. 检查全部源码和清单，粘贴对应 `samples/<同名>.json` 的完整内容，经人工确认后试跑。禁止在样本里放真实登录信息、业务队列和密钥。失败可更正样本并复测，修改代码须升级版本后重传。离线试跑最长 60 秒。试跑成功只生成候选记录。
-3. 在「基础组件」或「采集器」中核对版本、依赖和影响范围，分别发布 7 个普通组件和 10 个生产站点。不要重复上传原 Scrapy 入口。业务采集节点沿用通用 ID `694251b96d9534925bd9f6f3`，站点在目录内使用 `collector_<站点>`。若原库存在同版本不同摘要或不同环境的记录，不覆盖原记录，改用经过重新打包、核对和审核的新版本。
+3. 在「基础组件」或「采集器」中核对版本、依赖和影响范围，分别发布 7 个普通组件和 11 个生产站点。不要重复上传原 Scrapy 入口。业务采集节点沿用通用 ID `694251b96d9534925bd9f6f3`，站点在目录内使用 `collector_<站点>`。若原库存在同版本不同摘要或不同环境的记录，不覆盖原记录，改用经过重新打包、核对和审核的新版本。
 4. 发布只影响之后创建的行动。沿用旧 ID 的蓝图无需重新连线。新增站点仍要配置平台选项和行动输入。旧任务不会自动迁移到最新版本。
 
 | 版本 | 普通组件或站点 |
 |---|---|
 | 1.1.9 | str_list_constructor、bearblog |
-| 1.0.9 | conditions_constructor、content_embedding、data_storage、data_verify_storage、html_analyze、media_processor、anwangxia、ifeng_news、nytimes_cn_news |
-| 1.0.8 | thepaper、wforum |
+| 1.0.9 | conditions_constructor、content_embedding、data_storage、html_analyze、media_processor、anwangxia、ifeng_news、nytimes_cn_news、thepaper |
+| 1.0.10 | data_verify_storage |
+| 1.0.8 | twitter、wforum |
 | 1.0.7 | huanqiu_news、sdm_bbs |
-| 1.0.6 | twitter、javbus |
+| 1.0.6 | javbus |
+| 1.0.0 | telegram，仅专用节点 |
 | 1.0.9 可选 | example_news，仅演示规则模板 |
 
 **第四步，执行两项部署检查。** 第一项在执行容器核对原包摘要、展开文件、环境锁、试跑状态、外部绑定、采集参数及导出目录可写性。仅创建并清理临时探测文件，不连业务队列，不验证生产密码正确性。第二项在 API 容器只读核对 MongoDB、Redis 心跳及目录。提供的数据库名必须与部署配置一致。脚本只使用部署环境配置，不应用系统设置文件中的待重启变更。
@@ -1135,7 +1137,8 @@ docker compose logs --tail 80 csi-action-scheduler csi-alert-worker
 | [ ] 新建及历史 | 新建普通蓝图、手动行动和调试执行均走 `local`，无需修改原通用采集组件 ID。旧结果可查，重试旧平台执行计划明确提示重建，不生成新行动或新队列。含不兼容快照的暂停、待启动行动不可恢复或启动 |
 | [ ] 独立调度 | 隔离环境验证手动、定时、暂停、恢复、停止、超时、重启与触发去重。原计划的错过和重叠策略保持有效。检查子行动、调试、流式提前消费、父子桥接和 Reference 回收 |
 | [ ] 普通组件 | 用字符串和条件构造器验证输入输出、进度、日志、版本摘要和取消。用隔离目标验证 HTML、媒体、向量、实体验证存储及通用存储的实际读写和失败反馈 |
-| [ ] 默认站点 | 按清单逐个测试 10 个生产站点的默认模式，使用有效栏目、时间及帖子参数。每站先限 1 页，检查标题或正文、UUID、时间、论坛父子关系和媒体字段 |
+| [ ] 默认站点 | 按清单逐个测试 10 个网页站点的默认模式，使用有效栏目、时间及帖子参数。每站先限 1 页，检查标题或正文、UUID、时间、论坛父子关系和媒体字段 |
+| [ ] Telegram | 先绑定已配置三项凭据的账号，运行「核验身份」。仅在明确的测试会话执行小批量历史模式并直连最终实体存储，核对消息别名、分项回执和同步进度。名单模式须另行选择，默认不下载附件 |
 | [ ] 关键词 | 核对 anwangxia、ifeng_news、javbus、thepaper、twitter、wforum 的 keyword 模式。Twitter 关键词需平台资源中的 Authorization 和有效 auth_token、ct0。不得将真实登录信息写入样本或源码 |
 | [ ] 混选 | 选两站、重复站点、零结果、单站异常、整组失败，核对每组仅有一条组件运行、按站点统计、诊断和终态。缺少、停用、错配或不支持所选模式时整组拦截，不能改派或漏掉站点 |
 | [ ] 代理与预算 | 代理日志能对上在线请求。审核试跑显示离线且发送数为 0。隔离环境模拟代理不可达，核实没有直连，失败和重试可定位。检查详情、跳转及重试都受预算限制 |

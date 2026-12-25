@@ -41,6 +41,7 @@ class BulkStoreResult:
     total: int
     success_count: int = 0
     failures: List[BulkFailure] = field(default_factory=list)
+    versions: dict[int, dict[str, int]] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -201,6 +202,8 @@ class ElasticsearchClient:
         index_name: str,
         documents: List[Dict[str, Any]],
         id_field: str = "uuid",
+        *,
+        conditions: list[dict] | None = None,
     ) -> BulkStoreResult:
         """批量写入并返回逐条结果，便于调用方精确 ack/nack。"""
         from elasticsearch.helpers import streaming_bulk
@@ -209,14 +212,31 @@ class ElasticsearchClient:
         if not documents:
             return result
 
+        if conditions is not None and len(conditions) != len(documents):
+            raise ValueError("写入条件与当前业务批次不一致")
+        if conditions is not None:
+            targets = self.client.indices.get_settings(index=index_name, name="index.uuid")
+            if len(targets) != 1 or any(
+                item.get("index") not in targets or
+                item.get("index_uuid") != targets[item["index"]]["settings"]["index"]["uuid"]
+                for item in conditions
+            ):
+                raise ValueError("业务索引已切换，停止本次写入")
         actions = []
-        for document in documents:
+        for position, document in enumerate(documents):
             action: Dict[str, Any] = {
                 "_index": index_name,
                 "_source": document,
             }
             if id_field and document.get(id_field) is not None:
                 action["_id"] = str(document[id_field])
+            if conditions is not None:
+                expected = conditions[position]
+                action["_index"] = expected["index"]
+                if expected.get("create") is True:
+                    action["_op_type"] = "create"
+                else:
+                    action.update(if_seq_no=expected["seq_no"], if_primary_term=expected["primary_term"])
             actions.append(action)
 
         try:
@@ -232,6 +252,12 @@ class ElasticsearchClient:
                 outcome_count += 1
                 _operation, detail = next(iter(info.items()))
                 if ok:
+                    if conditions is not None and (
+                        detail.get("_id") != actions[position]["_id"] or detail.get("_index") != actions[position]["_index"]
+                    ):
+                        raise ValueError("写入回执与准备的来源不一致")
+                    if "_seq_no" in detail and "_primary_term" in detail:
+                        result.versions[position] = {"seq_no": detail["_seq_no"], "primary_term": detail["_primary_term"]}
                     result.success_count += 1
                     continue
 
@@ -286,6 +312,7 @@ class ElasticsearchClient:
             reason = str(exc) or exc.__class__.__name__
             # 连接中断后无法可靠判断已发送 item 是否落库，按 uuid 重试是幂等的。
             result.success_count = 0
+            result.versions.clear()
             result.failures = [
                 BulkFailure(
                     position=position,

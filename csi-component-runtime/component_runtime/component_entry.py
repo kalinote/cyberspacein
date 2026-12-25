@@ -2,6 +2,7 @@
 
 import os
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,12 +32,24 @@ def run(ctx):
 
     if not offline:
         if mode == "storage":
+            from csi_base_component_sdk.files import validate_target
+
+            validate_target(ctx.config.get("target"), ctx.config.get("target_name"))
             target = ctx.config.get("target")
             if target not in os.environ["CSI_STORAGE_TARGETS"].split(","):
                 raise ValueError("当前制品未授权该存储目标")
+            name = ctx.config.get("target_name")
+            if target == "mongodb" and name in (
+                "external_users", "conversation_members", "message_accounts", "message_sources", "message_sync",
+            ):
+                raise ValueError("消息和同步资料仅允许由专用入库链路访问")
+            if target == "elasticsearch" and any(
+                pattern == "_all" or fnmatchcase(index, pattern)
+                for pattern in str(name).strip().split(",") for index in ("message", "message_v1")
+            ):
+                raise ValueError("通用存储不能直接读写消息索引，请限定其他业务索引")
             if target == "file":
                 directory = Path(os.environ["CSI_STORAGE_DIRECTORY"]).resolve(strict=True)
-                name = ctx.config.get("target_name")
                 if not isinstance(name, str) or not name.strip() or Path(name).is_absolute():
                     raise ValueError("文件存储仅接受相对路径")
                 path = (directory / name).resolve()

@@ -30,6 +30,8 @@ function harness(t, file, options = {}) {
   const messages = []
   const props = reactive(options.props || {})
   const bindings = {
+    RelatedFiles: { name: 'RelatedFiles' },
+    useManagedFiles: () => ({ items: ref([]), mapping: ref({ bind: (_, field, slot, raw) => raw }) }),
     ref, computed, reactive, watch, nextTick, markRaw,
     onMounted: fn => hooks.mounted.push(fn), onActivated: fn => hooks.activated.push(fn), onDeactivated: fn => hooks.deactivated.push(fn), onBeforeUnmount: fn => hooks.beforeUnmount.push(fn),
     useRoute: () => route, useRouter: () => ({ push: path => events.push(['navigate', path]) }), useMobileViewport: () => ({ isMobile: ref(options.mobile !== false) }),

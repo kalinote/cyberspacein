@@ -25,6 +25,7 @@ from .context import (
     ComponentTimedOut,
     StructuredLogger,
 )
+from .files import FileChannel, without_manifests
 from .signals import ComponentSignalReporter
 from .telemetry import LogTransport, OutputCapture, TransportLogHandler
 
@@ -284,9 +285,15 @@ def run_component(args: argparse.Namespace) -> int:
                     ]
                 ),
                 _signal_reporter=signal_reporter,
+                _message_exchange=backend.message_batch if init_data.get("messaging") else None,
                 _credential_reader=backend.get_credentials if init_data.get("credential_access") else None,
                 _account_reporter=backend.report_account_status if init_data.get("account_feedback") else None,
             )
+            if init_data.get("files"):
+                context.files = FileChannel(
+                    init_data["files"], attempt=context.attempt, exchange=backend.file_batch,
+                    check=context.check_file_operation,
+                )
         else:
             context = _local_context(
                 args.local_config,
@@ -417,7 +424,7 @@ def run_component(args: argparse.Namespace) -> int:
         "result_id": str(uuid.uuid4()),
         "attempt": context.attempt,
         "status": status,
-        "outputs": outputs,
+        "outputs": without_manifests(outputs) if getattr(getattr(context, "files", None), "enabled", False) else outputs,
         "has_successful_result": bool(
             getattr(context, "has_successful_result", False)
         ),

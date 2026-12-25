@@ -45,8 +45,8 @@
       </div>
 
       <div v-if="node.infobox && !isEditingContent" class="mb-2">
-        <details v-if="isMobile" class="wiki-mobile-infobox"><summary>{{ node.infobox.caption || '专题信息' }} · 查看资料卡</summary><WikiInfobox :infobox="node.infobox" /></details>
-        <WikiInfobox v-else :infobox="node.infobox" />
+        <details v-if="isMobile" class="wiki-mobile-infobox"><summary>{{ node.infobox.caption || '专题信息' }} · 查看资料卡</summary><WikiInfobox :file-path="filePath" :infobox="node.infobox" /></details>
+        <WikiInfobox v-else :file-path="filePath" :infobox="node.infobox" />
       </div>
 
       <template v-if="isEditingContent">
@@ -63,7 +63,7 @@
           </div>
         </div>
       </template>
-      <WikiMarkdown v-else-if="node.content" :content="node.content" />
+      <WikiMarkdown v-else-if="node.content" :file-path="filePath" :content="node.content" />
     </div>
 
     <div v-if="hasChildren && !isEditingContent" class="space-y-8">
@@ -71,6 +71,7 @@
         v-for="(child, index) in node.children"
         :key="child.section"
         :node="child"
+        :file-path="filePath + '.' + index"
         :depth="depth + 1"
         :parent-number="node.section === 'main' ? '' : displayNumber"
         :child-index="index + 1"
@@ -95,6 +96,7 @@ const { isMobile } = useMobileViewport()
  */
 
 const props = defineProps({
+  filePath: { type: String, default: 'root' },
   /** @type {import('vue').PropType<WikiContentNode>} */
   node: {
     type: Object,

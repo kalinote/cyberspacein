@@ -7,6 +7,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError, NoCredentialsError
 from dotenv import load_dotenv
+from csi_base_component_sdk.files import FileProtocolError
 
 load_dotenv()
 
@@ -16,6 +17,9 @@ logger = logging.getLogger(__name__)
 class COSUploader:
     
     def __init__(self):
+        self.files = None
+        self.owner = {}
+        self.uploads = {}
         self.endpoint = os.getenv('COS_ENDPOINT')
         self.access_key = os.getenv('COS_ACCESS_KEY')
         self.secret_key = os.getenv('COS_SECRET_KEY')
@@ -56,9 +60,10 @@ class COSUploader:
                             0.1,
                         ),
                         retries={
-                            "total_max_attempts": max(
-                                int(os.getenv("COS_MAX_ATTEMPTS", "2")),
-                                1,
+                            # 独占键的写入结果不明时必须由意图重查，禁止底层直接重发。
+                            "total_max_attempts": (
+                                1 if self.files and self.files.create_mode == "reserved"
+                                else max(int(os.getenv("COS_MAX_ATTEMPTS", "2")), 1)
                             ),
                             "mode": "standard",
                         },
@@ -95,6 +100,7 @@ class COSUploader:
         file_hash: str,
         content_type: Optional[str] = None,
         deadline: float | None = None,
+        source: str | None = None,
     ) -> Optional[str]:
         if deadline is not None and time.monotonic() >= deadline:
             return None
@@ -104,7 +110,15 @@ class COSUploader:
         extension = self._guess_extension(content_type, file_content)
         file_key = f"content_resource/{file_hash}{extension}"
         
-        if self.file_exists(file_key, deadline=deadline):
+        reuse = False
+        if self.files:
+            facts, reuse = self.files.plan_object(
+                self.owner, "collected_html", file_key, len(file_content), file_hash, content_type, source=source
+            )
+            file_key = facts["key"]
+            self.uploads[self.get_file_url(file_key)] = facts
+        reserved = self.files and self.files.create_mode == "reserved"
+        if reuse or (not reserved and self.file_exists(file_key, deadline=deadline)):
             logger.debug(f"文件已存在，跳过上传: {file_key}")
             return self.get_file_url(file_key)
 
@@ -112,17 +126,15 @@ class COSUploader:
             return None
         
         try:
-            extra_args = {}
-            if content_type:
-                extra_args['ContentType'] = content_type
-            
-            self.client.put_object(
-                Bucket=self.bucket,
-                Key=file_key,
-                Body=file_content,
-                **extra_args
-            )
-            
+            if self.files and self.files.required:
+                self.files.put_if_absent(
+                    self.client, self.bucket, file_key, file_content, len(file_content), content_type
+                )
+            else:
+                self.client.put_object(
+                    Bucket=self.bucket, Key=file_key, Body=file_content,
+                    **({"ContentType": content_type} if content_type else {}),
+                )
             file_url = self.get_file_url(file_key)
             logger.info(f"文件上传成功: {file_key}")
             return file_url
@@ -130,11 +142,13 @@ class COSUploader:
         except NoCredentialsError:
             logger.error("COS凭证无效")
             return None
+        except FileProtocolError:
+            raise
         except ClientError as e:
-            logger.error(f"文件上传失败: {e}")
+            logger.error("文件上传失败，类型=%s", type(e).__name__)
             return None
         except Exception as e:
-            logger.error(f"文件上传异常: {e}")
+            logger.error("文件上传异常，类型=%s", type(e).__name__)
             return None
     
     def get_file_url(self, file_key: str) -> str:

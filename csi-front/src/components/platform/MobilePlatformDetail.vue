@@ -12,6 +12,7 @@
       <div class="platform-tags"><el-tag :type="platform.status === '活跃' ? 'success' : 'info'">{{ platform.status || '状态未设置' }}</el-tag><el-tag type="info">{{ entityTypeLabels[platform.type] || platform.type }}</el-tag><el-tag type="info">{{ platform.netType || '网络未设置' }}</el-tag></div>
       <nav class="platform-tabs" aria-label="平台详情分区"><button :class="{ active: tab === 'overview' }" :aria-pressed="tab === 'overview'" @click="tab = 'overview'">平台概览</button><button :class="{ active: tab === 'intelligence' }" :aria-pressed="tab === 'intelligence'" @click="tab = 'intelligence'">关联情报</button></nav>
       <div v-show="tab === 'overview'">
+        <RelatedFiles v-if="files?.length" compact label="平台文件" :items="files" />
         <CredentialManager v-if="platform.uuid && hasPerm(PERM.operations.content.platform.credential)"
           :key="platform.uuid" :resource-id="platform.uuid" :name="platform.name" mobile />
         <section class="platform-section"><h2>平台资料</h2><p class="platform-description">{{ platform.description || '暂无平台描述' }}</p><a v-if="externalUrl" :href="externalUrl" target="_blank" rel="noopener noreferrer" class="platform-external"><Icon icon="mdi:open-in-new" />访问平台<span>{{ platform.url }}</span></a><p v-else-if="platform.url" class="platform-description">{{ platform.url }}</p>
@@ -35,6 +36,7 @@
 </template>
 
 <script setup>
+import RelatedFiles from '@/components/files/RelatedFiles.vue'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
@@ -45,7 +47,7 @@ import { formatDateTime } from '@/utils/action'
 import { PERM } from '@/utils/permissions'
 import { hasPerm } from '@/utils/permissionKit'
 
-const props = defineProps({ platform: { type: Object, required: true }, loading: Boolean, error: String, range: String, buckets: { type: Array, default: () => [] }, trendLoading: Boolean, trendError: String, daily: String, change: String, intelligence: { type: Array, default: () => [] }, intelligenceLoading: Boolean, intelligenceError: String, sort: String, page: Number, pageSize: Number, total: Number })
+const props = defineProps({ files: Array, platform: { type: Object, required: true }, loading: Boolean, error: String, range: String, buckets: { type: Array, default: () => [] }, trendLoading: Boolean, trendError: String, daily: String, change: String, intelligence: { type: Array, default: () => [] }, intelligenceLoading: Boolean, intelligenceError: String, sort: String, page: Number, pageSize: Number, total: Number })
 defineEmits(['retry', 'range-change', 'retry-trend', 'retry-intelligence', 'sort-change', 'page-change', 'highlight'])
 const router = useRouter()
 const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文' }

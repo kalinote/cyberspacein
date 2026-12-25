@@ -1,11 +1,11 @@
 <template>
   <div class="studio">
     <Header />
-    <FunctionalPageHeader v-if="route.params.section === 'targets' && !isMobile"
-      title-prefix="情报" title-suffix="目标" subtitle="管理跟踪目标与关系图谱，配置匹配规则，审核新线索。"
-      :back-handler="() => router.push('/target')" />
+    <FunctionalPageHeader v-if="!isMobile || !getAuthState().accessToken"
+      :title-prefix="sections[route.params.section].slice(0, 2)" :title-suffix="sections[route.params.section].slice(2)"
+      :subtitle="descriptions[route.params.section]"
+      :back-handler="route.params.section === 'targets' ? () => router.push('/target') : undefined" />
     <main>
-      <div v-if="route.params.section !== 'targets' || isMobile" class="line heading"><h1>{{ sections[route.params.section] }}</h1><span class="hint">共享工作区</span></div>
       <nav class="studio-nav">
         <router-link v-for="(label, section) in sections" :key="section" :to="'/studio/' + section">{{ label }}</router-link>
       </nav>
@@ -18,6 +18,7 @@
 
 <script setup>
 import FunctionalPageHeader from '@/components/page-header/FunctionalPageHeader.vue'
+import { getAuthState } from '@/stores/auth'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import { useRoute, useRouter } from 'vue-router'
 import Header from '@/components/Header.vue'
@@ -27,20 +28,25 @@ import Metrics from './Metrics.vue'
 const route = useRoute()
 const router = useRouter()
 const { isMobile } = useMobileViewport()
+const descriptions = {
+  targets: '管理跟踪目标与关系图谱，配置匹配规则，审核新线索。',
+  metrics: '查看共享工作区的分析统计',
+  resources: '查看共享工作区的系统资源',
+  components: '查看共享工作区的组件运行情况',
+}
 const sections = { targets: '情报目标', metrics: '分析统计', resources: '系统资源', components: '组件运行' }
 </script>
 
 <style>
 .studio { min-height:100dvh; background:#f5f7fb; color:#182c46; font-size:14px }
 .studio main { max-width:1320px; margin:auto; padding:24px 32px 64px }
-.studio main h1 { font-size:26px; font-weight:750; letter-spacing:.01em }
 .studio main h2,.studio .sheet h2 { font-size:18px; font-weight:700 }
 .studio .line,.studio .tools,.studio-nav { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
 .studio .line { justify-content:space-between }
 .studio .tools { gap:8px }
 .studio .tools .el-button+.el-button { margin:0 }
 .studio .hint,.studio small { color:#60738c; font-size:13px; line-height:1.65 }
-.studio-nav { margin:15px 0 22px; border-bottom:1px solid #dce4ef; gap:24px }
+.studio-nav { margin:0 0 22px; border-bottom:1px solid #dce4ef; gap:24px }
 .studio-nav a { color:#556780; padding:12px 2px; border-bottom:3px solid transparent; font-weight:600 }
 .studio-nav .router-link-active { color:#1d57b5; border-color:#2563eb }
 .studio .panel,.studio .kpis>div { padding:20px; border:1px solid #dfe7f0; border-radius:14px; background:white; min-width:0; overflow-wrap:anywhere }
@@ -66,7 +72,6 @@ const sections = { targets: '情报目标', metrics: '分析统计', resources: 
 .studio .track { height:6px; background:#e6eef9; border-radius:3px; overflow:hidden; margin:6px 0 }
 .studio .track i { display:block; height:100%; background:#3478d9 }
 @media(max-width:767px){
-  .mobile-app .studio .heading { display:none }
   .studio main { min-width:0; overflow-wrap:anywhere }
   .studio .stack { grid-template-columns:minmax(0,1fr) }
   .studio .stack>*,.studio .pair>*,.studio .line>*,.studio .tools>* { min-width:0; max-width:100% }
@@ -101,11 +106,9 @@ const sections = { targets: '情报目标', metrics: '分析统计', resources: 
   .studio .phone-tabs button.create { background:#2364ce; color:white; border-color:#2364ce }
 
   .studio main { padding:14px 12px 100px }
-  .studio main h1 { font-size:22px }
   .studio-nav { position:fixed; bottom:0; left:0; right:0; margin:0; padding:0 4px env(safe-area-inset-bottom); background:white; border-top:1px solid #dbe5f2; z-index:10; justify-content:space-around; gap:0 }
   .mobile-app .studio-nav { position:sticky; top:var(--mobile-header-height); border-radius:12px; margin-bottom:12px; padding:0 }
   .studio-nav a { font-size:13px; padding:16px 4px; border-top:3px solid transparent; border-bottom:none }
-  .studio .heading { margin-bottom:14px }
   .studio .split { display:block }
   .studio .split>.panel+.panel { margin-top:12px }
   .studio .panel,.studio .kpis:not(.target-totals)>div { padding:14px }

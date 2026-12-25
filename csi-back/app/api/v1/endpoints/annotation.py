@@ -1,6 +1,11 @@
 import uuid
 from datetime import datetime
-from fastapi import APIRouter, Path, Query
+from fastapi import APIRouter, Depends, Path, Query
+
+from app.core.exceptions import BadRequestException, NotFoundException
+from app.dependencies.auth import get_current_user
+from app.service.auth.service import has_backend_permissions
+from app.service.message import MEDIA, MISSING, find_rows, message_query, resolve
 
 from app.core.safe_mode import SAFE_FILTER, safe_mode
 from app.db.elasticsearch import get_es
@@ -19,9 +24,35 @@ router = APIRouter(
 )
 
 
+async def _visible_notes(user, entity_uuid, notes, *, listing=False):
+    """按会话批量复核标注锚点，防止安全模式、跨会话和已删除消息泄露。
+
+    Args:
+        user: 已通过批注操作权限检查的用户。
+        entity_uuid: 会话资料的业务 UUID。
+        notes: 会话标注或正在创建的请求。
+        listing: 列表隐藏不可读项，单条操作直接拒绝。
+    """
+    profile = await resolve(user, entity_uuid, roles=["conversation"])
+    cid = profile["conversation_id"]
+    keys = {n.meta.get("message_uuid") for n in notes if isinstance(n.meta.get("message_uuid"), str)}
+    keys = list(keys)
+    visible = set()
+    for offset in range(0, len(keys), 200):
+        hits = await find_rows(message_query([cid], [{"ids": {"values": keys[offset:offset + 200]}}]), 200)
+        visible.update(hit["_id"] for hit in hits)
+    media = await has_backend_permissions(user, [MEDIA])
+    allowed = [n for n in notes if isinstance(n.meta.get("message_uuid"), str)
+               and n.meta["message_uuid"] in visible and (media or not n.meta.get("attachment"))]
+    if not listing and len(allowed) != len(notes):
+        raise NotFoundException(MISSING)
+    return allowed
+
+
 @router.get("/list", response_model=ApiResponseSchema[list[AnnotationSchema]], summary="获取批注列表")
 async def list_annotations(
     entity_uuid: str = Query(..., description="实体 UUID"),
+    user=Depends(get_current_user),
     entity_type: str = Query(..., description="实体类型，如 article / forum"),
 ):
     if safe_mode.get() and entity_type in ALL_INDEX:
@@ -35,12 +66,16 @@ async def list_annotations(
         AnnotationModel.entity_type == entity_type,
     ).sort(AnnotationModel.created_at).to_list()
 
+    if entity_type == "message":
+        annotations = await _visible_notes(user, entity_uuid, annotations, listing=True)
     result = [AnnotationSchema.from_doc(a) for a in annotations]
     return ApiResponseSchema.success(data=result)
 
 
 @router.post("", response_model=ApiResponseSchema[AnnotationSchema], summary="创建批注")
-async def create_annotation(data: AnnotationCreateSchema):
+async def create_annotation(data: AnnotationCreateSchema, user=Depends(get_current_user)):
+    if data.entity_type == "message":
+        await _visible_notes(user, data.entity_uuid, [data])
     annotation = AnnotationModel(
         id=str(uuid.uuid4()),
         entity_uuid=data.entity_uuid,
@@ -67,11 +102,16 @@ async def create_annotation(data: AnnotationCreateSchema):
 async def update_annotation(
     annotation_id: str = Path(..., description="批注 ID"),
     data: AnnotationUpdateSchema = ...,
+    user=Depends(get_current_user),
 ):
     annotation = await AnnotationModel.find_one({"_id": annotation_id})
     if not annotation:
         return ApiResponseSchema.error(code=240413, message=f"批注不存在，ID: {annotation_id}")
 
+    if annotation.entity_type == "message":
+        await _visible_notes(user, annotation.entity_uuid, [annotation])
+        if data.meta is not None and data.meta != annotation.meta:
+            raise BadRequestException("消息标注不可更换定位信息")
     if data.content is not None:
         annotation.content = data.content
     if data.meta is not None:
@@ -84,11 +124,14 @@ async def update_annotation(
 
 @router.delete("/{annotation_id}", response_model=ApiResponseSchema[None], summary="删除批注")
 async def delete_annotation(
+    user=Depends(get_current_user),
     annotation_id: str = Path(..., description="批注 ID"),
 ):
     annotation = await AnnotationModel.find_one({"_id": annotation_id})
     if not annotation:
         return ApiResponseSchema.error(code=240413, message=f"批注不存在，ID: {annotation_id}")
 
+    if annotation.entity_type == "message":
+        await _visible_notes(user, annotation.entity_uuid, [annotation])
     await annotation.delete()
     return ApiResponseSchema.success()

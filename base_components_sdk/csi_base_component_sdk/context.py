@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable
 
+from .files import FileChannel
 from .rabbitmq import RabbitMQClient
 
 if TYPE_CHECKING:
@@ -85,6 +86,18 @@ class ComponentContext:
     _credential_reader: Callable[[str], dict[str, Any]] | None = field(default=None, repr=False)
     _account_reporter: Callable[[str, str, int | None], dict[str, Any]] | None = field(default=None, repr=False)
 
+    _message_exchange: Callable[..., dict[str, Any]] | None = field(default=None, repr=False)
+
+    files: FileChannel = field(default_factory=FileChannel, repr=False)
+
+    def message_batch(self, operation: str, **data) -> dict[str, Any]:
+        """通过当前执行身份读写消息进度和回执，离线运行不接入业务数据。"""
+        if self._message_exchange is None:
+            raise ComponentFailure("当前运行未接入消息批次接口")
+        if operation != "close":
+            self.raise_if_cancelled()
+        return self._message_exchange(operation, **data)
+
     def get_config(self, key: str, default: Any = None) -> Any:
         value = self.config.get(key, default)
         if isinstance(value, dict) and "type" in value:
@@ -110,6 +123,12 @@ class ComponentContext:
             raise ComponentTimedOut("组件运行超时")
         if self._cancelled.is_set():
             raise ComponentCancelled("组件运行已被取消")
+
+    def check_file_operation(self) -> None:
+        """每次文件请求前后检查取消，仅在主线程维护已打开的消息连接。"""
+        self.raise_if_cancelled()
+        if self._rabbitmq is not None and threading.current_thread() is threading.main_thread():
+            self._rabbitmq.process_data_events()
 
     def report_signal(
         self,

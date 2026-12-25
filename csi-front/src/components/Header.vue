@@ -37,6 +37,13 @@
             >
               检索
             </router-link>
+            <router-link
+              v-if="fileEntry"
+              :to="canAccessFiles ? '/files' : route.fullPath"
+              class="shrink-0 font-medium px-2 xl:px-3 2xl:px-4 py-2 rounded-md"
+              :class="route.name === 'files' ? 'text-blue-600 bg-blue-50' : canAccessFiles ? 'text-gray-600 hover:text-blue-600 hover:bg-blue-50' : 'text-gray-400 cursor-not-allowed'"
+              @click="guardNav(canAccessFiles, $event)"
+            >文件库</router-link>
             <div
               v-if="canViewAction"
               class="relative shrink-0"
@@ -235,6 +242,7 @@ import { clearAuth, getAuthState } from '@/stores/auth'
 import { safeMode, toggleSafeMode } from '@/stores/safeMode'
 import { PERM } from '@/utils/permissions'
 import { noPerm, hasPerm } from '@/utils/permissionKit'
+import { useFileEntry } from '@/composables/useFileEntry'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 
 defineOptions({ name: 'Header' })
@@ -251,6 +259,8 @@ const isSystemNavActive = computed(
 const quickSearchQuery = ref('')
 const userDropdownVisible = ref(false)
 
+const fileEntry = useFileEntry()
+const canAccessFiles = computed(() => hasPerm(PERM.pages.files.access))
 const canViewOverview = computed(() => hasPerm(PERM.pages.overview.visible))
 const canAccessOverview = computed(() => hasPerm(PERM.pages.overview.access))
 const canViewSearch = computed(() => hasPerm(PERM.pages.search.visible))

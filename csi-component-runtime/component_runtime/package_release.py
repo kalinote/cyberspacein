@@ -145,8 +145,8 @@ if __name__ == "__main__":
                     bindings=cid in _BINDINGS,
                 )
             )
-    if len(records) != 18 or len({item["component_id"] for item in records}) != 18 or len(bindings) != 5:
-        parser.error("应包含 7 个普通组件、10 个生产站点、1 个示例和 5 组空白绑定")
+    if len(records) != 19 or len({item["component_id"] for item in records}) != 19 or len(bindings) != 5:
+        parser.error("应包含 7 个普通组件、11 个生产站点、1 个示例和 5 组空白绑定")
     files["packages.json"] = json.dumps(records, indent=2, ensure_ascii=False).encode()
     files["bindings.example.json"] = encode(bindings)
     guide = (ROOT / "docs/action-runtime-refactor.md").read_text(encoding="utf8")

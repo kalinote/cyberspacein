@@ -62,9 +62,11 @@ import { Icon } from '@iconify/vue'
 import { authApi } from '@/api/auth'
 import { clearAuth, getAuthState } from '@/stores/auth'
 import { safeMode, toggleSafeMode } from '@/stores/safeMode'
+import { returnToPage } from '@/utils/pageBack'
 import { hasPerm } from '@/utils/permissionKit'
 import { PERM } from '@/utils/permissions'
 import { KNOWLEDGE_DESTINATIONS } from '@/utils/knowledgeNavigation'
+import { useFileEntry } from '@/composables/useFileEntry'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import MobileSheet from './MobileSheet.vue'
 
@@ -73,10 +75,12 @@ const route = useRoute()
 const { keyboardOpen } = useMobileViewport()
 const panel = ref('')
 const loggingOut = ref(false)
+const fileEntry = useFileEntry()
 const groups = [
   { title: '情报与资料', kind: 'intelligence', items: [
     { label: '工作台', path: '/', icon: 'mdi:view-dashboard-outline', permission: PERM.pages.overview },
     { label: '信息检索', path: '/search', icon: 'mdi:text-search', permission: PERM.pages.search },
+    { label: '文件库', path: '/files', icon: 'mdi:folder-multiple-image', permission: PERM.pages.files },
     { label: '平台来源', path: '/platforms', icon: 'mdi:web', permission: PERM.pages.search },
     { label: '情报管理', path: '/target', icon: 'mdi:bookshelf', permission: PERM.pages.target },
     { label: '重点实体', path: '/target/highlights', icon: 'mdi:star-outline', permission: PERM.pages.target.highlights },
@@ -101,18 +105,19 @@ const groups = [
   ] },
 ]
 const allowedGroups = computed(() => groups.map(group => ({ ...group, items: group.items.filter(entry =>
-  hasPerm(entry.permission.visible) && (!entry.report || (hasPerm(PERM.operations.agent.report.read) && hasPerm(PERM.operations.agent.session.read)))
+  (entry.path !== '/files' || fileEntry.value) && hasPerm(entry.permission.visible) && (!entry.report || (hasPerm(PERM.operations.agent.report.read) && hasPerm(PERM.operations.agent.session.read)))
 ) })).filter(group => group.items.length))
 const taskEntries = computed(() => allowedGroups.value.find(group => group.kind === 'tasks')?.items ?? [])
 const knowledgeEntries = computed(() => KNOWLEDGE_DESTINATIONS.filter(entry => hasPerm(entry.permission.visible)))
 const intelligenceTarget = computed(() => knowledgeEntries.value.find(entry => hasPerm(entry.permission.access))?.path)
 const visibleGroups = computed(() => allowedGroups.value.filter(group => panel.value !== 'tasks' || group.kind === 'tasks'))
-const intelligenceActive = computed(() => route.path === '/studio/targets' || /^\/(search|details|target|platforms|evidence)(\/|$)/.test(route.path))
+const intelligenceActive = computed(() => route.path === '/studio/targets' || /^\/(search|details|target|platforms|evidence|files)(\/|$)/.test(route.path))
 const taskActive = computed(() => (route.name === 'studio' && route.params.section !== 'targets') || /^\/(action|agent|alert)(\/|$)/.test(route.path))
 const displayUsername = computed(() => getAuthState().user?.display_name || getAuthState().user?.username || '当前用户')
 const pageTitle = computed(() => {
-  if (route.name === 'studio') return route.params.section === 'targets' ? '情报目标' : '共享工作区'
+  if (route.name === 'studio') return { targets: '情报目标', metrics: '分析统计', resources: '系统资源', components: '组件运行' }[route.params.section]
   if (route.name === 'Investigation') return route.params.taskId ? '调查详情' : '调查与报告'
+  if (route.name === 'files') return route.params.fileId ? '文件详情' : '文件库'
   if (route.name === 'evidence-home') return '证据链'
   const entry = groups.flatMap(group => group.items).find(item => item.path === route.path)
   if (entry) return entry.label
@@ -128,16 +133,8 @@ watch(() => route.fullPath, () => { panel.value = '' })
 
 /** """优先返回原页面，直接打开链接时退回有权限的入口。""" */
 function goBack() {
-  const back = window.history.state?.back
-  if (typeof back === 'string' && back.startsWith('/')) {
-    const previous = router.resolve(back)
-    if (previous.matched.length && !['login', '403'].includes(previous.name)
-      && (!previous.meta.requiresAuth || hasPerm(previous.meta.pagePermission))) {
-      router.back()
-      return
-    }
-  }
-  const entries = groups.flatMap(group => group.items)
+  if (returnToPage(router, hasPerm, true)) return
+  const entries = groups.flatMap(group => group.items).filter(item => item.path !== '/files' || fileEntry.value)
   const preferredPath = intelligenceActive.value ? '/search' : route.path.startsWith('/agent') ? '/agent/sessions' : '/'
   const fallback = [...entries.filter(entry => entry.path === preferredPath), ...entries]
     .find(entry => entry.path !== route.path && hasPerm(entry.permission.visible) && hasPerm(entry.permission.access))

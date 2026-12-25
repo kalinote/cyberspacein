@@ -4,6 +4,7 @@ from datetime import datetime
 
 from loguru import logger
 
+from app.service.files.recovery import after_save, before_save
 from app.models.wiki import WikiPageModel, WikiPageRevisionModel, WikiPageSnapshotModel
 from app.schemas.constants import WikiRevisionChangeTypeEnum
 from app.schemas.general import PageResponseSchema
@@ -52,6 +53,7 @@ class WikiRevisionService:
             restored_from_revision=restored_from_revision,
             created_at=datetime.now(),
         )
+        sync = await before_save("wiki_revision", rev.id, rev.revision)
         try:
             await rev.insert()
         except Exception as exc:
@@ -59,6 +61,7 @@ class WikiRevisionService:
                 f"Wiki 版本快照写入失败: wiki_id={page.id} revision={page.revision} err={exc}"
             )
             raise WikiSnapshotFailedError(f"版本快照写入失败: {exc}") from exc
+        await after_save(sync)
         return rev
 
     @classmethod

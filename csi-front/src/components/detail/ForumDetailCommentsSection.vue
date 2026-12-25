@@ -26,6 +26,7 @@
                     <Icon icon="mdi:account-circle" class="text-blue-600 text-base shrink-0" />
                     <span class="font-medium text-gray-900 shrink-0">{{ item.author_name || '匿名用户' }}:</span>
                     <span class="text-gray-700 flex-1 min-w-0 truncate">{{ item.clean_content || '暂无分析内容' }}</span>
+                    <Icon v-if="byFloor.get(item.uuid)?.some(row => row.file)" icon="mdi:paperclip" class="text-blue-600" aria-label="含附件" />
                     <span class="text-sm text-gray-500 shrink-0 ml-auto">点评于 {{ formatDateTime(item.publish_at || item.update_at) }}</span>
                 </router-link>
             </div>
@@ -74,6 +75,7 @@
                             <span class="text-sm text-gray-500">{{ formatDateTime(item.publish_at || item.update_at) }}</span>
                         </div>
                         <p class="text-gray-700 mb-3 line-clamp-3">{{ item.clean_content || '暂无分析内容' }}</p>
+                        <RelatedFiles v-if="byFloor.has(item.uuid)" compact label="本楼附件" :items="byFloor.get(item.uuid)" />
                         <div class="flex flex-wrap items-center gap-2 mb-2">
                             <el-tag
                                 v-if="item.confidence !== null && item.confidence !== undefined"
@@ -124,6 +126,8 @@
 </template>
 
 <script setup>
+import RelatedFiles from '@/components/files/RelatedFiles.vue'
+import { useManagedFiles } from '@/composables/useManagedFiles'
 import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
 import { formatDateTime } from '@/utils/action'
@@ -172,6 +176,17 @@ const props = defineProps({
         type: Function,
         required: true,
     },
+})
+
+const { items: floorFiles } = useManagedFiles('forum', () => [...props.featuredComments, ...props.commentList], { preview: false })
+const byFloor = computed(() => {
+    const grouped = new Map()
+    for (const file of floorFiles.value) {
+        const key = file.reference.owner_id
+        if (!grouped.has(key)) grouped.set(key, [])
+        grouped.get(key).push(file)
+    }
+    return grouped
 })
 
 const emit = defineEmits(['update:featuredPage', 'update:commentPage'])
