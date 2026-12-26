@@ -181,6 +181,35 @@ test('缺少贴文读取权限时隐藏贴文入口，并保留有权限的文�
   }
 })
 
+test('桌面和手机默认检索全部类型，群组与消息只在实体类型中多选', async t => {
+  const requests = []
+  const { page, nodes } = pageHarness(t, 'views/Search.vue', {
+    searchApi: { searchEntity: async params => { requests.push(params); return { code: 0, data: { items: results, total: 30 } } } },
+  })
+  await page.performSearch()
+  assert.deepEqual(requests[0].entity_type, ['article', 'forum', 'post', 'message'])
+  assert.deepEqual(requests[0].message_records, ['conversation', 'message'])
+  for (const mobile of [false, true]) {
+    page.isMobile.value = mobile
+    page.showAdvancedFilters.value = !mobile
+    page.mobileFiltersVisible.value = mobile
+    page.mobileFilterDraft.value = page.getCurrentRules()
+    const rendered = nodes()
+    assert.ok(!rendered.some(node => node.props?.['aria-label'] === '快捷检索范围'))
+    const choices = rendered.filter(node => mobile ? node.type === 'el-checkbox-button' : node.props?.id?.startsWith('cat-'))
+    assert.deepEqual(choices.map(node => node.props.value).sort(), ['article', 'conversation', 'forum', 'message', 'post'])
+    page.currentPage.value = 3
+    const selected = mobile ? ['post', 'message'] : ['article', 'conversation']
+    if (mobile) page.mobileFilterDraft.value.entityType = selected
+    else page.categories.value = selected
+    page.applyFilters()
+    assert.equal(requests.at(-1).page, 1)
+    assert.deepEqual(requests.at(-1).entity_type, [selected[0], 'message'])
+    assert.deepEqual(requests.at(-1).message_records, [selected[1]])
+    await Vue.nextTick()
+  }
+})
+
 test('群组和消息使用同一实体，只有消息附带上下文锚点', async t => {
   const requests = []
   const { page, nodes } = pageHarness(t, 'views/Search.vue', {
@@ -212,6 +241,7 @@ test('无消息权限时默认搜索保留原有范围', async t => {
   await page.performSearch()
   assert.equal(requests[0].message_records, undefined)
   assert.equal(requests[0].entity_type, undefined)
+  assert.deepEqual(page.visibleCategories.value.map(option => option.value), ['article', 'forum', 'post'])
   assert.equal(page.getDetailRoute('message', 'm'), '')
 })
 

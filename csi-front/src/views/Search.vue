@@ -23,11 +23,6 @@
             <Icon icon="mdi:bookmark-outline" />模板
           </el-button>
         </div>
-        <div v-if="canReadMessages" class="message-scope" role="group" aria-label="快捷检索范围">
-          <button v-for="option in messageScopes" :key="option.label" type="button"
-            :aria-pressed="option.value ? categories.length === 1 && categories[0] === option.value : !categories.length"
-            @click="categories = option.value ? [option.value] : []; handleSearchFromResults()">{{ option.label }}</button>
-        </div>
         <p v-if="mobileFilterCount" class="mobile-filter-summary">{{ mobileFilterSummary }}</p>
       </section>
 
@@ -106,11 +101,8 @@
           <fieldset>
             <legend>实体类型</legend>
             <el-checkbox-group v-model="mobileFilterDraft.entityType">
-              <el-checkbox-button value="article">文章</el-checkbox-button>
-              <el-checkbox-button value="forum">论坛</el-checkbox-button>
-              <el-checkbox-button value="post">贴文</el-checkbox-button>
-              <el-checkbox-button v-if="canReadMessages" value="conversation">群组与频道</el-checkbox-button>
-              <el-checkbox-button v-if="canReadMessages" value="message">消息</el-checkbox-button>
+              <el-checkbox-button v-for="option in visibleCategories" :key="option.value"
+                :value="option.value">{{ option.label }}</el-checkbox-button>
             </el-checkbox-group>
           </fieldset>
           <fieldset v-if="!safeMode">
@@ -200,11 +192,6 @@
             </el-button>
           </div>
 
-          <div v-if="canReadMessages" class="message-scope" role="group" aria-label="快捷检索范围">
-            <button v-for="option in messageScopes" :key="option.label" type="button"
-              :aria-pressed="option.value ? categories.length === 1 && categories[0] === option.value : !categories.length"
-              @click="categories = option.value ? [option.value] : []; handleSearchFromResults()">{{ option.label }}</button>
-          </div>
           <div class="flex flex-wrap gap-3 mb-4">
             <el-button plain @click="showAdvancedFilters = !showAdvancedFilters"
               :class="{ 'bg-blue-400! text-white!': hasActiveFilters }">
@@ -279,7 +266,7 @@
                     <h3 class="font-bold text-gray-900">实体类型</h3>
                   </div>
                   <div class="space-y-3">
-                    <div v-for="(option, index) in filterOptions.categories.filter(item => canReadMessages || !['conversation','message'].includes(item.value))" :key="index" class="flex items-center">
+                    <div v-for="(option, index) in visibleCategories" :key="option.value" class="flex items-center">
                       <input type="checkbox" :id="`cat-${index}`" v-model="categories" :value="option.value"
                         class="h-4 w-4 text-blue-500 border-gray-300 rounded focus:ring-blue-400">
                       <label :for="`cat-${index}`" class="ml-2 text-gray-700">{{ option.label }}</label>
@@ -401,11 +388,6 @@
         </div>
 
         <div class="mb-6 bg-white rounded-lg shadow-sm border border-gray-200 p-4">
-          <div v-if="canReadMessages" class="message-scope" role="group" aria-label="快捷检索范围">
-            <button v-for="option in messageScopes" :key="option.label" type="button"
-              :aria-pressed="option.value ? categories.length === 1 && categories[0] === option.value : !categories.length"
-              @click="categories = option.value ? [option.value] : []; handleSearchFromResults()">{{ option.label }}</button>
-          </div>
           <div class="flex gap-3">
             <div class="flex-1">
               <el-input 
@@ -669,9 +651,8 @@ const nsfwFilter = ref(1)
 const aigcFilter = ref(1)
 const timeRange = ref('all')
 const categories = ref([])
-const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文', message: '消息', conversation: '群组与频道' }
+const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文', conversation: '群组与频道', message: '消息' }
 const canReadMessages = computed(() => hasPerm(PERM.operations.content.message.read))
-const messageScopes = [{ value: '', label: '全部' }, { value: 'conversation', label: '群组与频道' }, { value: 'message', label: '消息' }]
 const sources = ref([])
 const priorities = ref([])
 const sortBy = ref('relevance')
@@ -708,12 +689,7 @@ const filterOptions = {
     { value: '30d', label: '最近30天' },
     { value: 'custom', label: '自定义' }
   ],
-  categories: [
-    { value: 'forum', label: 'Forum' },
-    { value: 'article', label: 'Article' },
-    { value: 'post', label: '贴文' },
-    ...messageScopes.slice(1)
-  ],
+  categories: Object.entries(entityTypeLabels).map(([value, label]) => ({ value, label })),
   sources: [
     { value: '明网', label: '明网' },
     { value: 'Tor', label: 'Tor' }
@@ -725,6 +701,9 @@ const filterOptions = {
     { value: '零信任', label: '零信任' }
   ]
 }
+const visibleCategories = computed(() => filterOptions.categories.filter(
+  option => canReadMessages.value || !['conversation', 'message'].includes(option.value)
+))
 
 const searchTemplates = ref([])
 const templateLoading = ref(false)
@@ -1237,7 +1216,7 @@ function truncateContent(content, maxLength) {
         if (end_at) params.end_at = end_at
 
         const selected = categories.value.length ? categories.value : (canReadMessages.value
-          ? ['article', 'forum', 'post', 'conversation', 'message'] : [])
+          ? Object.keys(entityTypeLabels) : [])
         const roles = selected.filter(v => v === 'message' || v === 'conversation')
         if (roles.length) params.message_records = roles
         if (selected.length) params.entity_type = [...new Set(selected.map(v => v === 'conversation' ? 'message' : v))]
@@ -1335,10 +1314,8 @@ function truncateContent(content, maxLength) {
         if (!safeMode.value) nsfwFilter.value = draft.nsfw
         aigcFilter.value = draft.aigc
         mobileFiltersVisible.value = false
-        handleSearchFromResults()
-        return
       }
-      performSearch()
+      handleSearchFromResults()
     }
 
     function applyTemplateFilters(template) {
@@ -1431,11 +1408,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.message-scope { display:flex; gap:6px; margin: 0 0 12px; font-size:14px }
-.message-scope button { padding:6px 15px; color:#475569; border-radius:8px; cursor:pointer }
-.message-scope button[aria-pressed=true] { background:#e6f0ff; color:#1d4ed8; font-weight:600 }
-.mobile-search .message-scope { margin: 8px 0 0 }
-.mobile-search .message-scope button { min-height:40px; flex: 1; padding:4px; white-space:nowrap }
 .search-highlight :deep(em) {
   font-style: normal;
   color: #dc2626;
