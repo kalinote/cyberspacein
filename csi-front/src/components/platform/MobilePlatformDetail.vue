@@ -40,7 +40,12 @@
         </div><div v-if="!intelligenceError && total > pageSize" class="platform-pagination"><el-pagination :current-page="page" :page-size="pageSize" :total="total" :pager-count="5" layout="prev, pager, next" @current-change="$emit('page-change', $event)" /></div>
       </section>
     </template>
-    <MobileSheet v-model="sortSheet" title="情报排序"><div class="platform-sort-options"><el-button v-for="option in [{ value: 'relevance', label: '相关性优先' }, { value: 'time', label: '时间最新' }, { value: 'priority', label: '优先级最高' }]" :key="option.value" :type="sort === option.value ? 'primary' : ''" @click="$emit('sort-change', option.value); sortSheet = false">{{ option.label }}</el-button></div></MobileSheet>
+    <MobileSheet v-model="sortSheet" title="情报排序">
+      <div class="platform-sort-options">
+        <el-button v-for="option in sortOptions" :key="option.value" :type="sort === option.value ? 'primary' : ''"
+          @click="$emit('sort-change', option.value); sortSheet = false">{{ option.label }}</el-button>
+      </div>
+    </MobileSheet>
     <MobileSheet v-model="trendSheet" title="各期新增数量"><div v-for="bucket in buckets" :key="bucket.label" class="platform-trend-row"><span>{{ bucket.label }}</span><strong>{{ bucket.value.toLocaleString() }} 条</strong></div></MobileSheet>
   </main>
 </template>
@@ -64,6 +69,11 @@ const router = useRouter()
 const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文', message:'消息', conversation:'群组与频道' }
 const tab = ref('overview')
 const sortSheet = ref(false)
+const sortOptions = computed(() => [
+  { value: 'relevance', label: '相关性优先' },
+  { value: 'time', label: '时间最新' },
+  ...(props.platform.type === 'message' ? [] : [{ value: 'priority', label: '优先级最高' }]),
+])
 const trendSheet = ref(false)
 const trendTotal = computed(() => props.buckets.reduce((total, bucket) => total + bucket.value, 0))
 const sparkPoints = computed(() => {

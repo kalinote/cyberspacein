@@ -74,6 +74,20 @@ test('平台手机搜索使用真实查询字段，较早请求不会覆盖新�
   assert.equal(page.loading.value, false)
 })
 
+test('手机平台筛选摘要说明消息类型，消息平台排序与桌面一致', t => {
+  const { page } = harness(t, 'views/platform/PlatformList.vue')
+  assert.equal(page.filterSummary.value, '全部状态与类型')
+  page.selectedType.value = 'message'
+  assert.equal(page.filterSummary.value, '消息')
+  page.selectedStatus.value = '活跃'
+  assert.equal(page.filterSummary.value, '活跃 · 消息')
+
+  const detail = harness(t, 'components/platform/MobilePlatformDetail.vue', { props: { platform: { type: 'message' } } })
+  assert.deepEqual(detail.page.sortOptions.value.map(option => option.value), ['relevance', 'time'])
+  detail.props.platform.type = 'article'
+  assert.deepEqual(detail.page.sortOptions.value.map(option => option.value), ['relevance', 'time', 'priority'])
+})
+
 test('平台无读取或创建权限时不请求接口，停用页面不接受迟到列表', async t => {
   let calls = 0
   const response = deferred()
