@@ -42,6 +42,7 @@ class FileSettings(BaseSettings):
     sdk_mode: str = Field(default="off", pattern="^(off|shadow|required)$")
     sdk_revisions: str = ""
     sdk_release_file: str = ""
+    telegram_media: bool = False
     write_sync: bool = False
     read_mode: str = Field(default="legacy", pattern="^(legacy|compare|managed)$")
     read_sources: str = ""

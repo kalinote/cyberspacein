@@ -162,7 +162,18 @@ def check_action_platform(plan) -> None:
         raise ValueError("缺少原行动执行计划，请从原蓝图新建行动")
     for node in plan.nodes:
         if node.execution.driver == ActionExecutionDriverEnum.COMPONENT:
-            require_local_components(node.execution.config.get("component") or {})
+            component = node.execution.config.get("component") or {}
+            require_local_components(component)
+            if node.definition_id == TELEGRAM_NODE_ID and node.instance_config.get("telegram_mode") == "media_backfill":
+                from app.service.files.graph import freeze_files
+
+                candidate = node.model_copy(deep=True)
+                candidate.execution.config["component"].pop("files", None)
+                freeze_files([candidate], [], plan.revision_id)
+                expected = candidate.execution.config["component"].get("files")
+                if (not expected or component.get("files") != expected
+                        or node.effective_in_degree or node.effective_out_degree):
+                    raise ValueError("补采范围、站点或文件权限已变化，请从蓝图新建行动")
 
 
 def read_catalog() -> dict:

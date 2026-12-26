@@ -44,7 +44,11 @@ export function batchPath(ticket, id) {
 export async function readImage(id, purpose, signal) {
   const headers = { Authorization: 'Bearer ' + getAuthState().accessToken }
   if (safeMode.value) headers['X-Safe-Mode'] = '1'
-  const response = await fetch(mediaPath(id, purpose), { headers, signal, cache: 'no-store', redirect: 'error' })
+  let path
+  if (purpose === 'member-avatar' && /^-[1-9]\d{0,18}$/.test(id?.cid) && /^[1-9]\d{0,18}$/.test(id?.uid)) {
+    path = service.defaults.baseURL.replace(/\/$/, '') + '/message/conversations/telegram/' + id.cid + '/users/' + id.uid + '/avatar'
+  } else path = mediaPath(id, purpose)
+  const response = await fetch(path, { headers, signal, cache: 'no-store', redirect: 'error' })
   if (!response.ok || !/^image\/(png|jpeg|webp|gif|bmp)$/.test(response.headers.get('content-type') || '')) {
     throw new Error('暂无可用预览')
   }

@@ -120,7 +120,18 @@ export function makeEvidenceGraph(templateId = 'blank', title = '未命名证据
 export function graphPayload(graph) {
   return Object.fromEntries(['title', 'description', 'purpose', 'template', 'status', 'tags', 'relation_types', 'nodes', 'edges'].map(key => [key, graph[key]]));
 }
+/** """人工消息依据只能在当前会话授权范围内查看。""" */
+export function hasMessageRefs(graph) {
+  return graph.nodes.some(node => node.entity?.entity_type === 'message' ||
+    node.members?.some(entity => entity.entity_type === 'message')) ||
+    graph.edges.some(edge => edge.anchors?.some(anchor => anchor.entity.entity_type === 'message'))
+}
+
 export function entityDetailPath(entity) {
+  if (entity.entity_type === 'message' && /^-[1-9]\d{0,18}$/.test(entity.conversation_id)) {
+    const path = '/details/message/telegram/' + entity.conversation_id
+    return entity.record_type === 'conversation' ? path : path + '?anchor=' + encodeURIComponent(entity.uuid)
+  }
   return `/details/${entity.entity_type}/${encodeURIComponent(entity.uuid)}`;
 }
 export function plainEntityTitle(value) {
@@ -171,7 +182,8 @@ export function projectEvidenceGraph(graph, resolved = {}, expanded = new Set())
             label: plainEntityTitle(entity.title),
             entity: {
               entity_type: entity.entity_type,
-              uuid: entity.uuid
+              uuid: entity.uuid,
+              ...(entity.content_version ? { content_version: entity.content_version } : {})
             }
           });
           nodes.push({

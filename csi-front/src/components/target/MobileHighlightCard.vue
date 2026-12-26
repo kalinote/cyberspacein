@@ -1,8 +1,8 @@
 <template>
   <article class="highlight-reading-card" :class="{ 'with-quick-action': iconOnly }">
     <div class="highlight-reading-card__tags">
-      <span>{{ entityType === 'article' ? '文章' : entityType === 'forum' ? '论坛' : entityType === 'post' ? '贴文' : '资料' }}</span>
-      <span v-if="entity.section">{{ entity.section }}</span>
+      <span>{{ entityType === 'article' ? '文章' : entityType === 'forum' ? '论坛' : entityType === 'post' ? '贴文' : entityType === 'message' ? (entity.record_type === 'conversation' ? '会话资料' : '消息') : '资料' }}</span>
+      <span v-if="entity.section">{{ { channel:'频道', group:'群组', supergroup:'超级群' }[entity.section] || entity.section }}</span>
       <span v-if="entity.nsfw" class="warning">NSFW</span>
       <span v-if="entity.aigc">AIGC</span>
     </div>
@@ -41,7 +41,7 @@ const props = defineProps({ entity: { type: Object, required: true }, iconOnly: 
 defineEmits(['cancel'])
 const entityType = computed(() => String(props.entity.entity_type || '').toLowerCase())
 const detailPath = computed(() => entityDetailPath(props.entity))
-const canCancel = computed(() => props.entity.uuid && ['article', 'forum', 'post'].includes(entityType.value) && hasAll([
+const canCancel = computed(() => props.entity.uuid && ['article', 'forum', 'post', 'message'].includes(entityType.value) && hasAll([
   PERM.pages.target.highlights.access, PERM.operations.target.highlight.update
 ]))
 </script>

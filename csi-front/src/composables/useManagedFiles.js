@@ -27,7 +27,7 @@ export function useManagedFiles(kind, records, { history = false, preview = true
       const id = row?.uuid || row?.id
       if (!id) continue
       rows.set(id, {
-        owner_id: String(id), version: String(row.safe_content_version || row.content_version || ''),
+        owner_id: String(id), version: String(row.media_version || row.safe_content_version || row.content_version || ''),
         ...(row.revision && toValue(kind) === 'wiki' ? { revision: Number(row.revision), history } : {})
       })
     }

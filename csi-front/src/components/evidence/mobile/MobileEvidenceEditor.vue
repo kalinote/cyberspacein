@@ -11,7 +11,7 @@
       <el-button :disabled="!editable || !canUndo" @click="$emit('undo')">撤销</el-button><el-button :disabled="!editable || !canRedo" @click="$emit('redo')">重做</el-button>
     </div>
     <el-alert v-if="saveError" title="保存未完成，当前编辑已保留" type="error" :closable="false" show-icon>
-      <p>{{ saveError }}</p><el-button link type="primary" @click="$emit('export')">导出当前编辑</el-button><el-button link type="primary" @click="$emit('reload')">重新加载服务器内容</el-button>
+      <p>{{ saveError }}</p><el-button v-if="!hasMessageRefs(graph)" link type="primary" @click="$emit('export')">导出当前编辑</el-button><el-button link type="primary" @click="$emit('reload')">重新加载服务器内容</el-button>
     </el-alert>
     <el-input v-model="query" aria-label="查找证据节点与关系" placeholder="查找判断、材料或关系" clearable class="evidence-query" />
     <section class="evidence-reading-section">
@@ -72,7 +72,7 @@
             <router-link :to="`/evidence/chains/${encodeURIComponent(selectedNode.chain_id)}`">进入子链查看与编辑 →</router-link>
           </article>
           <article v-for="item in selectedResolved?.items || []" :key="`${item.entity_type}:${item.uuid}`" class="evidence-anchor">
-            <el-tag v-if="item.missing" type="danger">原始材料缺失</el-tag><strong>{{ plainEntityTitle(item.title) }}</strong><p class="evidence-caption">{{ item.platform || item.entity_type }} · {{ item.crawled_at || item.last_edit_at || '时间未提供' }}</p><p class="evidence-copy">{{ item.clean_content }}</p>
+            <el-tag v-if="item.missing" type="danger">原始材料缺失</el-tag><el-tag v-if="item.entity_type==='message'" :type="item.version_status==='current' ? 'success' : 'warning'" size="small">{{ item.version_status==='changed' ? '依据已变更' : item.version_status==='current' ? '版本一致' : '版本未绑定' }}</el-tag><strong>{{ plainEntityTitle(item.title) }}</strong><p class="evidence-caption">{{ item.platform || item.entity_type }} · {{ item.crawled_at || item.last_edit_at || '时间未提供' }}</p><p class="evidence-copy">{{ item.clean_content }}</p>
             <router-link v-if="!item.missing" :to="entityDetailPath(item)">查看原始材料与版本 →</router-link>
           </article>
           <el-empty v-if="selectedResolved?.total === 0" description="当前没有匹配材料" :image-size="50" />
@@ -122,7 +122,7 @@
           <el-form-item label="关系类型"><el-select v-model="relationDraft.label" filterable allow-create default-first-option><el-option v-for="label in graph.relation_types" :key="label" :value="label" :label="label" /></el-select></el-form-item><el-form-item label="方向"><el-switch v-model="relationDraft.directed" active-text="有向关系" inactive-text="无向关系" /></el-form-item><el-form-item label="核实状态"><el-select v-model="relationDraft.status"><el-option v-for="(label, value) in RELATION_STATUS" :key="value" :value="value" :label="label" /></el-select></el-form-item><el-form-item label="关系说明"><el-input v-model="relationDraft.description" type="textarea" :rows="3" maxlength="20000" /></el-form-item>
           <el-alert v-if="['先于', '导致'].includes(relationDraft.label)" title="时间先后与因果需要分别判断，请记录建立关系的理由。" type="warning" :closable="false" />
           <h3>原始依据 · {{ relationDraft.anchors.length }} 项</h3><p class="evidence-caption">请选择具体版本，并填写支持或反驳该关系的摘录与定位。</p>
-          <article v-for="(anchor, index) in relationDraft.anchors" :key="index" class="evidence-anchor"><router-link :to="entityDetailPath(anchor.entity)">{{ anchor.entity.entity_type }} · {{ anchor.entity.uuid }} ↗</router-link><el-form-item :label="`依据 ${index + 1} 原文摘录`"><el-input v-model="anchor.quote" type="textarea" :rows="3" maxlength="10000" /></el-form-item><el-form-item label="定位：段落、楼层或时间点"><el-input v-model="anchor.locator" maxlength="1000" /></el-form-item><el-button link type="danger" @click="relationDraft.anchors.splice(index, 1)">移除依据</el-button></article>
+          <article v-for="(anchor, index) in relationDraft.anchors" :key="index" class="evidence-anchor"><router-link :to="entityDetailPath(anchor.entity)">{{ anchor.entity.entity_type }} · {{ anchor.entity.uuid }} ↗</router-link><p v-if="anchor.entity.entity_type==='message'" class="evidence-caption">消息依据只保留位置和版本</p><el-form-item v-else :label="`依据 ${index + 1} 原文摘录`"><el-input v-model="anchor.quote" type="textarea" :rows="3" maxlength="10000" /></el-form-item><el-form-item label="定位：段落、楼层或时间点"><el-input v-model="anchor.locator" maxlength="1000" /></el-form-item><el-button link type="danger" @click="relationDraft.anchors.splice(index, 1)">移除依据</el-button></article>
           <el-button :disabled="relationDraft.anchors.length >= 100" @click="pickerPurpose = 'anchors'; entityPicker = true">添加原始依据</el-button>
         </el-form>
         <template v-else><div class="evidence-anchor"><strong>{{ endpointLabel(relationDraft.source) }} {{ relationDraft.directed ? '→' : '↔' }} {{ endpointLabel(relationDraft.target) }}</strong><h3>{{ relationDraft.label }} · {{ RELATION_STATUS[relationDraft.status] }}</h3><p>{{ relationDraft.description }}</p><p>{{ relationDraft.anchors.length }} 项原始依据</p><blockquote v-for="(anchor, index) in relationDraft.anchors" :key="index">{{ anchor.quote || '未填写摘录' }}<small v-if="anchor.locator">{{ anchor.locator }}</small></blockquote></div><p class="evidence-caption">确认后更新当前编辑，点击页面“保存”后写入证据链。</p></template>
@@ -135,7 +135,7 @@
           <template v-if="sheet === 'add'"><el-button @click="nodeStep ? nodeStep-- : sheet = ''">{{ nodeStep ? '上一步' : '取消' }}</el-button><el-button v-if="nodeStep < 2" type="primary" :disabled="!editable || (nodeStep === 1 && (!pendingNodes.length || pendingNodes.some(node => !node.label.trim())))" @click="nodeStep++">下一步</el-button><el-button v-else type="primary" :disabled="!editable" @click="confirmNodes">确认添加</el-button></template>
           <template v-else-if="sheet === 'relation'"><el-button @click="relationStep ? relationStep-- : sheet = ''">{{ relationStep ? '上一步' : '取消' }}</el-button><el-button v-if="relationStep < 2" type="primary" :disabled="!editable || !relationDraft.source || !relationDraft.target || !relationDraft.label?.trim()" @click="relationStep++">下一步</el-button><el-button v-else type="primary" :disabled="!editable" @click="confirmRelation">确认关系</el-button></template>
           <template v-else-if="sheet === 'node-edit'"><el-button @click="sheet = 'node'">取消</el-button><el-button type="primary" :disabled="!editable || !nodeDraft.label.trim()" @click="confirmNodeEdit">应用修改</el-button></template>
-          <template v-else-if="sheet === 'meta'"><el-button @click="$emit('export')">导出图定义</el-button><el-button v-if="editable" type="primary" :disabled="!metaDraft.title.trim()" @click="confirmMeta">应用设置</el-button><el-button v-else @click="sheet = ''">关闭</el-button></template>
+          <template v-else-if="sheet === 'meta'"><el-button v-if="!hasMessageRefs(graph)" @click="$emit('export')">导出图定义</el-button><el-button v-if="editable" type="primary" :disabled="!metaDraft.title.trim()" @click="confirmMeta">应用设置</el-button><el-button v-else @click="sheet = ''">关闭</el-button></template>
           <el-button v-else class="w-full" @click="sheet = ''">{{ returnToGraph ? '返回图谱' : '返回阅读列表' }}</el-button>
         </div>
       </template>
@@ -156,7 +156,7 @@ import MobileActionBar from '@/components/mobile/MobileActionBar.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import EvidenceEntityPicker from '@/components/evidence/EvidenceEntityPicker.vue'
 import EvidenceChainPicker from '@/components/evidence/EvidenceChainPicker.vue'
-import { CHAIN_STATUS, RELATION_STATUS, NODE_KINDS, makeEvidenceNode, plainEntityTitle, entityDetailPath } from '@/utils/evidence'
+import { CHAIN_STATUS, RELATION_STATUS, NODE_KINDS, makeEvidenceNode, plainEntityTitle, entityDetailPath, hasMessageRefs } from '@/utils/evidence'
 import { evidenceReadingSections, evidenceEndpointLabel, createEvidenceRelationDraft, evidenceMaterialRefs, commitEvidenceRelation } from './mobileEvidence'
 
 const props = defineProps({ graph: { type: Object, required: true }, rendered: { type: Object, required: true }, displayEdges: Array, selection: Object, editable: Boolean, dirty: Boolean, saving: Boolean, saveError: String, refreshing: Boolean, canUndo: Boolean, canRedo: Boolean, resolving: { type: Set, required: true }, expanded: { type: Set, required: true }, resolveErrors: Object, flowId: String, nodeTypes: Object })

@@ -15,7 +15,7 @@ from telethon import errors, types
 from csi_base_component_sdk import ComponentFailure
 from csi_base_component_sdk.collector import validate_manifest
 from csi_base_component_sdk.collector.main import run
-from csi_base_component_sdk.messaging import MessageFailure, collect_page, validate_part
+from csi_base_component_sdk.messaging import MessageFailure, collect_page, part_digest, validate_part
 from telegram import collector as tg
 
 ROOT = Path(__file__).parent
@@ -300,6 +300,304 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(service["message_type"], "service")
         self.assertNotIn("users", service)
         self.assertFalse(service["media_resources"])
+
+    def prepare_media(self, *, kinds=None):
+        """准备可断言下载次数、传输量和单位置结果的测试通道。"""
+        kinds = kinds or ["image"]
+        self.site.params.update(telegram_mode="media_backfill", media_enabled=True, media_dry_run=False,
+                                media_file_mb=1, media_total_mb=2, media_limit=10, media_retries=1)
+        self.positions = []
+        self.entries = {}
+        self.downloads = []
+        for mid, kind in enumerate(kinds, 1):
+            position = dict(handle=str(mid), message_id=str(mid), media_id=str(mid), role="attachment",
+                            type=kind, size=4 if kind != "image" else None)
+            item = self.page(mid)[0]
+            if kind == "image":
+                item.media = types.MessageMediaPhoto(photo=types.PhotoEmpty(id=mid))
+            else:
+                attrs = []
+                if kind in ("audio", "voice"):
+                    attrs = [types.DocumentAttributeAudio(duration=1, voice=kind == "voice")]
+                if kind == "video":
+                    attrs = [types.DocumentAttributeVideo(duration=1, w=4, h=3)]
+                item.media = types.MessageMediaDocument(document=types.Document(
+                    id=mid, access_hash=9876, file_reference=b"temporary", date=item.date, mime_type="audio/ogg",
+                    size=4, dc_id=2, attributes=attrs,
+                ))
+            self.entries[mid] = item
+            self.positions.append(position)
+        self.client.get_messages.side_effect = lambda chat, ids: self.entries.get(ids)
+
+        async def transfer(media, file, **kwargs):
+            """模拟两次分块回调。"""
+            file.write(b"ab")
+            file.write(b"cd")
+
+        def media(operation, **item):
+            """只允许最少的授权句柄和结果。"""
+            if operation == "candidates":
+                return dict(positions=self.positions, archived=0, stale=0, ineligible=0)
+            if operation == "resolve":
+                return {"status": "allocated", "upload_id": "once"} if "size" in item else {"status": "pending"}
+            if operation == "upload":
+                self.downloads.append(item["stream"].getvalue())
+                return {"status": "archived", "size": 4}
+            return {"status": "failed", "reason": item["reason"]}
+
+        self.client.download_media.side_effect = transfer
+        self.client.download_file.side_effect = transfer
+        self.site.media.side_effect = media
+
+    def test_media_files(self):
+        """五种类型分别绑定原消息，统计不泄露文件定位或凭据。"""
+        self.prepare_media(kinds=["image", "audio", "voice", "video", "file"])
+        self.assertEqual(self.online(), [])
+        self.assertEqual(self.downloads, [b"abcd"] * 5)
+        stats = self.site.messaging_stats
+        self.assertEqual((stats["media_archived"], stats["media_bytes"]), (5, 20))
+        for hidden in ("temporary", "access_hash", "upload_id", "media_id", "handle", "file_reference"):
+            self.assertNotIn(hidden, json.dumps(stats))
+        self.client.get_participants.assert_not_called()
+
+    def test_avatar_and_preview_only(self):
+        """头像用原会话的指定照片，预演不调用下载或消息列表。"""
+        self.prepare_media()
+        self.positions[0].update(role="avatar", message_id=None)
+        self.chat.photo = SimpleNamespace(photo_id=1, dc_id=2)
+        self.site.params["media_dry_run"] = True
+        self.online()
+        self.client.download_file.assert_not_called()
+        self.site.params["media_dry_run"] = False
+        with patch.object(tg.utils, "get_input_peer", return_value=types.InputPeerChannel(456, 2)):
+            self.online()
+        self.assertEqual(self.downloads, [b"abcd"])
+        self.client.get_messages.assert_not_called()
+        self.chat.photo.photo_id = 3
+        self.online()
+        self.assertEqual(self.site.messaging_stats["media_results"][0]["reason"], "changed")
+        self.assertEqual(len(self.downloads), 1)
+
+    def test_visible_user_avatar(self):
+        """指定用户头像只按当前可见名单和当前头像编号下载，不展开其他用户。"""
+        self.prepare_media()
+        self.positions[0].update(role="avatar", message_id=None, user_id="7")
+        self.site.params.update(media_user_ids=["7"])
+        full = SimpleNamespace(full_chat=SimpleNamespace(can_view_participants=True))
+        participant = types.ChannelParticipant(user_id=7, date=datetime.now(timezone.utc))
+        person = types.User(id=7, access_hash=987, photo=types.UserProfilePhoto(photo_id=1, dc_id=2))
+        visible = types.channels.ChannelParticipants(count=1, participants=[participant], users=[person], chats=[])
+        hidden = SimpleNamespace(full_chat=SimpleNamespace(participants_hidden=True))
+        self.client.side_effect = [full, visible, hidden, full, visible]
+        self.online()
+        self.assertEqual(self.downloads, [b"abcd"])
+        self.assertEqual(self.client.download_file.await_args.args[0].peer.user_id, 7)
+        self.online()
+        self.assertEqual(self.site.messaging_stats["media_results"][0]["reason"], "permission")
+        person.photo.photo_id = 2
+        self.online()
+        self.assertEqual(self.site.messaging_stats["media_results"][0]["reason"], "changed")
+        self.client.get_messages.assert_not_called()
+        self.client.download_file.assert_awaited_once()
+
+    def test_media_rejections(self):
+        """保护、过期、身份错位和已知大小超限不发起下载。"""
+        self.prepare_media(kinds=["image"] * 6)
+        self.entries[1].noforwards = True
+        self.entries[2].media.ttl_seconds = 5
+        self.entries[3].media.photo.id = 22
+        self.entries[4].peer_id = types.PeerChannel(500)
+        self.entries.pop(5)
+        self.positions[-1]["size"] = 3 * 1048576
+        self.online()
+        self.assertEqual([p["reason"] for p in self.site.messaging_stats["media_results"]],
+                         ["protected", "temporary", "changed", "changed", "removed", "oversize"])
+        self.client.download_media.assert_not_called()
+
+    def test_media_network_and_budget(self):
+        """失效后重查同一位置，未知长度和每次重试均受实际预算约束。"""
+        self.prepare_media(kinds=["image", "image"])
+        attempts = []
+
+        async def interrupted(media, file):
+            """首轮引用失效，之后分块读取到总量边界。"""
+            attempts.append(1)
+            file.write(b"x" * 1048576)
+            if len(attempts) == 1:
+                raise errors.FileReferenceExpiredError(None)
+
+        self.client.download_media.side_effect = interrupted
+        self.online()
+        self.assertEqual(len(self.downloads), 1)
+        self.assertEqual(self.site.messaging_stats["media_retries"], 1)
+        self.assertEqual(self.site.messaging_stats["media_bytes"], 2097152)
+        self.assertEqual(self.site.messaging_stats["media_results"][-1]["reason"], "budget")
+        self.assertEqual(self.client.get_messages.await_count, 2)
+        self.prepare_media()
+        self.client.download_media.side_effect = lambda media, file: file.write(b"x" * 1048577)
+        self.online()
+        self.assertEqual(self.site.messaging_stats["media_results"][0]["reason"], "oversize")
+        self.client.download_media.side_effect = OSError()
+        self.online()
+        self.assertEqual(self.site.messaging_stats["media_results"][0]["reason"], "network")
+        self.assertFalse(self.downloads)
+
+    def test_media_wait_and_cancel(self):
+        """平台限流中止后续位置，取消不上传半个文件。"""
+        self.prepare_media()
+        self.client.download_media.side_effect = errors.FloodWaitError(None, capture=22)
+        with self.assertRaises(MessageFailure):
+            self.online()
+        self.site.report_account_status.assert_called_with("limited", retry_after=22)
+        self.site.raise_if_cancelled.side_effect = ComponentFailure("已取消")
+        with self.assertRaises(ComponentFailure):
+            self.online()
+        self.assertFalse(self.downloads)
+
+    def test_media_zero_output_and_lease(self):
+        """专用文件模式只开关租约，不提交消息，不允许重放旧页或缺少文件授权。"""
+        self.prepare_media()
+        ctx = MagicMock()
+        ctx.files.operations = {"candidates", "receipts"}
+        ctx.message_batch.side_effect = [{"media": True}, {}]
+        self.site.messaging_stats["verified"] = True
+        module = SimpleNamespace(collect=lambda site: [])
+        self.assertEqual(list(collect_page(ctx, self.site, module)), [])
+        self.assertEqual([c.args[0] for c in ctx.message_batch.mock_calls], ["open", "close"])
+        ctx.message_batch.side_effect = [{"pending": [{"page": "old"}]}, {}]
+        with self.assertRaises(MessageFailure):
+            list(collect_page(ctx, self.site, module))
+        ctx.files.operations = set()
+        with self.assertRaises(MessageFailure):
+            list(collect_page(ctx, self.site, module))
+
+    def test_incremental_106_through_113(self):
+        """同一轮内新来 113 不覆盖仍未读完的 107 至 109，空页不回退。"""
+        self.client.get_messages.side_effect = [
+            self.page(106, 105, 104), self.page(112, 111, 110), self.page(109, 108, 107), self.page(113), [], None,
+        ]
+        self.assertEqual(self.read_history(), [106, 105, 104])
+        self.assertEqual(self.site.cursor["before"], 104)
+        self.site.params["telegram_mode"] = "incremental"
+        self.site.cursor = {"low": 106}
+        self.assertEqual(self.read_history(), [112, 111, 110])
+        self.assertEqual(self.site.cursor, {"low": 106, "high": 112, "before": 110, "done": False})
+        self.assertEqual(self.read_history(), [109, 108, 107])
+        self.assertEqual(self.site.cursor, {"low": 112})
+        self.assertEqual(self.read_history(), [113])
+        self.assertEqual(self.read_history(), [])
+        self.assertEqual(self.site.cursor, {"low": 113})
+        with self.assertRaises(MessageFailure):
+            self.read_history()
+        self.assertEqual(self.site.cursor, {"low": 113})
+
+    def test_recheck_only_frozen_ids(self):
+        """独立复查只读已分配列表，空项不转为删除命令，混入其他消息则中止。"""
+        self.site.params.update(telegram_mode="recheck")
+        self.site.selection = [106, 104, 102]
+        self.client.return_value = SimpleNamespace(full_chat=SimpleNamespace())
+        self.client.get_messages.return_value = [*self.page(106), None, types.MessageEmpty(id=102, peer_id=types.PeerChannel(456))]
+        meta, item = self.online()
+        self.assertEqual(meta["payload"]["record_type"], "conversation")
+        self.assertEqual(item["payload"]["sequence"], 106)
+        self.assertEqual(self.site.next_cursor, {"checked": 3})
+        self.assertEqual(self.site.messaging_stats["gaps"], 2)
+        self.assertEqual(self.client.get_messages.call_args.kwargs["ids"], [106, 104, 102])
+        self.client.get_messages.return_value = self.page(107)
+        with self.assertRaises(MessageFailure):
+            self.online()
+        self.site.selection = []
+        self.client.get_messages.reset_mock()
+        self.assertEqual(len(self.online()), 1)
+        self.client.get_messages.assert_not_called()
+
+    def test_pins_migration_and_guest_identity(self):
+        """核对多条置顶与迁移线索，不将简介或频道署名当成公告或个人。"""
+        self.site.params.update(telegram_mode="refresh", refresh_pins=True)
+        self.client.return_value = SimpleNamespace(full_chat=SimpleNamespace(
+            about="群简介", migrated_from_chat_id=77, linked_chat_id=88, participants_count=0, pinned_msg_id=12))
+        self.client.get_messages.return_value = self.page(12, 4)
+        meta = self.online()[0]["payload"]
+        self.assertIsInstance(self.client.get_messages.call_args.kwargs["filter"], types.InputMessagesFilterPinned)
+        self.assertEqual(meta["pinned_message_ids"], [f"telegram:{CHAT}:12", f"telegram:{CHAT}:4"])
+        self.assertEqual(meta["member_count"], 0)
+        self.assertEqual(meta["migrated_from_conversation_id"], "-77")
+        self.assertEqual(meta["linked_conversation_id"], "-1000000000088")
+        self.assertNotIn("announcement", meta)
+        chat = SimpleNamespace(_="Chat", id=77, title="旧群", migrated_to=types.InputChannel(456, 123))
+        self.assertEqual(tg._conversation(chat, None, self.sample["observed"])["migrated_to_conversation_id"], CHAT)
+        post, = self.page(15)
+        post.post_author = "署名"
+        post.reply_to = types.MessageReplyHeader(reply_to_msg_id=12, forum_topic=True)
+        people = {}
+        row = tg._message(post, meta, people, self.sample["observed"])
+        self.assertEqual((row["thread_id"], row["sender_type"], people), ("12", "channel", {}))
+
+    def test_restricted_and_participant_evidence(self):
+        """隐藏和拒绝读取不会触发站点访问丢失，禁言、退群和无依据对象分开处理。"""
+        self.site.params.update(telegram_mode="members", member_filter="all")
+        self.client.side_effect = [
+            SimpleNamespace(full_chat=SimpleNamespace(participants_hidden=True)), errors.ChatAdminRequiredError(None),
+        ]
+        for reason in ("hidden", "permission"):
+            self.assertEqual(len(self.online()), 1)
+            self.assertEqual(self.site.next_cursor["coverage"], "restricted")
+            self.assertEqual(self.site.next_cursor["reason"], reason)
+        self.assertEqual(self.client.await_count, 2)
+        self.assertNotIn("denied", [c.args[0] for c in self.site.report_account_status.call_args_list])
+        observed = self.sample["observed"]
+        member = SimpleNamespace(_="ChannelParticipantBanned", peer=types.PeerUser(7),
+                                 banned_rights=SimpleNamespace(view_messages=False))
+        self.assertEqual(tg._member(member, self.meta, observed)["role"], "restricted")
+        member.banned_rights.view_messages = True
+        self.assertEqual(tg._member(member, self.meta, observed)["status"], "banned")
+        self.assertIsNone(tg._member(SimpleNamespace(user_id=7), self.meta, observed))
+
+    def test_account_facts_are_distinguished(self):
+        """风控、验证码和明确代理故障逐项反馈，普通超时不触发账号告警。"""
+        self.site.params.update(telegram_mode="verify")
+        for exc, status in [
+            (errors.FrozenMethodInvalidError(None), "risk"),
+            (errors.RPCError(None, "RECAPTCHA_CHECK_request__synthetic"), "captcha"),
+            (ConnectionError(111, "Could not connect to proxy 127.0.0.1:7890 [拒绝]"), "proxy"),
+            (TimeoutError(), None),
+        ]:
+            self.client.get_me.side_effect = exc
+            self.site.report_account_status.reset_mock()
+            with self.assertRaises(MessageFailure):
+                self.online()
+            if status:
+                self.site.report_account_status.assert_called_once_with(status)
+            else:
+                self.site.report_account_status.assert_not_called()
+        self.client.get_me.side_effect = None
+        self.site.report_account_status.side_effect = RuntimeError("模拟反馈请求失败")
+        self.assertEqual(self.online(), [])
+        self.assertTrue(self.site.messaging_stats["feedback_failed"])
+
+    def test_withdrawn_and_sealed_pages(self):
+        """撤回项不能再次投递，封口后重放空页也不访问站点。"""
+        self.site.offline = True
+        self.site._samples = self.sample
+        rows = list(tg.collect(self.site))[:2]
+        rows[1]["part_key"] = "message:" + rows[1]["payload"]["source_id"]
+        self.site.offline = False
+        self.site.messaging_stats["verified"] = True
+        self.site.params.update(telegram_mode="recheck")
+        self.site.next_cursor = {"checked": 1}
+        ctx = MagicMock()
+        ctx.message_batch.side_effect = [{"revision": 0, "selection": [106]},
+                                         {"page": "a"*64, "suppressed": [part_digest(rows[1])]}, {}, {"pending": []}, {}]
+        module = MagicMock()
+        module.collect.return_value = rows
+        result = list(collect_page(ctx, self.site, module))
+        self.assertEqual(self.site.selection, [106])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["payload"]["record_type"], "conversation")
+        self.assertEqual(self.site.messaging_stats["withheld"], 1)
+        self.assertEqual(list(collect_page(ctx, self.site, module)), [])
+        module.collect.assert_called_once()
+        self.site.get_credentials.assert_not_called()
 
     def test_replay_without_network(self):
         """未确认项重放使用同一事件键，不重复请求平台。"""

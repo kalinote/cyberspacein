@@ -481,6 +481,8 @@ def main():
                         profile[cid] = release
                 if cid == "collector_bearblog":
                     bearblog = json.loads((code / "manifest.json").read_bytes())
+                if cid == "collector_telegram":
+                    telegram = release
             current = "在线采集设置和队列"
             env = collector_environment(root, True)
             current = "导出目录"
@@ -510,10 +512,16 @@ def main():
                 parser.error("HTML 分析和媒体处理制品必须使用同一套归档分工")
             if unified and "cover" not in layer_signatures({"entity_type": "article", "cover_image": ""}):
                 parser.error("当前 SDK 缺少独立封面登记能力")
+            media = tuple(map(int, telegram["version"].split("."))) >= (1, 0, 2)
+            if media and (telegram["environment"] not in environments
+                          or not callable(getattr(FileChannel, "telegram", None))
+                          or not callable(getattr(BackendClient, "upload_media", None))):
+                parser.error("Telegram 站点与 SDK 私有媒体能力不匹配")
             print(json.dumps({
                 "protocol": PROTOCOL, "environment": environments.pop(), "binding": storage.pop(),
                 "components": {k: v["sha256"] for k, v in profile.items()},
                 **({"media_layers": ["attachments", "collected_html", "cover"]} if unified else {}),
+                **({"telegram_media": telegram["sha256"]} if media else {}),
             }, sort_keys=True))
             raise SystemExit(0)
         print("18 个生产制品、绑定、采集设置和导出目录检查通过，未连接业务队列")

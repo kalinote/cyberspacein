@@ -28,6 +28,28 @@ def channel(exchange, *, mode="required", check=None, **options):
     }, attempt=2, exchange=exchange, check=check or Mock())
 
 
+def test_private_media_single_write():
+    """丢失写入响应只查回执。普通、旧版本和预演通道不能上传。"""
+    from io import BytesIO
+
+    exchange = Mock(return_value={"items": [{"position": 0, "status": "archived"}]})
+    upload = Mock(side_effect=requests.Timeout)
+    cfg = {"protocol": PROTOCOL, "mode": "required", "storage_aliases": ["private"],
+           "operations": ["candidates", "receipts"], "max_items": 1}
+    for disabled in (FileChannel(), channel(exchange), FileChannel(cfg, attempt=1, exchange=exchange, check=Mock())):
+        with pytest.raises(FileProtocolError):
+            disabled.telegram("upload", stream=BytesIO(b"test"), handle="h", upload_id="u")
+    cfg["operations"].extend(["resolve", "register", "upload", "status"])
+    with pytest.raises(FileProtocolError):
+        FileChannel(cfg, attempt=1, exchange=exchange, check=Mock())
+    files = FileChannel(cfg, attempt=1, exchange=exchange, check=Mock(), upload=upload)
+    body = BytesIO(b"test")
+    assert files.telegram("upload", stream=body, handle="h", upload_id="u")["status"] == "archived"
+    upload.assert_called_once_with("h", "u", body)
+    assert exchange.call_args.args[0] == "register"
+    assert exchange.call_args.args[1]["items"] == [{"handle": "h"}]
+
+
 def test_no_credentials_or_storage_fallback():
     """旧图禁用，来源权限与存储绑定不允许由调用方自行扩展。"""
     disabled = FileChannel()

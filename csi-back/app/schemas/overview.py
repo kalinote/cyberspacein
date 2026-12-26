@@ -12,6 +12,8 @@ class OverviewTimeUnitEnum(str, Enum):
 
 
 class OverviewPlatformCountSchema(BaseModel):
+    group_count: int = 0
+    channel_count: int = 0
     platform: str = Field(description="平台标识")
     doc_count: int = Field(description="文档数量")
 
@@ -22,6 +24,9 @@ class OverviewPlatformStatusSchema(BaseModel):
 
 
 class OverviewSummaryStatusSchema(BaseModel):
+    message_count: int = 0
+    group_count: int = 0
+    channel_count: int = 0
     total_doc_count: int = Field(description="数据总量")
     today_crawl_count: int = Field(description="今日采集量（crawled_at 落在当日的文档数）")
     today_new_count: int = Field(description="今日新增量（内容时间落在当日的文档数）")
@@ -32,6 +37,7 @@ class OverviewSummaryStatusSchema(BaseModel):
 
 
 class OverviewLatestIntelligenceItemSchema(BaseModel):
+    conversation_id: str | None = None
     uuid: str = Field(description="情报记录 UUID")
     entity_type: str = Field(description="实体类型")
     title: str = Field(description="标题")

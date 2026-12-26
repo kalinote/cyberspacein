@@ -61,14 +61,17 @@
               <el-tag v-if="result.nsfw" type="danger" size="small">NSFW</el-tag>
               <el-tag v-if="result.is_highlighted" type="warning" size="small">重点</el-tag>
             </div>
-            <router-link v-if="getDetailRoute(result.entity_type, result.uuid, result)" :to="getDetailRoute(result.entity_type, result.uuid, result)" class="mobile-result-body">
-              <h2 class="search-highlight" v-html="sanitizeHtml(result.title || '无标题')"></h2>
-              <p class="search-highlight" v-html="sanitizeHtml(truncateContent(result.clean_content, 140)) || '暂无正文摘要'"></p>
-            </router-link>
-            <div v-else class="mobile-result-body">
-              <h2 class="search-highlight" v-html="sanitizeHtml(result.title || '无标题')"></h2>
-              <p class="search-highlight" v-html="sanitizeHtml(truncateContent(result.clean_content, 140)) || '暂无正文摘要'"></p>
-            </div>
+            <component :is="getDetailRoute(result.entity_type, result.uuid, result) ? 'router-link' : 'div'"
+              :to="getDetailRoute(result.entity_type, result.uuid, result) || undefined" class="mobile-result-body">
+              <template v-if="result.entity_type === 'message'">
+                <h2>{{ plainExcerpt(result.title, 160) || '无标题' }}</h2>
+                <p>{{ plainExcerpt(result.clean_content, 140) || '暂无正文摘要' }}</p>
+              </template>
+              <template v-else>
+                <h2 class="search-highlight" v-html="sanitizeHtml(result.title || '无标题')"></h2>
+                <p class="search-highlight" v-html="sanitizeHtml(truncateContent(result.clean_content, 140)) || '暂无正文摘要'"></p>
+              </template>
+            </component>
             <div class="mobile-result-meta">
               <span>{{ result.platform || '未知来源' }}<template v-if="result.author_name"> · {{ result.author_name }}</template></span>
               <time>{{ formatDateTime(result.update_at) }}</time>
@@ -105,6 +108,14 @@
                 :value="option.value">{{ option.label }}</el-checkbox-button>
             </el-checkbox-group>
           </fieldset>
+          <fieldset v-if="canReadMessages && mobileFilterDraft.entityType?.some(v => ['conversation','message'].includes(v))">
+            <legend>会话公开范围</legend>
+            <el-radio-group v-model="mobileFilterDraft.conversationVisibility">
+              <el-radio-button value="">不限</el-radio-button>
+              <el-radio-button value="public">公开</el-radio-button>
+              <el-radio-button value="private">非公开</el-radio-button>
+            </el-radio-group>
+          </fieldset>
           <fieldset v-if="!safeMode">
             <legend>NSFW 内容</legend>
             <el-radio-group v-model="mobileFilterDraft.nsfw">
@@ -123,7 +134,7 @@
           </fieldset>
         </div>
         <template #footer>
-          <el-button @click="mobileFilterDraft = { ...mobileFilterDraft, timeRange: 'all', entityType: [], nsfw: 1, aigc: 1 }">重置</el-button>
+          <el-button @click="mobileFilterDraft = { ...mobileFilterDraft, timeRange: 'all', entityType: [], conversationVisibility: '', nsfw: 1, aigc: 1 }">重置</el-button>
           <el-button type="primary" :loading="loading" :disabled="!canSearch" @click="applyFilters">应用筛选</el-button>
         </template>
       </MobileSheet>
@@ -177,14 +188,14 @@
         <div class="max-w-4xl mx-auto bg-white rounded-2xl shadow-lg border border-gray-200 p-6 md:p-8">
           <div class="flex flex-col md:flex-row gap-4 mb-6">
             <div class="flex-1">
-              <el-input v-model="searchQuery" placeholder="输入关键词、短语或自然语言描述..." @keyup.enter="performSearch" size="large"
+              <el-input v-model="searchQuery" placeholder="输入关键词、短语或自然语言描述..." @keyup.enter="handleSearchFromResults" size="large"
                 clearable>
                 <template #prefix>
                   <Icon icon="mdi:magnify" class="text-xl" />
                 </template>
               </el-input>
             </div>
-            <el-button type="primary" size="large" @click="performSearch" class="px-8">
+            <el-button type="primary" size="large" @click="handleSearchFromResults" class="px-8">
               <template #icon>
                 <Icon icon="mdi:magnify" />
               </template>
@@ -272,6 +283,12 @@
                       <label :for="`cat-${index}`" class="ml-2 text-gray-700">{{ option.label }}</label>
                     </div>
                   </div>
+                  <label v-if="hasMessageRole" class="block mt-4 text-sm text-gray-600">
+                    会话公开范围
+                    <select v-model="conversationVisibility" class="block w-full mt-1 p-2 rounded border border-gray-200 bg-white">
+                      <option value="">不限</option><option value="public">公开</option><option value="private">非公开</option>
+                    </select>
+                  </label>
                 </div>
 
                 <div class="bg-white rounded-xl p-5 shadow-sm border border-gray-200">
@@ -454,8 +471,8 @@
                 <span class="text-sm text-gray-500 shrink-0">{{ formatDateTime(result.update_at) }}</span>
               </div>
               <router-link v-if="result.entity_type === 'message' && canReadMessages" :to="getDetailRoute(result.entity_type, result.uuid, result)" class="block mb-3 hover:text-blue-600">
-                <h3 class="text-lg font-bold search-highlight" v-html="sanitizeHtml(result.title)"></h3>
-                <p class="text-gray-600 mt-2 break-words" v-html="sanitizeHtml(result.clean_content)"></p>
+                <h3 class="text-lg font-bold break-words">{{ plainExcerpt(result.title, 240) }}</h3>
+                <p class="text-gray-600 mt-2 break-words">{{ plainExcerpt(result.clean_content, 200) }}</p>
               </router-link>
               <h3 v-else class="text-lg font-bold text-gray-900 mb-3 search-highlight" v-html="sanitizeHtml(result.title)"></h3>
               <p v-if="result.entity_type !== 'message'" class="text-gray-600 mb-4 search-highlight" v-html="sanitizeHtml(truncateContent(result.clean_content, 200)) || '暂无分析内容'"></p>
@@ -625,7 +642,7 @@
 
 <script setup>
 import AddToEvidenceButton from '@/components/evidence/AddToEvidenceButton.vue'
-import { ref, computed, watch, onMounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute, onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Icon } from '@iconify/vue'
@@ -633,9 +650,11 @@ import Header from '@/components/Header.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileKnowledgeNav from '@/components/mobile/MobileKnowledgeNav.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
-import { messageKindLabel } from '@/utils/message'
+import { messageKindLabel, searchCategories } from '@/utils/message'
 import { searchApi } from '@/api/search'
+import { messageApi } from '@/api/message'
 import { safeMode } from '@/stores/safeMode'
+import { plainExcerpt } from '@/components/target/targetContent'
 import { highlightApi } from '@/api/highlight'
 import { PERM } from '@/utils/permissions'
 import { hasPerm, hasAny, noPerm, guardPermission } from '@/utils/permissionKit'
@@ -653,6 +672,10 @@ const timeRange = ref('all')
 const categories = ref([])
 const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文', conversation: '群组与频道', message: '消息' }
 const canReadMessages = computed(() => hasPerm(PERM.operations.content.message.read))
+const conversationVisibility = ref('')
+const hasMessageRole = computed(() => canReadMessages.value && categories.value.some(v => ['conversation','message'].includes(v)))
+const visibleScope = computed(() => hasMessageRole.value ? conversationVisibility.value : '')
+const scopeNames = { public: '公开会话', private: '非公开会话' }
 const sources = ref([])
 const priorities = ref([])
 const sortBy = ref('relevance')
@@ -671,12 +694,23 @@ const searchError = ref(false)
 let initializedRouteQuery = null
 let searchRequestId = 0
 let resettingPage = false
+let snapshot = '', searchScope = '', rangeBounds = null, returnOffset = null
 
-const mobileFilterCount = computed(() => Number(timeRange.value !== 'all') + categories.value.length
+/** """筛选条件或授权发生变化时释放原快照，时间范围在同一次翻页中固定。""" */
+function discardSnapshot() {
+  if (snapshot) messageApi.closeSnapshot(snapshot)
+  snapshot = ''
+  rangeBounds = null
+  searchScope = ''
+}
+onBeforeUnmount(discardSnapshot)
+
+const mobileFilterCount = computed(() => Number(timeRange.value !== 'all') + categories.value.length + Number(!!visibleScope.value)
   + Number(!safeMode.value && nsfwFilter.value !== 1) + Number(aigcFilter.value !== 1))
 const mobileFilterSummary = computed(() => [
   timeRange.value !== 'all' ? filterOptions.timeRange.find(option => option.value === timeRange.value)?.label : '',
   ...categories.value.map(category => entityTypeLabels[category] || category),
+  scopeNames[visibleScope.value],
   !safeMode.value && nsfwFilter.value !== 1 ? formatNsfwTooltip(nsfwFilter.value) : '',
   aigcFilter.value !== 1 ? formatAigcTooltip(aigcFilter.value) : ''
 ].filter(Boolean).join(' · '))
@@ -750,6 +784,7 @@ function getCurrentRules() {
   return {
     timeRange: timeRange.value,
     entityType: [...categories.value],
+    conversationVisibility: visibleScope.value,
     sources: [...sources.value],
     priorities: [...priorities.value],
     nsfw: safeMode.value ? 0 : nsfwFilter.value,
@@ -765,6 +800,7 @@ function openSaveTemplateDialog() {
   const descText = Rules2Text({
     timeRange: rule.timeRange,
     categories: rule.entityType,
+    conversationVisibility: rule.conversationVisibility,
     sources: rule.sources,
     priorities: rule.priorities,
     nsfw: rule.nsfw,
@@ -945,7 +981,9 @@ const messageSummary = computed(() => {
   ]
 })
 
-watch(safeMode, () => {
+watch([safeMode, canReadMessages, canSearch], () => {
+  discardSnapshot()
+  categories.value = categories.value.filter(value => visibleCategories.value.some(item => item.value === value))
   // 先清除旧卡片和操作面板，再请求当前模式下的第一页。
   ++searchRequestId
   searchResults.value = []
@@ -954,13 +992,14 @@ watch(safeMode, () => {
   mobileSelectedResult.value = null
   mobileResultActionsVisible.value = false
   mobileFiltersVisible.value = false
-  if (hasSearched.value && canSearch.value) performSearch({ resetPage: true })
+  if (hasSearched.value && canSearch.value && returnOffset == null) performSearch({ resetPage: true })
 })
 
 const filterRulesText = computed(() => {
   const rule = {
     timeRange: timeRange.value,
     categories: categories.value,
+    conversationVisibility: visibleScope.value,
     sources: sources.value,
     priorities: priorities.value,
     nsfw: nsfwFilter.value,
@@ -983,13 +1022,23 @@ watch(currentPage, () => {
 }, { flush: 'sync' })
 
 watch(
-  [() => route.name, () => route.query.q, () => route.query.latest],
+  [() => route.name, () => route.query.q, () => route.query.latest, () => route.query.platform, () => route.query.role],
   ([name, query, latest], [previousName, , previousLatest]) => {
     if (name !== 'search') return
     const isHistoryReturn = Boolean(window.history.state?.forward)
-    // 历史返回沿用缓存；从其他页面主动提交相同关键词仍发起新检索。
+    const offset = returnOffset
+    returnOffset = null
+    // 返回时只持有查询条件和位置，按现有权限重新取页。
+    if (offset != null && isHistoryReturn && canSearch.value) {
+      performSearch({ offset })
+      return
+    }
     if (query && (query !== initializedRouteQuery || (previousName !== 'search' && !isHistoryReturn))) {
       initSearchFromQuery()
+    } else if (!query && route.query.platform === 'Telegram') {
+      initSearchFromQuery()
+    } else if (offset != null && canSearch.value && !query && !latest) {
+      performSearch({ resetPage:true })
     } else if (!query && latest === '1' && (
       previousName === 'home' || (previousName === 'search' && latest !== previousLatest)
     )) {
@@ -1003,6 +1052,13 @@ onBeforeRouteLeave(() => {
   mobileFiltersVisible.value = false
   mobileTemplatesVisible.value = false
   mobileResultActionsVisible.value = false
+  mobileSelectedResult.value = null
+  if (searchScope) {
+    returnOffset = window.scrollY
+    ++searchRequestId
+    loading.value = false
+    searchResults.value = []
+  }
 })
 function truncateContent(content, maxLength) {
       if (!content) return ''
@@ -1108,6 +1164,7 @@ function truncateContent(content, maxLength) {
         conditions.push(categoryLabels.join(', '))
       }
 
+      if (scopeNames[rule.conversationVisibility]) conditions.push(scopeNames[rule.conversationVisibility])
       if (rule.sources && rule.sources.length > 0) {
         const sourceLabels = rule.sources.map(src => {
           const option = filterOptions.sources.find(opt => opt.value === src)
@@ -1190,7 +1247,9 @@ function truncateContent(content, maxLength) {
       searchError.value = false
       try {
         loading.value = true
-        const { start_at, end_at } = getTimeRangeBounds()
+        const key = JSON.stringify([searchQuery.value, getCurrentRules(), pageSize.value, canReadMessages.value])
+        if (options.resetPage || key !== searchScope) discardSnapshot()
+        const { start_at, end_at } = rangeBounds || getTimeRangeBounds()
         const params = {
           page: currentPage.value,
           page_size: pageSize.value,
@@ -1215,17 +1274,28 @@ function truncateContent(content, maxLength) {
         if (start_at) params.start_at = start_at
         if (end_at) params.end_at = end_at
 
-        const selected = categories.value.length ? categories.value : (canReadMessages.value
-          ? Object.keys(entityTypeLabels) : [])
-        const roles = selected.filter(v => v === 'message' || v === 'conversation')
-        if (roles.length) params.message_records = roles
-        if (selected.length) params.entity_type = [...new Set(selected.map(v => v === 'conversation' ? 'message' : v))]
+        const scope = searchCategories(categories.value, canReadMessages.value)
+        if (!scope) {
+          searchResults.value = []
+          totalResults.value = 0
+          return
+        }
+        Object.assign(params, scope)
 
+        if (params.message_records) {
+          if (visibleScope.value) params.conversation_visibility = visibleScope.value
+          searchScope = key
+          rangeBounds = { start_at, end_at }
+          params.snapshot = snapshot || 'start'
+        }
         const response = await searchApi.searchEntity(params)
-        // 快速切换条件时，只接收最后一次检索，避免旧响应覆盖当前结果。
-        if (requestId !== searchRequestId) return
+        if (requestId !== searchRequestId) {
+          if (response.data?.snapshot && params.snapshot === 'start') messageApi.closeSnapshot(response.data.snapshot)
+          return
+        }
 
         if (response.code === 0 && response.data) {
+          snapshot = response.data.snapshot || ''
           searchResults.value = (response.data.items || []).map(item => {
             if (item.entity_type !== 'message') return item
             const label = { group: '普通群', supergroup: '超级群', channel: '频道' }[item.section] || '会话'
@@ -1243,6 +1313,10 @@ function truncateContent(content, maxLength) {
           }
           nextTick(() => {
             if (route.name !== 'search') return
+            if (options.offset != null) {
+              window.scrollTo({ top: options.offset, behavior: 'instant' })
+              return
+            }
             if (isMobile.value) {
               window.scrollTo({ top: 0, behavior: 'instant' })
               return
@@ -1266,7 +1340,12 @@ function truncateContent(content, maxLength) {
         }
       } catch (error) {
         if (requestId !== searchRequestId) return
-        ElMessage.error('搜索失败，请稍后重试')
+        if (!options.reopened && snapshot && error.response?.data?.data?.reason === 'snapshot_expired') {
+          discardSnapshot()
+          return performSearch({ ...options, reopened:true })
+        }
+        discardSnapshot()
+        ElMessage.error(error.message || '搜索失败，请稍后重试')
         searchError.value = true
         searchResults.value = []
         totalResults.value = 0
@@ -1294,13 +1373,21 @@ function truncateContent(content, maxLength) {
         searchResults.value = []
         totalResults.value = 0
         currentPage.value = 1
-        performSearch()
+        performSearch({ resetPage:true })
+      } else if (route.query.platform === 'Telegram' && canReadMessages.value) {
+        searchQuery.value = ''
+        resetFilters()
+        categories.value = route.query.role === 'conversation' ? ['conversation'] :
+          route.query.role === 'message' ? ['message'] : ['conversation','message']
+        sortBy.value = 'time'
+        performSearch({ resetPage:true })
       }
     }
 
     function resetFilters() {
       timeRange.value = 'all'
       categories.value = []
+      conversationVisibility.value = ''
       sources.value = []
       priorities.value = []
     }
@@ -1311,6 +1398,7 @@ function truncateContent(content, maxLength) {
         const draft = mobileFilterDraft.value
         timeRange.value = draft.timeRange
         categories.value = [...draft.entityType]
+        conversationVisibility.value = draft.conversationVisibility || ''
         if (!safeMode.value) nsfwFilter.value = draft.nsfw
         aigcFilter.value = draft.aigc
         mobileFiltersVisible.value = false
@@ -1335,11 +1423,17 @@ function truncateContent(content, maxLength) {
 
         const entityTypes = rules.entityType ?? rules.entity_type ?? rules.categories
         if (entityTypes && Array.isArray(entityTypes)) {
-          categories.value = [...entityTypes]
+          const allowed = entityTypes.filter(v => visibleCategories.value.some(item => item.value === v))
+          if (entityTypes.length && !allowed.length) {
+            ElMessage.warning('当前无权检索此模板中的内容类型')
+            return
+          }
+          categories.value = allowed
         } else {
           categories.value = []
         }
 
+        conversationVisibility.value = ['public', 'private'].includes(rules.conversationVisibility) ? rules.conversationVisibility : ''
         if (rules.sources && Array.isArray(rules.sources)) {
           sources.value = [...rules.sources]
         } else {

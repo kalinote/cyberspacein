@@ -100,8 +100,9 @@
                 class="bg-gray-50 rounded-xl p-4 border border-gray-200 hover:shadow-lg transition-all flex flex-col"
               >
                 <div class="flex flex-wrap items-center gap-1.5 mb-2">
-                  <el-tag size="small">{{ result.section }}</el-tag>
-                  <el-tag :type="getConfidenceInfo(result.confidence).type" size="small">
+                  <el-tag v-if="result.entity_type==='message'" size="small">{{ result.record_type==='conversation' ? '会话资料' : '消息' }}</el-tag>
+                  <el-tag size="small">{{ { channel:'频道', group:'群组', supergroup:'超级群' }[result.section] || result.section }}</el-tag>
+                  <el-tag v-if="result.entity_type!=='message'" :type="getConfidenceInfo(result.confidence).type" size="small">
                     {{ getConfidenceInfo(result.confidence).text }}
                   </el-tag>
                   <el-tag v-if="result.nsfw" type="danger" size="small">NSFW</el-tag>
@@ -109,11 +110,11 @@
                 </div>
                 <h3 class="text-base font-bold text-gray-900 mb-1.5 line-clamp-2">
                   <router-link v-if="entityDetailPath(result)" :to="entityDetailPath(result)" class="hover:text-blue-600 transition-colors">
-                    {{ result.title || '无标题' }}
+                    {{ plainExcerpt(result.title, 160) || '无标题' }}
                   </router-link>
-                  <span v-else>{{ result.title || '无标题' }}</span>
+                  <span v-else>{{ plainExcerpt(result.title, 160) || '无标题' }}</span>
                 </h3>
-                <p class="text-gray-600 text-sm mb-3 flex-1">{{ truncateContent(result.clean_content, 200) || '暂无分析内容' }}</p>
+                <p class="text-gray-600 text-sm mb-3 flex-1">{{ plainExcerpt(result.clean_content, 200) || '暂无分析内容' }}</p>
                 <div class="space-y-1.5 text-sm text-gray-500 mt-auto mb-3">
                   <div class="flex items-center gap-2">
                     <Icon icon="mdi:source-repository" class="text-blue-500 shrink-0" />
@@ -179,7 +180,9 @@ import { searchApi } from '@/api/search'
 import { highlightApi } from '@/api/highlight'
 import { formatDateTime as formatDateTimeUtil } from '@/utils/action/formatters'
 import MobileHighlightCard from '@/components/target/MobileHighlightCard.vue'
-import { entityDetailPath } from '@/components/target/targetContent'
+import { entityDetailPath, plainExcerpt } from '@/components/target/targetContent'
+import { searchCategories } from '@/utils/message'
+import { safeMode } from '@/stores/safeMode'
 import MobileKnowledgeNav from '@/components/mobile/MobileKnowledgeNav.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
@@ -192,12 +195,14 @@ const keywords = ref('')
 const timeRange = ref('all')
 const entityTypes = ref([])
 const sortBy = ref('time')
-const categoryOptions = [
+const canReadMessages = computed(() => hasPerm(PERM.operations.content.message.read))
+const categoryOptions = computed(() => [
   { value: 'forum', label: '论坛' },
   { value: 'post', label: '贴文' },
-  { value: 'article', label: '文章' }
-]
-const mobileCategories = [{ value: '', label: '全部' }, ...categoryOptions]
+  { value: 'article', label: '文章' },
+  ...(canReadMessages.value ? [{ value:'conversation', label:'群组与频道' }, { value:'message', label:'消息' }] : [])
+])
+const mobileCategories = computed(() => [{ value: '', label: '全部' }, ...categoryOptions.value])
 const timeOptions = [{ value: 'all', label: '全部时间' }, { value: '24h', label: '最近24小时' }, { value: '7d', label: '最近7天' }, { value: '30d', label: '最近30天' }]
 const sortOptions = [{ value: 'time', label: '原文编辑时间' }, { value: 'publish_at', label: '发布时间' }, { value: 'crawled_at', label: '采集时间' }, { value: 'relevance', label: '相关性' }]
 const { isMobile } = useMobileViewport()
@@ -220,15 +225,6 @@ let needsReload = true
 
 function formatDateTime(val) {
   return formatDateTimeUtil(val) || '—'
-}
-
-function truncateContent(content, maxLength) {
-  if (!content) return ''
-  const tempDiv = document.createElement('div')
-  tempDiv.innerHTML = content
-  const text = (tempDiv.textContent || tempDiv.innerText || '').trim()
-  if (text.length <= maxLength) return text
-  return text.slice(0, maxLength) + '...'
 }
 
 function getConfidenceInfo(confidence) {
@@ -309,7 +305,13 @@ async function loadData() {
     if (filters.keywords) params.keywords = filters.keywords
     if (start_at) params.start_at = start_at
     if (end_at) params.end_at = end_at
-    if (filters.entityTypes.length) params.entity_type = [...filters.entityTypes]
+    const scope = searchCategories(filters.entityTypes, canReadMessages.value)
+    if (!scope) {
+      items.value = []
+      total.value = 0
+      return
+    }
+    Object.assign(params, scope)
     const response = await searchApi.searchEntity(params)
     if (!active || sequence !== requestSequence) return
     if (response?.code !== 0 || !response.data) throw new Error('重点资料加载失败')
@@ -334,7 +336,7 @@ async function loadData() {
  */
 async function cancelHighlight(result) {
   const entityType = String(result.entity_type || '').toLowerCase()
-  if (!active || result._highlightLoading || !['article', 'forum', 'post'].includes(entityType) || !result.uuid || !hasAll([PERM.pages.target.highlights.access, PERM.operations.target.highlight.update])) return
+  if (!active || result._highlightLoading || !['article', 'forum', 'post', 'message'].includes(entityType) || !result.uuid || !hasAll([PERM.pages.target.highlights.access, PERM.operations.target.highlight.update])) return
   result._highlightLoading = true
   try {
     const res = await highlightApi.setHighlight(entityType, result.uuid, { is_highlighted: false })
@@ -358,14 +360,20 @@ async function cancelHighlight(result) {
 }
 
 watch(currentPage, loadData, { flush: 'sync' })
-watch(canSearch, () => { if (active) loadData() })
+watch([canSearch, canReadMessages, safeMode], () => {
+  items.value = []
+  total.value = 0
+  if (active) loadData()
+})
 onMounted(loadData)
 onActivated(() => { active = true; if (needsReload && !loading.value) return loadData() })
 onBeforeRouteLeave(() => { mobileFiltersVisible.value = false })
 onDeactivated(() => {
   mobileFiltersVisible.value = false
   active = false
-  needsReload = needsReload || loading.value
+  const hasMessages = items.value.some(item => item.entity_type === 'message')
+  needsReload = needsReload || loading.value || hasMessages
+  if (hasMessages) items.value = []
   requestSequence++
   loading.value = false
 })
@@ -382,8 +390,8 @@ onBeforeUnmount(() => { active = false; requestSequence++ })
 .mobile-highlights__search .el-input { min-width: 0; }
 .mobile-highlights__search :deep(.el-input__wrapper), .mobile-highlights__search .el-button { min-height: 44px; }
 .mobile-highlights__controls { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
-.mobile-highlights__types { flex: 1; min-width: 0; display: flex; gap: 4px; }
-.mobile-highlights__types button { flex: 1; min-height: 44px; padding: 0 8px; border-radius: 9px; color: #64748b; font-size: 13px; }
+.mobile-highlights__types { flex:1; min-width:0; display:flex; gap:4px; overflow-x:auto; scrollbar-width:none }
+.mobile-highlights__types button { flex:1 0 auto; white-space:nowrap; min-height: 44px; padding: 0 8px; border-radius: 9px; color: #64748b; font-size: 13px; }
 .mobile-highlights__types button.active { background: #e8f0ff; color: #2563eb; font-weight: 600; }
 .mobile-highlights__filter { display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 0 9px; color: #475569; font-size: 13px; }
 .mobile-highlights__dot { width: 5px; height: 5px; border-radius: 50%; background: #2563eb; }

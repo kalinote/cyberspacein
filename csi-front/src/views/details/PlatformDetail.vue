@@ -14,7 +14,7 @@
             :logo="getCosUrl(platformView.logo)"
             :tags="[
                 { text: platformDetail.status, type: getStatusType(platformDetail.status) },
-                { text: platformDetail.type, type: 'primary' },
+                { text: isMessage ? '消息' : platformDetail.type, type: 'primary' },
                 { text: platformDetail.netType, type: 'primary' }
             ]"
             :links="platformDetail.url ? [
@@ -30,7 +30,18 @@
             <RelatedFiles compact label="平台文件" :items="platformFiles" />
         </div>
         <!-- 统计信息卡片 -->
-        <section class="py-8 bg-white">
+        <section v-if="isMessage && platformDetail.messageStats" class="py-7 bg-white" aria-label="当前可见会话统计">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-4 gap-4">
+                <div v-for="card in chatCards" :key="card.label"
+                    class="rounded-xl p-5 border border-gray-200 flex items-center gap-4 shadow-sm">
+                    <Icon :icon="card.icon" class="text-xl text-blue-600 bg-blue-50 w-10 h-10 p-2 rounded-xl shrink-0"/>
+                    <div><p class="text-sm text-gray-500">{{ card.label }}</p>
+                        <p class="text-2xl font-bold text-gray-900">{{ card.value?.toLocaleString() ?? '—' }}</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+        <section v-else-if="platformDetail.uuid && !detailLoading && !isMessage" class="py-8 bg-white">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                 <div class="grid grid-cols-1 md:grid-cols-4 gap-6">
                     <div
@@ -145,7 +156,7 @@
                         </div>
 
                         <!-- 分类统计 -->
-                        <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+                        <div v-if="platformDetail.uuid && !isMessage" class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
                             <div class="p-6">
                                 <h2 class="text-xl font-bold text-gray-900 mb-4">
                                     数据<span class="text-blue-500">分类统计</span>
@@ -172,7 +183,17 @@
                     <!-- 右侧：详细信息 -->
                     <div class="space-y-6">
                         <!-- 操作按钮 -->
-                        <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+                        <div v-if="isMessage" class="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+                            <h3 class="text-lg font-bold text-gray-900 mb-3">会话记录</h3>
+                            <p v-if="platformDetail.messageStats?.latest" class="text-sm text-gray-600 mb-4">最新消息 · {{ formatDateTime(platformDetail.messageStats.latest) }}</p>
+                            <div v-if="canSearchMessages" class="flex flex-col gap-3">
+                                <router-link v-for="(label,role) in { conversation:'浏览群组与频道', message:'检索消息' }" :key="role"
+                                    :to="{ path:'/search', query:{ platform:platformDetail.name, role } }"
+                                    class="block text-blue-600 bg-blue-50 rounded-lg py-3 px-4">{{ label }} ›</router-link>
+                            </div>
+                            <p v-else class="text-gray-500">暂无会话检索权限</p>
+                        </div>
+                        <div v-else-if="platformDetail.uuid && !detailLoading" class="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
                             <h3 class="text-lg font-bold text-gray-900 mb-4">
                                 快速<span class="text-blue-500">操作</span>
                             </h3>
@@ -204,7 +225,7 @@
                                 <div>
                                     <p class="text-sm text-gray-500 mb-1">平台类型</p>
                                     <p class="font-medium text-gray-900">
-                                        {{ platformDetail.type }}
+                                        {{ isMessage ? '消息' : platformDetail.type }}
                                     </p>
                                 </div>
                                 <div>
@@ -269,7 +290,7 @@
         </section>
 
         <!-- 平台快照时间线 -->
-        <section class="py-12 bg-white border-b border-gray-100">
+        <section v-if="platformDetail.uuid && !detailLoading && !isMessage" class="py-12 bg-white border-b border-gray-100">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                 <h2 class="text-2xl font-bold text-gray-900 mb-10 flex items-center">
                     <Icon icon="mdi:history" class="text-blue-600 mr-2 text-2xl" />
@@ -315,7 +336,7 @@
         </section>
 
         <!-- 平台资源管理 -->
-        <section class="py-12 bg-gray-50">
+        <section v-if="platformDetail.uuid && !detailLoading && !isMessage" class="py-12 bg-gray-50">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                 <div class="flex justify-between items-center mb-8">
                     <h2 class="text-2xl font-bold text-gray-900 flex items-center space-x-2">
@@ -453,7 +474,7 @@
         </section>
 
         <!-- 关联情报 -->
-        <section class="py-12 bg-white">
+        <section v-if="!isMessage || canSearchMessages" class="py-12 bg-white">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                 <div class="mb-8 flex flex-col sm:flex-row sm:items-center justify-between">
                     <div>
@@ -466,7 +487,7 @@
                             <el-select v-model="intelligenceSortBy" placeholder="选择排序" size="default" style="width: 140px">
                                 <el-option label="相关度" value="relevance" />
                                 <el-option label="时间最新" value="time" />
-                                <el-option label="优先级最高" value="priority" />
+                                <el-option v-if="!isMessage" label="优先级最高" value="priority" />
                             </el-select>
                         </div>
                     </div>
@@ -481,9 +502,9 @@
                         class="bg-white rounded-xl shadow-sm border border-gray-200 p-6 hover:shadow-md transition-shadow">
                         <div class="flex justify-between items-start mb-4">
                             <div class="flex flex-wrap items-center gap-2">
-                                <el-tag size="small" effect="plain">{{ entityTypeLabels[result.entity_type] || result.entity_type }}</el-tag>
-                                <el-tag v-if="result.section" size="small">{{ result.section }}</el-tag>
-                                <el-tag :type="getConfidenceInfo(result.confidence).type" size="small">{{ getConfidenceInfo(result.confidence).text }}</el-tag>
+                                <el-tag size="small" effect="plain">{{ entityTypeLabels[result.record_type || result.entity_type] || result.entity_type }}</el-tag>
+                                <el-tag v-if="result.section" size="small">{{ {channel:'频道',group:'群组',supergroup:'超级群'}[result.section] || result.section }}</el-tag>
+                                <el-tag v-if="result.entity_type!=='message'" :type="getConfidenceInfo(result.confidence).type" size="small">{{ getConfidenceInfo(result.confidence).text }}</el-tag>
                                 <el-tag v-if="result.nsfw" type="danger" size="small">NSFW</el-tag>
                             </div>
                             <span class="text-sm text-gray-500 shrink-0">{{ formatDateTime(result.update_at) }}</span>
@@ -514,6 +535,7 @@
                                 <el-button
                                     type="primary" 
                                     link
+                                    v-if="!isMessage || hasPerm(PERM.operations.target.highlight.update)"
                                     @click="toggleHighlight(result)"
                                     :loading="result._highlightLoading"
                                 >
@@ -522,7 +544,7 @@
                                     </template>
                                     {{ result.is_highlighted ? '取消重点目标' : '设置重点目标' }}
                                 </el-button>
-                                <router-link v-if="getDetailRoute(result.entity_type, result.uuid)" :to="getDetailRoute(result.entity_type, result.uuid)" class="text-blue-600 hover:text-blue-800 flex items-center">
+                                <router-link v-if="getDetailRoute(result.entity_type, result.uuid, result)" :to="getDetailRoute(result.entity_type, result.uuid, result)" class="text-blue-600 hover:text-blue-800 flex items-center">
                                     查看详情
                                     <Icon icon="mdi:arrow-right" class="ml-1" />
                                 </router-link>
@@ -572,6 +594,9 @@ import { useMobileViewport } from '@/composables/useMobileViewport';
 import { PERM } from '@/utils/permissions';
 import { hasPerm } from '@/utils/permissionKit';
 import { sanitizeHtml } from '@/utils/markdown';
+import { entityDetailPath } from '@/components/target/targetContent'
+import { safeMode } from '@/stores/safeMode'
+import { messageApi } from '@/api/message'
 
 defineOptions({ name: "PlatformDetail" });
 
@@ -612,6 +637,18 @@ const platformView = computed(() => {
     const value = platformDetail.value
     return { ...value, logo: logoMap.value.bind(value.uuid, 'logo', 'logo', value.logo) }
 })
+const isMessage = computed(() => platformDetail.value.type === 'message')
+const canSearchMessages = computed(() => hasPerm(PERM.operations.search.entity.execute) && hasPerm(PERM.operations.content.message.read))
+const chatCards = computed(() => {
+    const stats = platformDetail.value.messageStats || {}
+    return [
+        { label:'可见消息', value:stats.messages, icon:'mdi:message-text-outline' },
+        { label:'群组', value:stats.groups, icon:'mdi:account-group-outline' },
+        { label:'频道', value:stats.channels, icon:'mdi:bullhorn-outline' },
+        { label:'今日新增消息', value:stats.today, icon:'mdi:calendar-today' },
+    ]
+})
+let chatSnapshot = ''
 const statistics = ref({ totalData: 125430, related_actions: 3420, lastUpdate: "2小时前", todayNew: 1250 });
 const categoryStats = ref([
     { name: "视频内容", count: 45230, percentage: 36, color: "bg-blue-500" },
@@ -628,7 +665,7 @@ const snapshots = ref([
     { date: "2025-01-01", image: "https://www.horosama.com/api/image_all/anime/1080p/pc/1D7777CC99E23305868038B5DD305e02.jpg" }
 ]);
 const relatedIntelligence = ref([]);
-const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文' };
+const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文', message:'消息', conversation:'群组与频道' };
 const intelligenceSortBy = ref("relevance");
 const intelligenceCurrentPage = ref(1);
 const intelligencePageSize = ref(5);
@@ -645,7 +682,9 @@ const trendChangeRateClass = computed(() => {
     return "text-gray-900";
 });
 
-watch(platformId, () => {
+watch([platformId, safeMode, canSearchMessages], () => {
+    if (chatSnapshot) messageApi.closeSnapshot(chatSnapshot)
+    chatSnapshot = ''
     intelligenceGeneration++;
     relatedIntelligence.value = [];
     intelligenceTotalResults.value = 0;
@@ -662,6 +701,8 @@ watch(isMobile, mobile => {
 });
 watch(intelligenceCurrentPage, () => loadRelatedIntelligence());
 watch(intelligenceSortBy, () => {
+    if (chatSnapshot) messageApi.closeSnapshot(chatSnapshot)
+    chatSnapshot = ''
     if (intelligenceCurrentPage.value === 1) loadRelatedIntelligence();
     else intelligenceCurrentPage.value = 1;
 });
@@ -679,7 +720,8 @@ async function loadPlatformDetail() {
             if (response.code === 0 && response.data) {
                 const data = response.data;
                 platformDetail.value = {
-                    uuid: data.id || "", name: data.name || "", description: data.description || "", type: data.type || "", status: data.status || "", netType: data.net_type || "", createdAt: formatDate(data.created_at), updatedAt: formatDate(data.updated_at), url: data.url || "", logo: data.logo || "", tags: data.tags || [], sections: data.sections || [], category: data.category || "", subCategory: data.sub_category || "", spiderName: data.spider_name || "", confidence: data.confidence
+                    uuid: data.id || "", name: data.name || "", description: data.description || "", type: data.type || "", status: data.status || "", netType: data.net_type || "", createdAt: formatDate(data.created_at), updatedAt: formatDate(data.updated_at), url: data.url || "", logo: data.logo || "", tags: data.tags || [], sections: data.sections || [], category: data.category || "", subCategory: data.sub_category || "", spiderName: data.spider_name || "", confidence: data.confidence,
+                    messageStats: data.message_stats
                 };
                 detailLoading.value = false;
                 loadRelatedIntelligence();
@@ -936,13 +978,30 @@ async function loadPlatformDetail() {
         try {
             intelligenceLoading.value = true;
             const params = { page: intelligenceCurrentPage.value, page_size: intelligencePageSize.value, sort_by: intelligenceSortBy.value, platform: platformDetail.value.name };
+            if (isMessage.value) {
+                if (!canSearchMessages.value) {
+                    relatedIntelligence.value = []
+                    intelligenceTotalResults.value = 0
+                    return
+                }
+                Object.assign(params, { entity_type:['message'], message_records:['conversation','message'], snapshot:chatSnapshot || 'start' })
+            }
             const response = await searchApi.searchEntity(params);
-            if (!pageAlive || generation !== intelligenceGeneration || id !== platformId.value || name !== platformDetail.value.name) return;
+            if (!pageAlive || generation !== intelligenceGeneration || id !== platformId.value || name !== platformDetail.value.name) {
+                if (params.snapshot === 'start') messageApi.closeSnapshot(response.data?.snapshot)
+                return
+            }
+            if (isMessage.value) chatSnapshot = response.data?.snapshot || ''
             if (response.code === 0 && response.data) {
                 relatedIntelligence.value = response.data.items || [];
                 intelligenceTotalResults.value = response.data.total || 0;
             } else throw new Error(response.message || '关联情报加载失败');
         } catch (error) {
+            if (generation === intelligenceGeneration && chatSnapshot && error.response?.data?.data?.reason === 'snapshot_expired') {
+                messageApi.closeSnapshot(chatSnapshot)
+                chatSnapshot = ''
+                return loadRelatedIntelligence()
+            }
             if (!pageAlive || generation !== intelligenceGeneration || id !== platformId.value) return;
             intelligenceError.value = '关联情报加载失败，请重试';
             console.error("加载关联情报失败:", error);
@@ -982,7 +1041,8 @@ async function loadPlatformDetail() {
         if (confidence > 0.4 && confidence <= 0.7) return { text: "中", type: "" };
         return { text: "高", type: "warning" };
     }
-    function getDetailRoute(entityType, uuid) {
+    function getDetailRoute(entityType, uuid, result) {
+        if (entityType === 'message' && result) return entityDetailPath(result)
         if (!uuid || !['article', 'forum', 'post'].includes(entityType) || !hasPerm(PERM.operations.content[entityType].read)) return '';
         return `/details/${entityType}/${uuid}`;
     }
@@ -1015,6 +1075,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
     pageAlive = false;
+    if (chatSnapshot) messageApi.closeSnapshot(chatSnapshot)
     detailGeneration++;
     intelligenceGeneration++;
     trendFetchGeneration++;

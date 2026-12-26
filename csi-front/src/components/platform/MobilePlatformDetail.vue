@@ -12,6 +12,16 @@
       <div class="platform-tags"><el-tag :type="platform.status === '活跃' ? 'success' : 'info'">{{ platform.status || '状态未设置' }}</el-tag><el-tag type="info">{{ entityTypeLabels[platform.type] || platform.type }}</el-tag><el-tag type="info">{{ platform.netType || '网络未设置' }}</el-tag></div>
       <nav class="platform-tabs" aria-label="平台详情分区"><button :class="{ active: tab === 'overview' }" :aria-pressed="tab === 'overview'" @click="tab = 'overview'">平台概览</button><button :class="{ active: tab === 'intelligence' }" :aria-pressed="tab === 'intelligence'" @click="tab = 'intelligence'">关联情报</button></nav>
       <div v-show="tab === 'overview'">
+        <section v-if="platform.messageStats" class="platform-section">
+          <div class="platform-section-heading"><h2>可见会话</h2><small>今日新增 {{ platform.messageStats.today }} 条</small></div>
+          <div class="platform-metrics">
+            <div v-for="(label,key) in {messages:'消息',groups:'群组',channels:'频道'}" :key="key">
+              <strong>{{ platform.messageStats[key]?.toLocaleString() ?? '—' }}</strong><span>{{ label }}</span>
+            </div>
+          </div>
+          <button v-if="hasPerm(PERM.operations.search.entity.execute) && hasPerm(PERM.operations.content.message.read)"
+            class="platform-text-button" @click="tab='intelligence'">浏览群组、频道和消息 <Icon icon="mdi:chevron-right"/></button>
+        </section>
         <RelatedFiles v-if="files?.length" compact label="平台文件" :items="files" />
         <CredentialManager v-if="platform.uuid && hasPerm(PERM.operations.content.platform.credential)"
           :key="platform.uuid" :resource-id="platform.uuid" :name="platform.name" mobile />
@@ -25,8 +35,8 @@
       </div>
       <section v-show="tab === 'intelligence'" class="platform-section platform-intelligence">
         <div class="platform-section-heading"><h2>关联情报 <span v-if="hasPerm(PERM.operations.search.entity.execute)">{{ total }}</span></h2><el-button :disabled="!hasPerm(PERM.operations.search.entity.execute)" @click="sortSheet = true"><Icon icon="mdi:sort" />排序</el-button></div>
-        <div v-if="!hasPerm(PERM.operations.search.entity.execute)" class="platform-state">暂无情报搜索权限</div><div v-else-if="intelligenceError" class="platform-state" role="alert"><p>{{ intelligenceError }}</p><el-button @click="$emit('retry-intelligence')">重新加载</el-button></div><div v-else v-loading="intelligenceLoading" class="platform-intelligence-list"><el-empty v-if="!intelligenceLoading && !intelligence.length" description="暂无关联情报" :image-size="54" />
-          <article v-for="item in intelligence" :key="item.uuid" class="platform-intelligence-card"><div class="platform-tags"><el-tag size="small" type="info">{{ entityTypeLabels[item.entity_type] || item.entity_type }}</el-tag><el-tag v-if="item.section" size="small">{{ item.section }}</el-tag><el-tag v-if="item.nsfw" size="small" type="danger">NSFW</el-tag><span>{{ formatDateTime(item.update_at) }}</span></div><h3>{{ plainText(item.title) || '未命名情报' }}</h3><p>{{ plainText(item.clean_content).slice(0, 160) || '暂无分析内容' }}</p><div class="platform-intelligence-actions"><el-button :disabled="!hasPerm(PERM.operations.target.highlight.update)" :loading="item._highlightLoading" @click="$emit('highlight', item)"><Icon :icon="item.is_highlighted ? 'mdi:star' : 'mdi:star-outline'" />{{ item.is_highlighted ? '取消重点' : '设为重点' }}</el-button><el-button v-if="canReadEntity(item)" type="primary" plain @click="router.push(`/details/${String(item.entity_type).toLowerCase()}/${item.uuid}`)">查看情报</el-button></div></article>
+        <div v-if="!hasPerm(PERM.operations.search.entity.execute) || (platform.type==='message' && !hasPerm(PERM.operations.content.message.read))" class="platform-state">暂无情报搜索权限</div><div v-else-if="intelligenceError" class="platform-state" role="alert"><p>{{ intelligenceError }}</p><el-button @click="$emit('retry-intelligence')">重新加载</el-button></div><div v-else v-loading="intelligenceLoading" class="platform-intelligence-list"><el-empty v-if="!intelligenceLoading && !intelligence.length" description="暂无关联情报" :image-size="54" />
+          <article v-for="item in intelligence" :key="item.uuid" class="platform-intelligence-card"><div class="platform-tags"><el-tag size="small" type="info">{{ entityTypeLabels[item.record_type || item.entity_type] || item.entity_type }}</el-tag><el-tag v-if="item.section" size="small">{{ {channel:'频道',group:'群组',supergroup:'超级群'}[item.section] || item.section }}</el-tag><el-tag v-if="item.nsfw" size="small" type="danger">NSFW</el-tag><span>{{ formatDateTime(item.update_at) }}</span></div><h3>{{ plainText(item.title) || '未命名情报' }}</h3><p>{{ plainText(item.clean_content).slice(0, 160) || '暂无分析内容' }}</p><div class="platform-intelligence-actions"><el-button :disabled="!hasPerm(PERM.operations.target.highlight.update)" :loading="item._highlightLoading" @click="$emit('highlight', item)"><Icon :icon="item.is_highlighted ? 'mdi:star' : 'mdi:star-outline'" />{{ item.is_highlighted ? '取消重点' : '设为重点' }}</el-button><el-button v-if="canReadEntity(item)" type="primary" plain @click="router.push(item.entity_type==='message' ? entityDetailPath(item) : `/details/${String(item.entity_type).toLowerCase()}/${item.uuid}`)">查看情报</el-button></div></article>
         </div><div v-if="!intelligenceError && total > pageSize" class="platform-pagination"><el-pagination :current-page="page" :page-size="pageSize" :total="total" :pager-count="5" layout="prev, pager, next" @current-change="$emit('page-change', $event)" /></div>
       </section>
     </template>
@@ -40,6 +50,7 @@ import RelatedFiles from '@/components/files/RelatedFiles.vue'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
+import { entityDetailPath } from '@/components/target/targetContent'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import CredentialManager from '@/components/platform/CredentialManager.vue'
 import { getCosUrl } from '@/utils/cos'
@@ -50,7 +61,7 @@ import { hasPerm } from '@/utils/permissionKit'
 const props = defineProps({ files: Array, platform: { type: Object, required: true }, loading: Boolean, error: String, range: String, buckets: { type: Array, default: () => [] }, trendLoading: Boolean, trendError: String, daily: String, change: String, intelligence: { type: Array, default: () => [] }, intelligenceLoading: Boolean, intelligenceError: String, sort: String, page: Number, pageSize: Number, total: Number })
 defineEmits(['retry', 'range-change', 'retry-trend', 'retry-intelligence', 'sort-change', 'page-change', 'highlight'])
 const router = useRouter()
-const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文' }
+const entityTypeLabels = { article: '文章', forum: '论坛', post: '贴文', message:'消息', conversation:'群组与频道' }
 const tab = ref('overview')
 const sortSheet = ref(false)
 const trendSheet = ref(false)
@@ -72,7 +83,7 @@ function plainText(value) {
 /** """只为可读取的已知实体类型开放情报详情入口。""" */
 function canReadEntity(item) {
   const type = String(item.entity_type || '').toLowerCase()
-  return Boolean(item.uuid && ['article', 'forum', 'post'].includes(type) && hasPerm(PERM.pages.search.access) && hasPerm(PERM.operations.content[type].read))
+  return Boolean(item.uuid && ['article', 'forum', 'post', 'message'].includes(type) && hasPerm(PERM.pages.search.access) && hasPerm(PERM.operations.content[type].read))
 }
 </script>
 

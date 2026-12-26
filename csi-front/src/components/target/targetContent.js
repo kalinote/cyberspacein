@@ -14,6 +14,10 @@ export function plainExcerpt(content, maxLength) {
 export function entityDetailPath(entity) {
   const type = String(entity.entity_type || '').toLowerCase()
   const permission = PERM.operations.content[type]?.read
-  if (!entity.uuid || !['article', 'forum', 'post'].includes(type) || !permission || !hasAll([PERM.pages.search.access, permission])) return ''
+  if (!entity.uuid || !['article', 'forum', 'post', 'message'].includes(type) || !permission || !hasAll([PERM.pages.search.access, permission])) return ''
+  if (type === 'message' && /^-[1-9]\d{0,18}$/.test(entity.conversation_id)) {
+    const base = '/details/message/telegram/' + entity.conversation_id
+    return entity.record_type === 'conversation' ? base : base + '?anchor=' + encodeURIComponent(entity.uuid)
+  }
   return `/details/${type}/${encodeURIComponent(entity.uuid)}`
 }

@@ -17,6 +17,18 @@
       <router-link v-if="canSessions" to="/agent/sessions"><strong>{{ sessions.data ? sessions.data.pending : '—' }}</strong><span>待审批会话</span></router-link>
     </div>
 
+    <section v-if="canMessages && chatStats.data && (chatStats.data.message_count || chatStats.data.group_count || chatStats.data.channel_count)"
+      class="workbench-section" aria-labelledby="workbench-chats">
+      <div class="section-heading"><h2 id="workbench-chats">会话动态</h2><router-link to="/search?platform=Telegram">查看全部<Icon icon="mdi:chevron-right" /></router-link></div>
+      <div class="workbench-totals">
+        <router-link to="/search?platform=Telegram&role=message"><strong>{{ chatStats.data.message_count.toLocaleString() }}</strong><span>消息</span></router-link>
+        <router-link to="/search?platform=Telegram&role=conversation"><strong>{{ (chatStats.data.group_count + chatStats.data.channel_count).toLocaleString() }}</strong><span>群组与频道</span></router-link>
+      </div>
+      <router-link v-for="item in chatStats.data.latest" :key="item.uuid" :to="entityDetailPath(item)" class="workbench-row">
+        <div><span class="row-meta">{{ formatTime(item.last_edit_at) }}</span><p class="recent-title">{{ item.title }}</p></div><Icon icon="mdi:chevron-right" />
+      </router-link>
+    </section>
+
     <section v-if="canAlerts" class="workbench-section" aria-labelledby="workbench-alert-title">
       <div class="section-heading"><h2 id="workbench-alert-title">待处理告警</h2><router-link to="/alert">查看全部<Icon icon="mdi:chevron-right" /></router-link></div>
       <p v-if="alerts.error" class="section-error" role="status">告警加载失败，请刷新重试。</p>
@@ -82,7 +94,11 @@ import { alertApi } from '@/api/alert'
 import { actionApi } from '@/api/action'
 import { agentApi } from '@/api/agent'
 import { getAuthState } from '@/stores/auth'
-import { clearRecentVisits, recentVisits } from '@/stores/recentVisits'
+import { clearRecentVisits, recentVisits as storedVisits } from '@/stores/recentVisits'
+import { messageApi } from '@/api/message'
+import { overviewApi } from '@/api/overview'
+import { safeMode } from '@/stores/safeMode'
+import { entityDetailPath } from '@/components/target/targetContent'
 import { hasAll, hasPerm } from '@/utils/permissionKit'
 import { PERM } from '@/utils/permissions'
 import { getStatusTagType, getStatusText } from '@/utils/action/status'
@@ -96,6 +112,15 @@ const canActions = computed(() => hasAll([PERM.pages.action.history.visible, PER
 const canSessions = computed(() => hasAll([PERM.pages.agent.sessions.visible, PERM.pages.agent.sessions.access, PERM.operations.agent.session.read]))
 const canActionDetail = computed(() => hasAll([PERM.pages.action.detail.access, PERM.operations.action.instance.read]))
 const canSessionDetail = computed(() => hasAll([PERM.pages.agent.analysis.access, PERM.operations.agent.session.read]))
+const canMessages = computed(() => hasAll([PERM.operations.overview.dashboard.read, PERM.operations.search.entity.execute,
+  PERM.pages.search.access, PERM.operations.content.message.read]))
+const chatStats = reactive({ data:null, error:false })
+const visibleChats = reactive({ data:[], error:false })
+const recentVisits = computed(() => storedVisits.value.flatMap(item => {
+  if (item.name !== 'message-detail') return [item]
+  const row = visibleChats.data?.find(row => row?.uuid === item.query.anchor && row.conversation_id === item.params.conversationId)
+  return row ? [{ ...item, title:row.conversation_name || item.title }] : []
+}))
 const alerts = reactive({ data: null, error: false })
 const actions = reactive({ data: null, error: false })
 const sessions = reactive({ data: null, error: false })
@@ -129,6 +154,18 @@ async function refresh() {
   const requestId = ++generation
   loading.value = true
   const jobs = []
+  const chats = storedVisits.value.filter(item => item.name === 'message-detail')
+  if (chats.length) jobs.push({
+    state: visibleChats,
+    request: Promise.all(chats.map(item => messageApi.detail(item.query.anchor).then(payload).catch(() => null))),
+    select: rows => rows,
+  })
+  if (canMessages.value) jobs.push({
+    state: chatStats,
+    request: Promise.all([overviewApi.getSummaryStatus({ silent:true }), overviewApi.getLatestIntelligence({ limit:3 }, { silent:true })]),
+    select: ([summary, latest]) => ({ ...payload(summary), latest: (payload(latest).items || [])
+      .filter(item => item.entity_type === 'message' && entityDetailPath(item)) }),
+  })
   if (canAlerts.value) jobs.push({
     state: alerts,
     request: Promise.all([alertApi.getStats({ silent: true }), alertApi.getInstances({ page: 1, page_size: 3, status: 'firing' }, { silent: true }), alertApi.getInstances({ page: 1, page_size: 3, status: 'acknowledged' }, { silent: true })]),
@@ -180,13 +217,15 @@ function activate() {
 /** """离开工作台后停止轮询并使未完成请求失效。""" */
 function deactivate() {
   active = false
+  visibleChats.data = []
+  chatStats.data = null
   generation += 1
   loading.value = false
   window.clearInterval(timer)
 }
 
-watch([canAlerts, canActions, canSessions], () => {
-  for (const state of [alerts, actions, sessions]) Object.assign(state, { data: null, error: false })
+watch([canAlerts, canActions, canSessions, canMessages, safeMode], () => {
+  for (const state of [alerts, actions, sessions, visibleChats, chatStats]) Object.assign(state, { data: null, error: false })
   void refresh()
 })
 watch(() => props.active, value => { if (value) activate(); else deactivate() })

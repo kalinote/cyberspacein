@@ -31,6 +31,8 @@ async def authorize(context, attempt, operation):
     """共同核验当前令牌、活动租约、原行动节点、冻结权限及已审核制品。"""
     denied = ForbiddenException("文件操作与当前运行授权不一致")
     right = "register" if operation in REGISTER else "commit" if operation in COMMIT else "receipts"
+    if operation in {"candidates", "upload"}:
+        right = "telegram"
     if context.claims.get("file_attempt") != attempt or f"sdk:files:{right}" not in context.scopes:
         raise denied
     run = await ComponentRunModel.find_one({
@@ -279,6 +281,15 @@ class Ingest:
             return {"status": job["status"], "receipt_id": item.receipt_id}
         return await settle(self.db, self.es, self.binding, job, check=self.check, result=item)
 
+    async def dispatch(self, operation, raw):
+        """普通生产者和实体存储端只接受各自协议，专用生产者另行校验。"""
+        item = OPERATIONS[operation].model_validate(raw)
+        if operation in REGISTER:
+            return await self.resource(operation, item)
+        if operation == "prepare":
+            return await self.prepare(item)
+        return await self.acknowledge(operation, item)
+
     async def execute(self, operation, data):
         """核对传输幂等键，逐条给出可恢复结果，不打印业务输入。
 
@@ -287,7 +298,9 @@ class Ingest:
             data: 经过接口层校验的批次。
         """
         payload = data.model_dump(by_alias=True)
-        if len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()) > LIMIT:
+        if len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()) > min(
+            LIMIT, self.access.get("max_bytes", LIMIT)
+        ):
             raise BadRequestException("文件批次字节数超出上限")
         if operation not in self.access["operations"] or len(data.items) > self.access["max_items"]:
             raise ForbiddenException("文件批次未获执行权限")
@@ -312,13 +325,7 @@ class Ingest:
             if index and index % 10 == 0:
                 await self.check()
             try:
-                item = OPERATIONS[operation].model_validate(raw)
-                if operation in REGISTER:
-                    answer = await self.resource(operation, item)
-                elif operation == "prepare":
-                    answer = await self.prepare(item)
-                else:
-                    answer = await self.acknowledge(operation, item)
+                answer = await self.dispatch(operation, raw)
             except (ValueError, TypeError, KeyError):
                 answer = {"status": "conflict", "error": "invalid_item"}
             except (BotoCoreError, ClientError, ApiError, PyMongoError, TimeoutError, OSError, RuntimeError):
@@ -347,6 +354,15 @@ async def exchange_files(context, operation, data):
     db = get_mongodb()
     if not await db.file_jobs.find_one({"_id": SCHEMA}, {"_id": 1}):
         raise BadRequestException("请先初始化文件目录")
+    if run.file_access.get("producer") == "telegram":
+        from .telegram_media import MediaIngest
+
+        service = await MediaIngest.open(context, run)
+        if operation in ("resolve", "register"):
+            async with get_cos_client() as client:
+                service.client = client
+                return await service.execute(operation, data)
+        return await service.execute(operation, data)
     service = Ingest(db, get_es(), policy(), run, check)
     if operation in ("resolve", "register"):
         async with get_cos_client() as client:

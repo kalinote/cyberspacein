@@ -64,6 +64,8 @@ def graph_source_types(graph: dict) -> set[str]:
 async def require_graph_content_access(graph: dict, user) -> None:
     """读取引用、摘录前检查其源数据类型的权限。"""
     types = graph_source_types(graph)
+    if "message" in types:
+        raise ForbiddenException("含消息引用的证据链仅限人工查阅")
     for entity_type in types:
         await evidence.require_content_access(user, entity_type)
     await remember_sources({evidence.CONTENT_PERMISSIONS[kind] for kind in types})
@@ -170,6 +172,8 @@ async def resolve_graph_node(
 
 async def read_source(ref: EvidenceEntityRef, user, cache: dict) -> dict:
     """读取完整原文校验摘录，缓存仅限本次调用，不持久化源内容。"""
+    if ref.entity_type == "message":
+        raise ForbiddenException("消息内容不提供给模型工具")
     key = (ref.entity_type, ref.uuid)
     if key in cache:
         return cache[key]
@@ -214,7 +218,7 @@ async def read_source(ref: EvidenceEntityRef, user, cache: dict) -> dict:
 async def referencing_chains(chain_id: str) -> dict:
     """列出直接引用本链的父链和引用节点，限制返回大小。"""
     collection = evidence.EvidenceChainModel.get_motor_collection()
-    query = {"deleted": False, "nodes.chain_id": chain_id}
+    query = {"deleted": False, "nodes.chain_id": chain_id, **evidence.MESSAGE_EXCLUSION}
     total = await collection.count_documents(query)
     docs = (
         await collection.find(query, {"title": 1, "nodes.id": 1, "nodes.chain_id": 1})

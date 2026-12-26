@@ -112,14 +112,16 @@ async def derive(db, client, policy, args):
     write = args.mode == "apply"
     if write and not (policy.config.derived_previews and policy.config.upload_bucket):
         raise ValueError("必须启用私有派生预览并配置独立桶")
-    if (args.prefix not in policy.prefixes or not 1 <= args.max_objects <= 1000
+    private = args.prefix == "files-private/telegram/"
+    if (args.prefix not in policy.prefixes and not private or not 1 <= args.max_objects <= 1000
             or not 1 <= args.max_bytes <= 1024**3 or not 1 <= args.seconds <= 3600):
         raise ValueError("必须指定已登记前缀、1 至 1000 个对象、最多 1 GiB 和 3600 秒的预算")
     if len(args.ids) > 1000 or any(not re.fullmatch("[0-9a-f]{32}", value) for value in args.ids):
         raise ValueError("无效的文件编号")
     query = {
-        "current": True, "policy_domain": "legacy", "status": "available", "verification_status": "verified",
-        "storage.bucket": policy.bucket, "storage.storage_id": policy.config.storage_id,
+        "current": True, "policy_domain": "collected_private" if private else "legacy",
+        "status": "available", "verification_status": "verified",
+        "storage.bucket": policy.config.upload_bucket if private else policy.bucket, "storage.storage_id": policy.config.storage_id,
         "storage.key": {"$regex": "^" + re.escape(args.prefix)},
         "size": {"$gt": 0, "$lte": SOURCE_LIMIT}, "sha256": {"$type": "string"},
         "detected_mime": {"$in": [*IMAGES, "application/pdf"]},

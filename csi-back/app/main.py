@@ -39,6 +39,11 @@ async def lifespan(app: FastAPI):
     settings.validate_analyst_runtime()
     await init_mariadb()
     await init_mongodb()
+    from app.db.mongodb import get_mongodb
+    from app.service.message_history import ensure_history
+    await ensure_history(get_mongodb())
+    await get_mongodb().message_windows.create_index("expires_at", expireAfterSeconds=0)
+    await get_mongodb().message_windows.create_index([("user", 1), ("expires_at", 1)])
     from app.service.alert_source_bootstrap import register_builtin_alert_sources
     register_builtin_alert_sources()
     from app.service.native_nodes import sync_builtin_native_nodes

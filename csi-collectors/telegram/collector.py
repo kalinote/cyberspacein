@@ -7,12 +7,13 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from io import BytesIO
 from types import SimpleNamespace
 
 from telethon import TelegramClient, errors, functions, types, utils
 from telethon.sessions import StringSession
 
-from csi_base_component_sdk.context import ComponentFailure
+from csi_base_component_sdk.context import ComponentCancelled, ComponentFailure, ComponentTimedOut
 from csi_base_component_sdk.messaging import MessageFailure
 
 
@@ -65,8 +66,13 @@ def _user(person, observed):
         "is_bot": getattr(person, "bot", None), "verified": getattr(person, "verified", None),
         "crawled_at": observed, "data_version": 1, "spider_name": "telegram",
     }
+    if getattr(person, "min", False):
+        for field in ("is_bot", "verified"):
+            if not row.get(field):
+                row.pop(field, None)
     if getattr(person, "deleted", False):
         row["status"] = "deleted"
+        return {k: v for k, v in row.items() if k not in {"username", "display_name"} and v is not None}
     photo = getattr(person, "photo", None)
     if getattr(photo, "photo_id", None):
         row["avatar"] = {"media_id": str(photo.photo_id), "type": "image", "role": "avatar"}
@@ -163,8 +169,20 @@ def _conversation(chat, full, observed):
         "conversation_username": username, "url": f"https://t.me/{username}" if username else None,
         "visibility": "public" if username else "private", "verified": getattr(chat, "verified", None),
         "has_topics": getattr(chat, "forum", None), "clean_content": getattr(full, "about", None),
-        "member_count": getattr(full, "participants_count", None) or getattr(chat, "participants_count", None),
+        "member_count": getattr(full, "participants_count", None),
     }
+    if row["member_count"] is None:
+        row["member_count"] = getattr(chat, "participants_count", None)
+    if getattr(chat, "min", False):
+        if not username:
+            row.pop("visibility")
+        for flag in ("verified", "has_topics"):
+            if not row.get(flag):
+                row.pop(flag, None)
+    if origin := getattr(full, "migrated_from_chat_id", None):
+        row["migrated_from_conversation_id"] = _peer(types.PeerChat(origin))
+    if target := getattr(chat, "migrated_to", None):
+        row["migrated_to_conversation_id"] = _peer(types.PeerChannel(target.channel_id))
     if linked := getattr(full, "linked_chat_id", None):
         row["linked_conversation_id"] = _peer(types.PeerChannel(linked))
     if pinned := getattr(full, "pinned_msg_id", None):
@@ -200,7 +218,7 @@ def _message(item, meta, users, observed):
     if _kind(peer) == "PeerUser":
         sender_type = "bot" if getattr(sender, "bot", False) else "user"
         if _kind(sender) == "User" and str(sender.id) == sender_id:
-            users[sender_id] = _user(sender, observed)
+            users[sender_id] = {**users.get(sender_id, {}), **_user(sender, observed)}
     elif peer:
         sender_type = "group" if _kind(peer) == "PeerChat" or getattr(sender, "megagroup", False) else "channel"
     elif meta["conversation_type"] == "channel" and getattr(item, "post", False):
@@ -227,12 +245,16 @@ def _message(item, meta, users, observed):
     if getattr(reply, "reply_to_msg_id", None):
         parent = _peer(getattr(reply, "reply_to_peer_id", None)) or cid
         row["reply_to"] = {"source_id": f"telegram:{parent}:{reply.reply_to_msg_id}"}
-        if top := getattr(reply, "reply_to_top_id", None):
-            row["thread_id"] = str(top)
+        if parent == cid:
+            top = getattr(reply, "reply_to_top_id", None)
+            if top or getattr(reply, "forum_topic", False):
+                row["thread_id"] = str(top or reply.reply_to_msg_id)
         if quote := getattr(reply, "quote_text", None):
             row["quote"] = quote
     elif reply is None:
         row["reply_root_id"] = source
+    else:
+        row["reply_to"] = {}
     if origin := getattr(item, "fwd_from", None):
         row["forward_origin"] = {k: v for k, v in {
             "sender_id": _peer(getattr(origin, "from_id", None)), "sender_name": getattr(origin, "from_name", None),
@@ -253,7 +275,11 @@ def _member(participant, meta, observed):
     """只有明确的参与者对象才能建立成员关系。"""
     kind = _kind(participant)
     uid = str(getattr(participant, "user_id", None) or _peer(getattr(participant, "peer", None)))
-    if not uid.isdigit():
+    if kind not in {
+        "ChatParticipant", "ChatParticipantCreator", "ChatParticipantAdmin", "ChannelParticipant",
+        "ChannelParticipantSelf", "ChannelParticipantCreator", "ChannelParticipantAdmin",
+        "ChannelParticipantLeft", "ChannelParticipantBanned",
+    } or not uid.isdigit() or uid.startswith("0"):
         return None
     role = "owner" if kind.endswith("Creator") else "admin" if kind.endswith("Admin") else "member"
     status = "active"
@@ -267,9 +293,40 @@ def _member(participant, meta, observed):
     cid = meta["conversation_id"]
     row = dict(platform="Telegram", source_id=f"telegram:membership:{cid}:{uid}", conversation_id=cid,
                user_id=uid, role=role, status=status, crawled_at=observed)
+    if status != "active":
+        row.pop("role", None)
+        if kind.endswith("Banned") and getattr(participant, "date", None):
+            row["left_at"] = _time(participant.date)
     if role == "member" and status == "active" and getattr(participant, "date", None):
         row["joined_at"] = _time(participant.date)
     return row
+
+
+class _Unavailable(Exception):
+    """单个媒体位置不可归档的固定原因。"""
+
+
+class _MediaBuffer(BytesIO):
+    """受限的单文件缓冲，分块计入包括失败尝试在内的实际下载量。"""
+
+    def __init__(self, reader):
+        """绑定本次下载的运行预算和取消标记。"""
+        super().__init__()
+        self.reader = reader
+        self.checksum = hashlib.sha256()
+
+    def write(self, chunk):
+        """每个块校验后才能进入待上传数据。"""
+        reader = self.reader
+        stats, p = reader.ctx.messaging_stats, reader.params
+        stats["media_bytes"] += len(chunk)
+        reader.ctx.raise_if_cancelled()
+        if self.tell() + len(chunk) > p["media_file_mb"] * 1048576:
+            raise _Unavailable("oversize")
+        if stats["media_bytes"] > p["media_total_mb"] * 1048576 or time.monotonic() + 6 >= reader.end:
+            raise _Unavailable("budget")
+        self.checksum.update(chunk)
+        return super().write(chunk)
 
 
 class _Reader:
@@ -281,6 +338,7 @@ class _Reader:
         self.client = client
         self.params = ctx.params
         self.end = time.monotonic() + self.params["max_runtime_seconds"]
+        self.avatars = {}
 
     async def call(self, method, *args, **kwargs):
         """在请求前检查取消与剩余时间，不将平台返回内容写入日志。"""
@@ -342,6 +400,8 @@ class _Reader:
                 offset_date=datetime.fromtimestamp(end, timezone.utc) if end and not before else None,
                 wait_time=0,
             )
+            if page is None:
+                raise MessageFailure("平台未返回有效的历史页，未推进边界")
             if not page:
                 done = True
                 break
@@ -363,18 +423,80 @@ class _Reader:
                     rows.append(_message(msg, meta, users, observed))
             if before == old:
                 raise MessageFailure("未取得新的消息边界")
-            if done or len(page) < count:
+            if done or len(page) < count or before == low + 1:
                 done = True
                 break
         cursor = {"low": low, "high": high or 0, "before": before, "done": done}
         if incremental and done:
             cursor = {"low": max(high or 0, low)}
         self.ctx.next_cursor = cursor
-        self.ctx.messaging_stats.update(messages=len(rows), exhausted=done)
+        self.ctx.messaging_stats.update(messages=len(rows), exhausted=done, low=low,
+                                        high=high or low, before=before)
         return rows
 
+    async def recheck(self, chat, meta, users, observed):
+        """只按 SDK 下发的有界 ID 序列复核，不把空消息当成删除证据。
+
+        Args:
+            chat: 已核对标记编号的会话。
+            meta: 会话资料。
+            users: 本页实际发言者资料。
+            observed: 本页观察时间。
+        """
+        ids = self.ctx.selection
+        if (len(ids) > self.params["max_messages"] or any(type(i) is not int or i <= 0 for i in ids)
+                or ids != sorted(set(ids), reverse=True)):
+            raise MessageFailure("复查目标顺序或数量无效")
+        rows, checked = [], 0
+        for begin in range(0, len(ids), 100):
+            if checked and self.end - time.monotonic() < 4:
+                break
+            batch = ids[begin:begin + 100]
+            page = await self.call(self.client.get_messages, chat, ids=batch, wait_time=0)
+            if page is None:
+                raise MessageFailure("复查未取得有效响应")
+            found = set()
+            for item in page:
+                if not item or _kind(item) == "MessageEmpty":
+                    continue
+                if item.id not in batch or item.id in found:
+                    raise MessageFailure("复查返回的消息与范围不匹配")
+                found.add(item.id)
+                rows.append(_message(item, meta, users, observed))
+            checked += len(batch)
+        self.ctx.next_cursor = {"checked": checked}
+        self.ctx.messaging_stats.update(messages=len(rows), checked=checked, gaps=checked - len(rows))
+        return rows
+
+    async def people(self, chat, full, requested):
+        """仅从当前会话可核实的参与者中匹配明确指定的用户。
+
+        Args:
+            chat: 已核验的群或频道。
+            full: 当前会话完整资料。
+            requested: 申请更新资料或补采头像的用户编号集合。
+        """
+        info = full.full_chat
+        if _kind(chat) == "Chat":
+            roster = getattr(info, "participants", None)
+            if _kind(roster) != "ChatParticipants":
+                raise _Unavailable("permission")
+            entries, people = roster.participants, full.users
+        else:
+            if getattr(info, "participants_hidden", False) or not getattr(info, "can_view_participants", False):
+                raise _Unavailable("permission")
+            page = await self.call(self.client, functions.channels.GetParticipantsRequest(
+                channel=chat, filter=types.ChannelParticipantsRecent(), offset=0,
+                limit=self.params["max_members"], hash=0,
+            ))
+            entries, people = page.participants, page.users
+        visible = {str(m.user_id) for m in entries if getattr(m, "user_id", None)
+                   and not getattr(m, "left", False) and not _kind(m).endswith(("Banned", "Left"))}
+        return {str(user.id): user for user in people if _kind(user) == "User"
+                and str(user.id) in visible and str(user.id) in requested}
+
     async def members(self, chat, full, meta, users, observed):
-        """按可见范围分页。仅普通群显式完整的名单允许标记完整。
+        """按原始人数推进独立名单轮次，显式完整的普通群才标记完整。
 
         Args:
             chat: 已核验会话对象。
@@ -388,24 +510,36 @@ class _Reader:
         offset = previous.get("offset", 0)
         limit = p["max_members"]
         admins = p.get("member_filter") == "admins"
-        status = "running"
-        complete = False
+        status, reason = "running", ""
         records = {}
+        roster_version = None
         try:
             if _kind(chat) == "Chat":
                 roster = getattr(full.full_chat, "participants", None)
                 if _kind(roster) != "ChatParticipants":
+                    self.ctx.messaging_stats["reason"] = "hidden"
                     raise MessageFailure("普通群未开放成员名单")
+                roster_version = getattr(roster, "version", None)
+                if offset and previous.get("roster_version") != roster_version:
+                    offset = 0
                 members = roster.participants
                 if admins:
                     members = [m for m in members if _kind(m).endswith(("Admin", "Creator"))]
                 entries = members[offset:offset + limit]
                 people = full.users
                 complete = offset + len(entries) >= len(members)
-                status = "complete" if complete else "running"
+                if complete:
+                    count = meta.get("member_count")
+                    if (not admins and count is not None and len(members) < count) or (
+                        len(members) == 1 and getattr(members[0], "user_id", None) == getattr(self, "me_id", None)
+                    ):
+                        status, reason = "partial", "incomplete"
+                    else:
+                        status = "complete"
             else:
                 info = full.full_chat
                 if getattr(info, "participants_hidden", False) or not getattr(info, "can_view_participants", False):
+                    self.ctx.messaging_stats["reason"] = "hidden"
                     raise MessageFailure("当前身份无法查看此成员名单")
                 selection = types.ChannelParticipantsAdmins() if admins else types.ChannelParticipantsRecent()
                 page = await self.call(self.client, functions.channels.GetParticipantsRequest(
@@ -414,81 +548,253 @@ class _Reader:
                 entries, people = page.participants, page.users
                 complete = len(entries) < limit or offset + len(entries) >= page.count
                 if complete:
-                    status = "partial"
+                    status, reason = "partial", "incomplete"
+            if len(entries) > limit:
+                raise MessageFailure("成员页超过本次预算")
             for item in entries:
                 row = _member(item, meta, observed)
-                if row:
+                if row and (not admins or row.get("role") in {"owner", "admin"}):
                     records[row["user_id"]] = row
             for person in people:
                 uid = str(person.id)
                 if uid in records and _kind(person) == "User":
                     users[uid] = _user(person, observed)
             fingerprint = hashlib.sha256(",".join(sorted(records)).encode()).hexdigest()
-            if offset and entries and fingerprint == previous.get("fingerprint"):
+            trail = [previous.get("fingerprint", ""), *previous.get("previous", "").split(",")]
+            if offset and entries and fingerprint in trail:
+                self.ctx.messaging_stats["reason"] = "repeated"
                 raise MessageFailure("成员名单重复，已停止推进")
             self.ctx.next_cursor = {
                 "offset": 0 if complete else offset + len(entries),
                 "fingerprint": fingerprint, "coverage": status,
-                "scan": previous.get("scan") if offset else observed,
+                "scan": previous["scan"] if offset else observed,
             }
+            if offset:
+                self.ctx.next_cursor["previous"] = ",".join(filter(None, trail[:8]))
+            if type(roster_version) is int:
+                self.ctx.next_cursor["roster_version"] = roster_version
         except (errors.ChatAdminRequiredError, errors.ChannelPrivateError):
-            status = "restricted"
-            self.ctx.next_cursor = {"coverage": status, "offset": 0}
-        self.ctx.messaging_stats.update(members=len(records), coverage=status)
+            status, reason = "restricted", "permission"
+            self.ctx.next_cursor = {"coverage": status, "offset": 0, "scan": observed}
+        if reason:
+            self.ctx.next_cursor["reason"] = reason
+        self.ctx.messaging_stats.update(members=len(records), coverage=status, member_filter=p.get("member_filter", "all"))
         return list(records.values())
 
+    async def transfer(self, chat, position, stream):
+        """只读取原会话的单条消息或当前头像，临时定位只存在本次 RPC 内。
+
+        Args:
+            chat: 已核对真实 ID 的会话。
+            position: 后端按当前来源授权的文件位置。
+            stream: 逐块检查预算的临时接收器。
+        """
+        if getattr(chat, "noforwards", False):
+            raise _Unavailable("protected")
+        if position["role"] == "avatar":
+            peer = chat
+            if uid := position.get("user_id"):
+                if uid not in self.params.get("media_user_ids", []):
+                    raise MessageFailure("头像用户超出申请范围")
+                if not self.avatars:
+                    request = (functions.messages.GetFullChatRequest(chat.id) if _kind(chat) == "Chat"
+                               else functions.channels.GetFullChannelRequest(chat))
+                    full = await self.call(self.client, request)
+                    self.avatars = await self.people(chat, full, set(self.params["media_user_ids"]))
+                peer = self.avatars.get(uid)
+                if not peer or getattr(peer, "min", False) or getattr(peer, "deleted", False):
+                    raise _Unavailable("permission")
+            photo = getattr(peer, "photo", None)
+            if not getattr(photo, "photo_id", None):
+                raise _Unavailable("removed")
+            if str(photo.photo_id) != position["media_id"]:
+                raise _Unavailable("changed")
+            location = types.InputPeerPhotoFileLocation(
+                peer=utils.get_input_peer(peer, check_hash=False), photo_id=photo.photo_id, big=True,
+            )
+            method, argument, options = self.client.download_file, location, {"dc_id": photo.dc_id}
+        else:
+            mid = int(position["message_id"])
+            message = await self.call(self.client.get_messages, chat, ids=mid)
+            if not message or _kind(message) == "MessageEmpty":
+                raise _Unavailable("removed")
+            if message.id != mid or _peer(message.peer_id) != self.params["conversation_id"]:
+                raise _Unavailable("changed")
+            if getattr(message, "noforwards", False):
+                raise _Unavailable("protected")
+            if getattr(message, "ttl_period", None) or getattr(message.media, "ttl_seconds", None):
+                raise _Unavailable("temporary")
+            kind, media, _ = _media(message)
+            if (len(media) != 1 or media[0]["media_id"] != position["media_id"] or kind != position["type"]
+                    or position["size"] is not None and media[0].get("size") != position["size"]):
+                raise _Unavailable("changed")
+            # 不让库在引用失效时自行换消息，限次重读也要重新校验身份。
+            method, argument, options = self.client.download_media, message.media, {}
+        remaining = self.end - time.monotonic() - 6
+        if remaining <= 0:
+            raise _Unavailable("budget")
+        self.ctx.raise_if_cancelled()
+        self.ctx.messaging_stats["rpc_calls"] += 1
+        await asyncio.wait_for(method(argument, file=stream, **options), remaining)
+        if not stream.tell() or position["size"] not in (None, stream.tell()):
+            raise _Unavailable("integrity")
+
+    async def archive(self, chat, position):
+        """先恢复旧意图，再按同一位置下载，所有尝试共用字节和时间预算。"""
+        handle = position["handle"]
+        result = self.ctx.media("resolve", handle=handle)
+        if result["status"] != "pending":
+            return result
+        stats, p = self.ctx.messaging_stats, self.params
+        for turn in range(p["media_retries"] + 1):
+            self.ctx.raise_if_cancelled()
+            reason = ""
+            try:
+                size = position["size"] or 0
+                if size > p["media_file_mb"] * 1048576:
+                    raise _Unavailable("oversize")
+                if size + stats["media_bytes"] > p["media_total_mb"] * 1048576 or self.end - time.monotonic() < 8:
+                    raise _Unavailable("budget")
+                with _MediaBuffer(self) as stream:
+                    await self.transfer(chat, position, stream)
+                    self.ctx.raise_if_cancelled()
+                    result = self.ctx.media("resolve", handle=handle, size=stream.tell(), sha256=stream.checksum.hexdigest())
+                    if result["status"] == "allocated":
+                        return self.ctx.media("upload", handle=handle, upload_id=result["upload_id"], stream=stream)
+                    return result
+            except _Unavailable as exc:
+                reason = str(exc)
+            except (errors.FileReferenceExpiredError, errors.FilerefUpgradeNeededError, errors.FileReferenceInvalidError):
+                reason = "reference"
+            except (errors.ChannelPrivateError, errors.ChatAdminRequiredError, errors.ChatForwardsRestrictedError):
+                reason = "permission"
+            except (errors.MessageIdInvalidError, errors.LocationInvalidError):
+                reason = "removed"
+            except (TimeoutError, OSError):
+                reason = "budget" if self.end - time.monotonic() < 8 else "network"
+            if reason not in {"network", "reference"} or turn == p["media_retries"]:
+                return self.ctx.media("status", handle=handle, reason=reason)
+            stats["media_retries"] += 1
+            await asyncio.sleep(0.25)
+
+    async def backfill(self, chat):
+        """按授权名单顺序处理，每项只输出脱敏结果，不产出消息或文件地址。"""
+        stats, p = self.ctx.messaging_stats, self.params
+        response = self.ctx.media("candidates")
+        positions = response["positions"]
+        stats.update(media_selected=len(positions), media_archived=0, media_bytes=0, media_retries=0,
+                     media_existing=response["archived"], media_stale=response["stale"],
+                     media_excluded=response["ineligible"], media_dry_run=p["media_dry_run"], media_results=[])
+        if len(positions) > p["media_limit"]:
+            raise MessageFailure("媒体任务超过授权数量")
+        for position in positions:
+            self.ctx.raise_if_cancelled()
+            if p["media_dry_run"]:
+                outcome = {"status": "selected"}
+            elif self.end - time.monotonic() < 8 or stats["media_bytes"] >= p["media_total_mb"] * 1048576:
+                outcome = {"status": "deferred", "reason": "budget"}
+            else:
+                outcome = await self.archive(chat, position)
+            status = outcome["status"]
+            if status == "archived":
+                stats["media_archived"] += 1
+            stats["media_results"].append({
+                "message_id": position["message_id"], "role": position["role"], "type": position["type"],
+                "status": status, "reason": outcome.get("reason", ""), "size": outcome.get("size") or position["size"],
+            })
+        return []
     async def read(self):
         """登录后先比对用户身份，核验模式不产生消息。"""
         await self.call(self.client.connect)
         me = await self.call(self.client.get_me)
         if me is None or not await self.call(self.client.is_user_authorized):
-            self.ctx.report_account_status("expired")
+            _feedback(self.ctx, "expired")
             raise MessageFailure("Telegram 会话失效，请更新账号专属凭据")
         if getattr(me, "bot", False) or getattr(me, "deleted", False):
             raise MessageFailure("需要有效的 Telegram 普通用户会话")
+        self.me_id = me.id
         self.ctx.confirm_identity(str(me.id))
         mode = self.params["telegram_mode"]
         if mode == "verify":
             if self.params.get("conversation_username"):
                 chat = await self.resolve()
-                self.ctx.messaging_stats["conversation_id"] = _peer(chat)
+                self.ctx.messaging_stats.update(conversation_id=_peer(chat),
+                                                conversation_type=_conversation(chat, None, "")["conversation_type"])
             return []
         chat = await self.resolve()
+        if mode == "media_backfill":
+            return await self.backfill(chat)
+        observed = _time(datetime.now(timezone.utc))
         full = None
         if mode in {"members", "refresh"} or _kind(chat) == "Channel":
             request = (functions.messages.GetFullChatRequest(chat.id) if _kind(chat) == "Chat"
                        else functions.channels.GetFullChannelRequest(chat))
-            full = await self.call(self.client, request)
-        observed = _time(datetime.now(timezone.utc))
+            try:
+                full = await self.call(self.client, request)
+            except (errors.ChatAdminRequiredError, errors.ChannelPrivateError):
+                if mode != "members":
+                    raise
+                self.ctx.messaging_stats["reason"] = "permission"
         meta = _conversation(chat, getattr(full, "full_chat", None), observed)
         users = {}
         output = [dict(kind="message", payload=meta)]
-        if mode in {"history", "incremental"}:
-            messages = await self.history(chat, meta, users, observed)
+        if mode in {"history", "incremental", "recheck"}:
+            read = self.recheck if mode == "recheck" else self.history
+            messages = await read(chat, meta, users, observed)
             output.extend(dict(kind="message", payload=msg) for msg in messages)
         elif mode == "members":
-            members = await self.members(chat, full, meta, users, observed)
+            try:
+                if not full:
+                    raise MessageFailure("名单不可见")
+                members = await self.members(chat, full, meta, users, observed)
+            except MessageFailure:
+                reason = self.ctx.messaging_stats.get("reason")
+                if reason not in {"hidden", "permission"}:
+                    raise
+                self.ctx.next_cursor = {"coverage": "restricted", "reason": reason, "offset": 0, "scan": observed}
+                self.ctx.messaging_stats.update(members=0, coverage="restricted")
+                members = []
             output.extend(dict(kind="membership", payload=m) for m in members)
         elif mode == "refresh":
             requested = set(self.params.get("user_ids", []))
             if requested:
-                if _kind(chat) == "Chat":
-                    ids = {str(m.user_id) for m in getattr(full.full_chat.participants, "participants", [])}
-                    people = [u for u in full.users if str(u.id) in ids]
-                else:
-                    if getattr(full.full_chat, "participants_hidden", False) or not full.full_chat.can_view_participants:
-                        raise MessageFailure("此会话无法核实指定用户的成员身份")
-                    people = await self.call(self.client.get_participants, chat, limit=self.params["max_members"])
-                for user in people:
-                    if _kind(user) == "User" and str(user.id) in requested:
-                        users[str(user.id)] = _user(user, observed)
+                try:
+                    people = await self.people(chat, full, requested)
+                except _Unavailable:
+                    self.ctx.messaging_stats["reason"] = "hidden"
+                    raise MessageFailure("此会话无法核实指定用户的成员身份") from None
+                users.update({uid: _user(user, observed) for uid, user in people.items()})
                 self.ctx.messaging_stats["unresolved_users"] = len(requested.difference(users))
+            if self.params.get("refresh_pins"):
+                pins = await self.call(self.client.get_messages, chat, filter=types.InputMessagesFilterPinned(),
+                                       limit=10, wait_time=0)
+                cid = meta["conversation_id"]
+                keys = [f"telegram:{cid}:{m.id}" for m in pins if m and m.id > 0 and _peer(m.peer_id) == cid]
+                if len(keys) == len(pins) and len(set(keys)) == len(keys):
+                    meta["pinned_message_ids"] = keys
+                    meta["pins_complete"] = getattr(pins, "total", None) == len(keys)
             self.ctx.next_cursor = {"refreshed_at": observed}
+            if requested.difference(users):
+                self.ctx.next_cursor["reason"] = "unresolved"
         else:
             raise MessageFailure("未知 Telegram 采集模式")
         output.extend(dict(kind="user", payload=user) for user in users.values())
         self.ctx.messaging_stats["users"] = len(users)
         return output
+
+
+def _feedback(ctx, status, **kwargs):
+    """只上报可证实的账号事实，反馈失败不触发再次访问平台。"""
+    if status != "success":
+        ctx.messaging_stats["reason"] = status
+    try:
+        ctx.report_account_status(status, **kwargs)
+    except (ComponentCancelled, ComponentTimedOut):
+        raise
+    except Exception:
+        ctx.messaging_stats["feedback_failed"] = True
+        if status != "success":
+            raise MessageFailure("Telegram 账号状态反馈未确认，请在运行中心核对") from None
 
 
 async def _online(ctx, account):
@@ -521,23 +827,36 @@ async def _online(ctx, account):
         reader = _Reader(ctx, client)
         result = await reader.read()
     except errors.FloodWaitError as exc:
-        ctx.report_account_status("limited", retry_after=max(1, min(31536000, exc.seconds)))
+        _feedback(ctx, "limited", retry_after=max(1, min(31536000, exc.seconds)))
         raise MessageFailure("Telegram 要求等待，已反馈账号冷却时间") from None
     except (errors.UserDeactivatedBanError, errors.UserDeactivatedError):
-        ctx.report_account_status("banned")
+        _feedback(ctx, "banned")
         raise MessageFailure("Telegram 账号已被停用") from None
     except (errors.SessionRevokedError, errors.SessionExpiredError, errors.AuthKeyUnregisteredError, errors.AuthKeyDuplicatedError):
-        ctx.report_account_status("expired")
+        _feedback(ctx, "expired")
         raise MessageFailure("Telegram 会话已失效，请更新账号专属凭据") from None
     except (errors.ChatAdminRequiredError, errors.ChannelPrivateError, errors.UsernameNotOccupiedError, errors.UsernameInvalidError):
+        ctx.messaging_stats["reason"] = "permission"
         raise MessageFailure("群、频道或名单不可访问，请检查目标和当前身份权限") from None
-    except (TimeoutError, OSError):
+    except (errors.FrozenMethodInvalidError, errors.FrozenParticipantMissingError):
+        _feedback(ctx, "risk")
+        raise MessageFailure("Telegram 明确限制当前账号操作，请核对账号状态") from None
+    except (TimeoutError, OSError) as exc:
+        if (ctx.proxy and isinstance(exc, ConnectionError)
+                and str(exc.strerror or "").startswith(f"Could not connect to proxy {ctx.proxy[1]}:{ctx.proxy[2]} ")):
+            _feedback(ctx, "proxy")
+        else:
+            ctx.messaging_stats["reason"] = "network"
         raise MessageFailure("Telegram 连接或读取超时，请检查固定代理和运行预算") from None
-    except errors.RPCError:
+    except errors.RPCError as exc:
+        if str(getattr(exc, "message", "")).startswith("RECAPTCHA_CHECK_"):
+            _feedback(ctx, "captcha")
+            raise MessageFailure("Telegram 需要人工验证，已停止采集") from None
+        ctx.messaging_stats["reason"] = "rpc"
         raise MessageFailure("Telegram 未完成本次请求，请检查应用配置和会话访问范围") from None
     finally:
         await asyncio.wait_for(client.disconnect(), 8)
-    ctx.report_account_status("success")
+    _feedback(ctx, "success")
     return result
 
 
@@ -548,6 +867,8 @@ def collect(ctx):
         ctx: 通过 SDK 创建的单站点上下文。
     """
     if ctx.offline:
+        if ctx.params.get("telegram_mode") == "media_backfill":
+            raise MessageFailure("离线审核不能申请媒体上传")
         data = json.loads(json.dumps(ctx._samples), object_hook=lambda obj: SimpleNamespace(**obj))
         meta = _conversation(data.chat, getattr(data, "full", None), data.observed)
         users = {}
@@ -561,6 +882,10 @@ def collect(ctx):
             yield {"kind": "user", "payload": user}
         ctx.next_cursor = {"done": True}
         return
+    if ctx.params.get("telegram_mode") == "media_backfill" and (
+        not ctx.params.get("media_enabled") or not callable(getattr(ctx, "media", None))
+    ):
+        raise MessageFailure("请先启用已验收的媒体补采能力")
     if not ctx.has_credentials:
         raise MessageFailure("请为 Telegram 节点绑定已授权使用凭据的账号")
     try:

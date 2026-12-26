@@ -1,8 +1,8 @@
 import { request } from '@/utils/request'
 
 export const overviewApi = {
-  getSummaryStatus() {
-    return request.get('/overview/summary-status')
+  getSummaryStatus(config) {
+    return request.get('/overview/summary-status', null, config)
   },
   getPlatformStatus() {
     return request.get('/overview/platform-status')
@@ -10,7 +10,7 @@ export const overviewApi = {
   getNewDataStatus(params) {
     return request.get('/overview/new-data-status', params)
   },
-  getLatestIntelligence(params) {
-    return request.get('/overview/latest-intelligence', params)
+  getLatestIntelligence(params, config) {
+    return request.get('/overview/latest-intelligence', params, config)
   }
 }

@@ -15,6 +15,7 @@
         {{ data.signals.stalled }} 个执行租约逾期，{{ data.signals.failed }} 个任务失败。请核实执行器和存储权限。
       </p>
       <section v-if="data.verification" class="checks">
+        <p v-if="data.private_media">私有采集文件最近一次盘点共 {{ data.private_media.objects }} 个，{{ formatBytes(data.private_media.bytes) }}。有效引用 {{ data.private_media.links }} 处，未关联 {{ data.private_media.unassigned }} 个，未登记 {{ data.private_media.unregistered }} 个。</p>
         <p>已核对对象头 {{ ((data.verification.metadata_checked?.count || 0) + (data.verification.verified?.count || 0)).toLocaleString() }} 个，其中完整校验 {{ (data.verification.verified?.count || 0).toLocaleString() }} 个（{{ formatBytes(data.verification.verified?.bytes || 0) }}）。</p>
         <p v-if="data.signals.missing_links" class="notice">另有 {{ data.signals.missing_links }} 个有效归档位置已确认找不到原件。</p>
         <details v-if="data.completed_scopes?.length">

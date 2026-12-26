@@ -152,14 +152,58 @@
         </el-timeline>
         <article v-for="(site, name) in selected.collectors" :key="name">
           <b>{{ name }} · {{ site.version }}</b>
+          <section class="tg-progress" v-if="name === 'telegram' && sync">
+            <strong>{{ modes[sync.mode] || '同步' }}{{ sync.scope ? sync.scope === 'admins' ? ' · 管理员' : ' · 普通名单' : '' }}</strong>
+            <small v-if="!sync.same_action">同一范围的最近一次回执</small>
+            <dl>
+              <div v-for="[label,value] in [['已接收',sync.received],['已入库',sync.persisted],['待处理',sync.pending]]" :key="label">
+                <dt>{{ label }}</dt><dd>{{ value }}</dd>
+              </div>
+            </dl>
+            <small>以上按分项统计，含会话、消息、用户和成员关系。</small>
+            <p v-if="sync.bounds.low != null">已完成边界 {{ sync.bounds.low }} <span v-if="sync.bounds.high != null">· 本轮上界 {{ sync.bounds.high }}</span></p>
+            <p v-if="sync.bounds.before && !sync.bounds.done">续读位置 #{{ sync.bounds.before }} 之前</p>
+            <p v-if="sync.bounds.checked != null">本轮已复查 {{ sync.bounds.checked }} 条 · 未返回 {{ sync.bounds.gaps }} 条</p>
+            <p v-if="sync.unique != null">
+              {{ ['hidden','permission','restricted','repeated'].includes(sync.reason) ? '上次可见' : '本轮去重' }} {{ sync.unique }} 人
+              <span v-if="sync.bounds.offset"> · 续读偏移 {{ sync.bounds.offset }}</span>
+            </p>
+            <p>上次成功 {{ sync.last_success_at ? messageDate(sync.last_success_at) : '暂无' }}</p>
+            <p v-if="sync.reason" class="reason">{{ syncReasons[sync.reason] || '等待复核' }}{{ sync.pending ? ' · 已等待 ' + sync.age + ' 秒' : '' }}</p>
+            <details v-if="sync.samples?.length" class="tg-samples">
+              <summary>最近 {{ sync.samples.length }} 批回执 · 最长等待 {{ Math.max(...sync.samples.map(item => item.wait)) }} 秒</summary>
+              <small>按确认时间从新到旧，分项含已撤回项，消息数不含已撤回项。</small>
+              <ol :class="{ swipe: isMobile }" aria-label="同一同步范围的已确认批次">
+                <li v-for="(item,i) in sync.samples.slice().reverse()" :key="i">
+                  <time>{{ messageDate(item.at) }}</time>
+                  <span>{{ item.items }} 项 · {{ item.messages }} 条消息</span>
+                  <span :class="{ reason:item.wait >= 600 }">等待 {{ item.wait }} 秒</span>
+                  <small v-if="item.gaps || item.restricted || item.suppressed" class="reason">
+                    {{ [item.gaps && '未返回 ' + item.gaps + ' 条', item.restricted && '名单受限或读取失败',
+                        item.suppressed && '已撤回 ' + item.suppressed + ' 项'].filter(Boolean).join(' · ') }}
+                  </small>
+                </li>
+              </ol>
+            </details>
+          </section>
+          <el-alert v-if="name === 'telegram' && (sync?.feedback_failed || selected.telegram?.feedback_failed)" :closable="false" title="账号反馈未确认，请核对账号状态" type="warning" />
           <template v-if="name === 'telegram' && selected.telegram">
             <p>{{ selected.telegram.verified ? '身份核验通过' : '重放待确认页' }} · {{ selected.telegram.rpc_calls }} 次客户端操作</p>
             <p v-if="selected.telegram.conversation_id">会话 ID <code>{{ selected.telegram.conversation_id }}</code></p>
-            <p v-if="selected.telegram.messages != null">消息 {{ selected.telegram.messages }} 条 · {{ selected.telegram.exhausted ? '当前范围已读完' : '可继续读取' }}</p>
-            <p v-if="selected.telegram.coverage">成员 {{ selected.telegram.members }} 人 · {{ ({complete:'完整名单',partial:'部分可见',running:'待续跑',restricted:'受限'})[selected.telegram.coverage] }}</p>
-            <p v-if="selected.telegram.users != null">用户资料 {{ selected.telegram.users }} 条</p>
+            <p v-if="selected.telegram.messages != null">消息 {{ selected.telegram.messages }} 条 · {{ selected.telegram.checked != null ? '复查' : selected.telegram.exhausted ? '当前范围已读完' : '可继续读取' }}</p>
+            <p v-if="selected.telegram.coverage === 'restricted'">当前名单不可见，未统计成员人数</p>
+            <p v-else-if="selected.telegram.coverage">本页成员 {{ selected.telegram.members }} 人 · {{ ({complete:'完整名单',partial:'部分可见',running:'待续跑',failed:'扫描中断'})[selected.telegram.coverage] }}</p>
+            <p v-if="selected.telegram.users != null && selected.telegram.coverage !== 'restricted'">用户资料 {{ selected.telegram.users }} 条</p>
             <p v-if="selected.telegram.unresolved_users">未解析 {{ selected.telegram.unresolved_users }} 人</p>
-            <p>已投递 {{ selected.item_counts?.[name] ?? 0 }} 个分项 · {{ selected.site_seconds?.[name] ?? '—' }} 秒</p>
+            <template v-if="selected.telegram.media_selected != null">
+              <p>{{ selected.telegram.media_dry_run ? '媒体预演' : '媒体补采' }} · 选中 {{ selected.telegram.media_selected }} 处 · 归档 {{ selected.telegram.media_archived }} 处 · 已存在 {{ selected.telegram.media_existing }} 处</p>
+              <p>下载 {{ formatBytes(selected.telegram.media_bytes) }} · 重试 {{ selected.telegram.media_retries }} 次 · 排除 {{ selected.telegram.media_excluded }} 处 · 待复查 {{ selected.telegram.media_stale }} 处</p>
+              <p v-for="(item,i) in selected.telegram.media_results" :key="i">
+                {{ item.role === 'avatar' ? '头像' : '#' + item.message_id + ' ' + messageKindLabel(item.type) }} ·
+                {{ mediaReasons[item.reason] || archiveLabels[item.status] || (item.status === 'selected' ? '待补采' : '待续跑') }}
+              </p>
+            </template>
+            <p v-else>已投递 {{ selected.item_counts?.[name] ?? 0 }} 个分项 · {{ selected.site_seconds?.[name] ?? '—' }} 秒</p>
           </template>
           <p v-else>{{ selected.item_counts?.[name] ?? '—' }} 条 · {{ selected.site_seconds?.[name] ?? '—' }} 秒</p>
           <RequestUsage v-if="name !== 'telegram'" :stats="selected.request_stats?.[name]" :mobile="isMobile"/>
@@ -195,6 +239,13 @@ import { actionScheduleApi } from '@/api/actionSchedule'
 import RequestUsage from './RequestUsage.vue'
 import RuntimeRecordCard from './RuntimeRecordCard.vue'
 import RuntimeLibrary from './RuntimeLibrary.vue'
+import { archiveLabels, formatBytes } from '@/utils/files'
+import { messageKindLabel, messageDate, syncReasons } from '@/utils/message'
+
+const modes = { history: '历史回补', incremental: '增量追新', recheck: '旧消息复查', members: '成员扫描', refresh: '资料刷新' }
+const mediaReasons = { protected:'受保护', temporary:'限时内容', permission:'无权访问', removed:'已移除', changed:'来源已变更',
+  oversize:'文件超限', budget:'预算不足，待续跑', interrupted:'已中断', integrity:'完整性不符',
+  network:'网络中断', reference:'临时引用失效', storage:'存储未确认' }
 
 const router = useRouter()
 const backToTasks = () => router.push('/action/tasks')
@@ -218,6 +269,7 @@ const phase = ref(isMobile.value ? 'problem' : 'all')
 const term = ref(''), keyword = ref(''), backend = ref('all'), page = ref(1), more = ref(false)
 const local = ref(null), scheduler = ref(null), rows = ref([]), loading = ref(false), error = ref(''), refreshed = ref('')
 const open = ref(false), selected = ref(null), logs = ref([]), logState = ref('')
+const sync = computed(() => selected.value?.sync)
 const timeline = computed(() => [['创建',selected.value?.created_at],['启动',selected.value?.started_at],
   ['最后心跳',selected.value?.last_heartbeat_at],['结束',selected.value?.finished_at]].filter(entry => entry[1]))
 const health = computed(() => {
@@ -252,6 +304,7 @@ async function refresh() {
       canLog: !waiting && hasPerm(ops.runtimeLogs),
       color: /失败|超时|过期|超期/.test(stage) ? 'danger' : row.status === 'succeeded' ? 'success' : 'primary' }
   })
+  if (open.value && selected.value) selected.value = rows.value.find(r => r.id === selected.value.id) || selected.value
   loading.value = false
   refreshed.value = new Date().toLocaleTimeString()
 }
@@ -326,4 +379,19 @@ onUnmounted(() => { ++serial; clearInterval(timer) })
 .detail h3{font-size:17px;font-weight:650;margin:14px 0}
 .detail .el-timeline,.detail article{margin:22px 4px}
 .detail pre{white-space:pre-wrap;word-break:break-word;font-size:12px;padding:8px;background:#f3f6fb}
+.tg-progress { background:#f4f8ff; color:#334155; border-radius:10px; margin:10px 0; padding:12px; font-size:13px }
+.tg-progress dl { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:10px 0 }
+.tg-progress dl div { padding:8px; border-radius:8px; background:white }
+.tg-progress dt { font-size:12px; color:#566987 }
+.tg-progress dd { font-size:19px; font-weight:650 }
+.tg-progress .reason { color:#945419 }
+.tg-samples { margin-top:10px; border-top:1px solid #d9e5f5 }
+.tg-samples summary { padding:12px 0; color:#2059ae; cursor:pointer; font-weight:600 }
+.tg-samples ol { display:grid; gap:6px; max-height:230px; overflow:auto; margin-top:8px }
+.tg-samples li { padding:10px; display:grid; align-items:center; gap:5px; grid-template-columns:repeat(3,auto); background:white; border-radius:8px }
+.tg-samples li small { grid-column:1/-1 }
+.tg-samples time { color:#526883; font-variant-numeric:tabular-nums }
+.tg-samples .swipe { display:flex; scroll-snap-type:x mandatory; padding-bottom:5px }
+.tg-samples .swipe li { flex:0 0 75%; scroll-snap-align:start; grid-template-columns:1fr }
+.tg-samples .swipe time { font-weight:600 }
 </style>

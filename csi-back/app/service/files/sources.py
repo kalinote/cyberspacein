@@ -13,7 +13,7 @@ ES_FIELDS = (
 ).split()
 MONGO_EXTRA = {
     "platform": ("name", "is_deleted", "tags", "url"),
-    "user": ("uuid", "platform", "user_id"),
+    "user": ("uuid", "platform", "user_id", "source_id", "spider_name", "status"),
     "wiki": ("title", "status"),
     "wiki_revision": ("snapshot.title",),
     "analysis_artifact": ("retained_by", "expires_at"),
@@ -27,6 +27,7 @@ FIELDS = {
 }
 FIELDS["wiki_revision"] = ["revision", "wiki_id", "snapshot.title", "snapshot.content_tree"]
 FIELDS["manual"] = ["owner", "name", "file_id", "status", "version"]
+FIELDS["message"] += ["content_hash", "content_clock", "sequence", "version_conflict"]
 
 
 def identity(value) -> str:

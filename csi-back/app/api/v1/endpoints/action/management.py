@@ -16,6 +16,7 @@ from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.service.action.message_progress import progress_view
 from app.service.component.collector_draft import DraftRequest, generate_draft
 from app.service.component.trial_comparison import compare_samples
 from app.db.mongodb import get_mongodb
@@ -126,6 +127,7 @@ async def runtime_runs(
                     "collectors": "$collector_releases",
                     "item_counts": "$outputs.item_counts",
                     "telegram": "$outputs.telegram",
+                    "sync": "$telegram_sync",
                     "total_stored": "$outputs.total_stored",
                     "failed_sites": "$outputs.failed_spiders",
                     "site_seconds": "$outputs.site_seconds",
@@ -146,6 +148,24 @@ async def runtime_runs(
         ]
     )
     rows = await collection.aggregate(query, allowDiskUse=True).to_list(length=31)
+    targets = {row["id"]: row for row in rows[:30] if not waiting and "telegram" in (row.get("collectors") or {})}
+    if targets:
+        now = datetime.now(timezone.utc)
+        # 运行中心只读取范围和计数，暂存内容不离开数据库。
+        async for state in db.message_sync.aggregate([
+            {"$match": {"last_run": {"$in": list(targets)}}},
+            {"$project": {
+                "last_run": 1, "mode": 1, "member_filter": 1, "member_scan": 1, "cursor": 1, "failure": 1,
+                "feedback_failed": 1, "last_success_at": 1, "committed_at": 1, "last_receipt.action": 1,
+                "pending.received_at": 1, "pending.action": 1, "receipt_samples": 1,
+                "received": {"$size": {"$objectToArray": {"$ifNull": ["$pending.parts", {}]}}},
+                "saved": {"$size": {"$ifNull": ["$pending.acks", []]}},
+                "committed": {"$size": {"$ifNull": ["$last_receipt.keys", []]}},
+            }},
+        ]):
+            row = targets[state["last_run"]]
+            row["sync"] = progress_view(state, row["action_id"], now)
+            row["sync"]["samples"] = state.get("receipt_samples", [])
     return R.success(data={"items": rows[:30], "more": len(rows) > 30})
 
 

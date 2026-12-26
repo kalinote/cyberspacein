@@ -9,15 +9,18 @@
     </div>
     <template v-else-if="isLgUp">
       <DetailPageHeader class="conversation-head" :title="info.conversation_name" :back-handler="back">
-        <template #logo><div class="group-avatar"><Icon :icon="info.conversation_type === 'channel' ? 'mdi:bullhorn' : 'mdi:account-group'"/></div></template>
+        <template #logo>
+          <button v-if="avatar" class="group-avatar" aria-label="查看会话头像" @click="avatarViewer.open(avatar)"><FileThumb :item="avatar" /></button>
+          <div v-else class="group-avatar"><el-icon><Promotion v-if="info.conversation_type === 'channel'" /><ChatDotRound v-else /></el-icon></div>
+        </template>
         <template #title>
           <h1>{{ info.conversation_name }} <Icon v-if="info.verified" icon="mdi:check-decagram" class="verified"/></h1>
         </template>
         <template #tags>
           <el-tag><Icon icon="mdi:telegram" class="inline"/> Telegram</el-tag>
           <el-tag type="success">{{ chatType }}</el-tag>
-          <el-tag type="info">{{ info.visibility === 'public' ? '公开' : '非公开' }}</el-tag>
-          <AddToEvidenceButton :entity="evidence" />
+          <el-tag type="info">{{ info.profile_pending ? '资料待补建' : info.visibility === 'public' ? '公开' : '非公开' }}</el-tag>
+          <AddToEvidenceButton v-if="!info.profile_pending" :entity="evidence" />
           <a v-if="info.url" :href="info.url" rel="noopener noreferrer" target="_blank"><Icon icon="mdi:open-in-new"/>查看原始链接</a>
         </template>
       </DetailPageHeader>
@@ -27,14 +30,17 @@
       <div class="desk">
         <ArticleDetailWorkbench constrain-height pane-storage-key="message-detail-panes"
           :pane-defaults="{horizontal:[22,51,27],centerVertical:[62,38]}">
-          <template #left><MessageNotes v-bind="noteProps" @locate="jump" @change="loadNotes" @add="beginNote()" /></template>
+          <template #left>
+            <el-empty v-if="info.profile_pending" :image-size="72" description="会话资料补建后可添加标注" />
+            <MessageNotes v-else v-bind="noteProps" @locate="jump" @change="loadNotes" @add="beginNote()" />
+          </template>
           <template #center>
-            <MessageStream ref="stream" :info="info" :notes="notes" :anchor="anchor" @note="beginNote" @panel="openPanel" @selected="selected = $event" />
+            <MessageStream ref="stream" :info="info" :notes="notes" :anchor="anchor" @note="beginNote" @panel="openPanel" @person="person = $event" @decide="decide" @selected="selected = $event" @highlight="toggleTarget" @position="remember" @invalidate="load" />
           </template>
           <template #right>
             <div class="inspector">
               <MessagePanels :info="info" :facts="facts" :selected="selected" :tab="tab" @locate="jump"
-                @panel="openPanel" @sender="bySender" @highlight="toggleTarget" />
+                @panel="openPanel" @person="person = $event" @decide="decide" @highlight="toggleTarget" />
               <DetailRightActivityRail class="rail" :items="tabs" :model-value="tab" @update:model-value="openPanel" />
             </div>
           </template>
@@ -44,25 +50,28 @@
     <template v-else>
       <header class="mobile-head">
         <button aria-label="返回检索" @click="back"><el-icon><Back /></el-icon></button>
+        <button v-if="avatar" class="group-avatar" aria-label="查看会话头像" @click="avatarViewer.open(avatar)"><FileThumb :item="avatar" /></button>
         <button class="mobile-title" @click="openPanel('info')">
           <strong>{{ info.conversation_name }}</strong>
           <small>Telegram · {{ chatType }} · {{ formatCount(info.message_count) }} 条记录</small>
         </button>
-        <button v-if="hasPerm(PERM.operations.search.entity.execute)" aria-label="会话内检索" @click="stream?.showFilters()"><Icon icon="mdi:magnify" /></button>
-        <button aria-label="会话资料" @click="openPanel('info')"><Icon icon="mdi:information-outline" /></button>
+        <button v-if="hasPerm(PERM.operations.search.entity.execute)" aria-label="会话内检索" @click="stream?.showFilters()"><el-icon><Search /></el-icon></button>
+        <button aria-label="会话资料" @click="openPanel('info')"><el-icon><InfoFilled /></el-icon></button>
       </header>
-      <MessageStream ref="stream" mobile :info="info" :notes="notes" :anchor="anchor" @note="beginNote" @panel="openPanel" @selected="selected = $event" />
+      <MessageStream ref="stream" mobile :info="info" :notes="notes" :anchor="anchor" @note="beginNote" @panel="openPanel" @person="person = $event" @decide="decide" @selected="selected = $event" @highlight="toggleTarget" @position="remember" @invalidate="load" />
       <nav class="mobile-bar" aria-label="会话工具">
         <button v-for="item in mobileTabs" :key="item.key" :aria-pressed="sheet && tab === item.key" @click="openPanel(item.key)">
-          <Icon :icon="item.icon"/>{{ item.label }}
+          <el-icon><component :is="toolIcons[item.key]" /></el-icon>{{ item.label }}
         </button>
       </nav>
-      <MobileSheet v-model="sheet" destroy-on-close :title="mobileTabs.find(item => item.key === tab)?.label || '会话资料'">
+      <MobileSheet v-model="sheet" destroy-on-close :title="tab === 'history' ? '修订历史' : mobileTabs.find(item => item.key === tab)?.label || '会话资料'">
         <MessageNotes v-if="tab === 'notes'" v-bind="noteProps" @locate="jump" @change="loadNotes" @add="beginNote()" />
         <MessagePanels v-else mobile :info="info" :facts="facts" :selected="selected" :tab="tab"
-          @locate="jump" @panel="openPanel" @sender="bySender" @highlight="toggleTarget" />
+          @locate="jump" @panel="openPanel" @person="person = $event" @decide="decide" @highlight="toggleTarget" />
       </MobileSheet>
     </template>
+    <MessagePerson v-if="info?.can_members" :uid="person" :info="info" :mobile="!isLgUp" @close="person=''" @sender="bySender" />
+    <MessageMediaViewer v-if="info" ref="avatarViewer" :items="avatars" :rows="[info]" :mobile="!isLgUp" />
     <el-dialog v-model="editing" title="添加标注" :width="isLgUp ? '430px' : '92%'" append-to-body>
       <template v-if="draft">
         <p class="note-target">{{ draft.sender }} · {{ messageDate(draft.date) }}</p>
@@ -77,9 +86,11 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { rememberRecentVisit } from '@/stores/recentVisits'
+import { getAuthState } from '@/stores/auth'
 import { useRoute, useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import Header from '@/components/Header.vue'
 import DetailPageHeader from '@/components/page-header/DetailPageHeader.vue'
 import ArticleDetailWorkbench from '@/components/detail/ArticleDetailWorkbench.vue'
@@ -88,7 +99,11 @@ import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import AddToEvidenceButton from '@/components/evidence/AddToEvidenceButton.vue'
 import MessageStream from '@/components/message/MessageStream.vue'
 import MessagePanels from '@/components/message/MessagePanels.vue'
+import MessagePerson from '@/components/message/MessagePerson.vue'
 import MessageNotes from '@/components/message/MessageNotes.vue'
+import MessageMediaViewer from '@/components/message/MessageMediaViewer.vue'
+import FileThumb from '@/components/files/FileThumb.vue'
+import { useManagedFiles } from '@/composables/useManagedFiles'
 import { useMinLg } from '@/composables/useMinLg'
 import { messageApi } from '@/api/message'
 import { annotationApi } from '@/api/annotation'
@@ -100,14 +115,17 @@ import { messageDate, messageKindLabel } from '@/utils/message'
 const route = useRoute(), router = useRouter()
 const { isLgUp } = useMinLg()
 const info = ref(null), loading = ref(true), error = ref('')
+const avatarViewer = ref(null)
+const { items: avatars } = useManagedFiles('message', () => info.value?.can_media ? info.value : null, { preview: false })
+const avatar = computed(() => avatars.value.find(item => item.reference.role === 'avatar' && !item.blocked && item.actions.includes('thumbnail')))
 const selected = ref(null), stream = ref(null), notes = ref([]), noteError = ref(false)
-const tab = ref('info'), sheet = ref(false)
+const tab = ref('info'), sheet = ref(false), person = ref('')
 const draft = ref(null), editing = ref(false), saving = ref(false)
 const annotation = PERM.operations.target.annotation
 const anchor = computed(() => typeof route.query.anchor === 'string' ? route.query.anchor : '')
 const noteProps = computed(() => ({ notes: notes.value, active: selected.value?.uuid, error: noteError.value }))
 const chatType = computed(() => ({ channel: '频道', group: '普通群', supergroup: '超级群组' })[info.value?.conversation_type] || '会话')
-const evidence = computed(() => ({ entity_type: 'message', uuid: info.value.uuid, title: info.value.conversation_name, platform: 'Telegram' }))
+const evidence = computed(() => ({ entity_type: 'message', uuid: info.value.uuid, content_version: info.value.content_version, title: '会话资料', platform: 'Telegram' }))
 const formatCount = value => value == null ? '—' : value.toLocaleString('zh-CN')
 const facts = computed(() => {
   const group = info.value
@@ -124,13 +142,16 @@ const tabs = computed(() => [
   ...(info.value.can_media ? [{ key: 'media', label: '媒体', icon: 'mdi:image-multiple-outline' }] : []),
   ...(info.value.can_members ? [{ key: 'members', label: '成员', icon: 'mdi:account-multiple-outline' }] : []),
   { key: 'replies', label: '回复链', icon: 'mdi:file-tree-outline' },
+  ...(isLgUp.value && hasPerm(PERM.operations.content.timeline.read) ? [{ key: 'history', label: '修订历史', icon: 'mdi:history' }] : []),
 ])
-const mobileTabs = computed(() => [{ key: 'notes', label: '标注', icon: 'mdi:note-edit-outline' }, ...tabs.value.filter(t => t.key !== 'info')])
+const toolIcons = { notes:'EditPen', analysis:'DataAnalysis', media:'Picture', members:'User', replies:'ChatLineRound' }
+const mobileTabs = computed(() => [...(info.value.profile_pending ? [] : [{ key: 'notes', label: '标注', icon: 'mdi:note-edit-outline' }]), ...tabs.value.filter(t => t.key !== 'info')])
 let generation = 0, noteVersion = 0
 
 /** """返回原检索页，直接打开详情时回到统一检索。""" */
 function back() {
-  if (sheet.value) sheet.value = false
+  if (person.value) person.value = ''
+  else if (sheet.value) sheet.value = false
   else if (window.history.state?.back) router.back()
   else router.replace('/search')
 }
@@ -142,7 +163,9 @@ async function load() {
   info.value = selected.value = null
   tab.value = 'info'
   notes.value = []
+  draft.value = null
   sheet.value = editing.value = false
+  person.value = ''
   loading.value = true
   error.value = ''
   try {
@@ -166,12 +189,20 @@ async function load() {
   }
 }
 
-watch([() => route.params.uuid, () => route.params.conversationId, () => route.params.platformKey], load, { immediate: true })
-watch(isLgUp, () => { sheet.value = false })
+watch([() => route.params.uuid, () => route.params.conversationId, () => route.params.platformKey,
+  () => getAuthState().authorizationVersion], load, { immediate: true })
+watch(isLgUp, () => { sheet.value = false; if (tab.value === 'history') tab.value = 'info' })
+watch(() => selected.value?.uuid, uuid => { if (uuid) remember(uuid) })
+
+/** """只记录本会话已读锚点，不把标题、发送者和正文写到浏览器存储。""" */
+function remember(uuid) {
+  if (!info.value || route.name !== 'message-detail' || info.value.conversation_id !== route.params.conversationId) return
+  rememberRecentVisit({ name: route.name, params: route.params, query: { anchor: uuid } })
+}
 
 /** """仅取本会话的有效标注，原始偏移用于定位校验。""" */
 async function loadNotes() {
-  if (!hasPerm(annotation.read) || !info.value) return
+  if (!hasPerm(annotation.read) || !info.value || info.value.profile_pending) return
   const key = info.value.uuid, version = ++noteVersion
   noteError.value = false
   try {
@@ -186,9 +217,13 @@ async function loadNotes() {
 /** """支持选区、整条消息以及仅含附件的消息标注。""" */
 function beginNote(row = selected.value, selection = null) {
   if (!row) return ElMessage.info('请先选中一条消息')
-  const text = selection?.text || row.clean_content || row.media_resources?.[0]?.file_name || messageKindLabel(row.message_type)
+  const attachment = !!selection?.attachment || (!row.clean_content && row.media_resources?.length === 1)
+  if (attachment && !row.media_version) return ElMessage.info('附件版本待核实，请稍后再标注')
+  const whole = !attachment && !row.clean_content
+  const text = selection?.text || row.clean_content || (whole ? '[消息]' : row.media_resources[0].file_name || messageKindLabel(row.message_type))
   draft.value = { uuid: row.uuid, text, start: selection?.start ?? 0, sender: row.sender_name || '未知发送者',
-    date: row.publish_at, attachment: !row.clean_content || !!selection?.attachment, note: '', color: 'yellow' }
+    slot: selection?.slot ?? 0, mediaVersion: row.media_version, contentVersion: row.content_version,
+    date: row.publish_at, attachment, whole, note: '', color: 'yellow' }
   sheet.value = false
   editing.value = true
 }
@@ -201,7 +236,8 @@ async function saveNote() {
   try {
     await annotationApi.create({ entity_type: 'message', entity_uuid: info.value.uuid, content: d.note.trim(),
       target: { region: 'clean', text_offset: { start: d.start, end: d.start + d.text.length, text: d.text } },
-      meta: { message_uuid: d.uuid, sender: d.sender, date: d.date, color: d.color, attachment: d.attachment } })
+      meta: { message_uuid: d.uuid, content_version: d.contentVersion, sender: d.sender, date: d.date, color: d.color, attachment: d.attachment, whole: d.whole,
+        ...(d.attachment && d.slot != null && d.mediaVersion ? { attachment_slot: d.slot, media_version: d.mediaVersion } : {}) } })
     editing.value = false
     await loadNotes()
     ElMessage.success('标注已保存')
@@ -224,13 +260,40 @@ function jump(uuid) {
 
 /** """从成员面板进入群内发言检索。""" */
 function bySender(id) {
+  person.value = ''
   sheet.value = false
   stream.value?.showFilters(id)
 }
 
+/** """只操作管理员正在查看的本地版本，保留取消入口并复核会话。""" */
+async function decide(item, action) {
+  const cid = info.value?.conversation_id
+  if (!info.value?.can_manage || item.conversation_id !== cid) return
+  const remove = action === 'withdraw'
+  const title = remove ? '撤回本地消息' : action === 'announce' ? '确认为公告' : '取消公告标记'
+  const description = remove
+    ? '将从 CSI 中撤回消息 #' + item.message_id + '，原文和附件将停止展示，后续采集也不会恢复。此操作不可撤销，不影响 Telegram。'
+    : '将更改置顶消息 #' + item.message_id + ' 在本会话资料里的公告标记，不影响 Telegram。'
+  try {
+    await ElMessageBox.confirm(description, title, { type: 'warning', confirmButtonText: title, cancelButtonText: '取消', autofocus: false })
+  } catch { return }
+  if (cid !== info.value?.conversation_id) return
+  await messageApi.decide(item, action)
+  if (cid !== info.value?.conversation_id) return
+  if (remove) {
+    if (anchor.value === item.uuid) await router.replace({ query: { ...route.query, anchor: undefined } })
+    await load()
+  } else {
+    const { data } = await messageApi.info(cid)
+    if (cid === info.value?.conversation_id) info.value = data
+  }
+  ElMessage.success(remove ? '本地消息已撤回' : '公告标记已更新')
+}
+
 /** """复用重点目标操作，更新会话标记。""" */
-async function toggleTarget() {
-  const group = info.value
+async function toggleTarget(item) {
+  const group = item?.record_type === 'message' ? item : info.value
+  if (!group || group.conversation_id !== info.value?.conversation_id) return
   try {
     await highlightApi.setHighlight('message', group.uuid, { is_highlighted: !group.highlight, highlight_reason: '会话详情' })
     group.highlight = !group.highlight
@@ -247,6 +310,8 @@ async function toggleTarget() {
 .conversation-head :deep(.relative.z-10 > .el-button) { position:absolute; left:28px; top:8px }
 .conversation-head :deep(.flex.items-start) { max-width:80%; align-items:center }
 .group-avatar { display:grid; place-items:center; height:100%; width:100%; font-size:42px; color:white; background:linear-gradient(140deg,#5ab7f5,#2463bf) }
+.group-avatar .file-thumb { width:100%; height:100% }
+.mobile-head button.group-avatar { width:36px; height:36px; min-height:36px; min-width:36px; margin:0 6px 0 0; border-radius:50%; overflow:hidden }
 h1 { font-size:clamp(26px,2.35vw,38px); font-weight:750; line-height:1.2; overflow-wrap:anywhere; margin-bottom:10px }
 .verified { display:inline; color:#2586df; font-size:.7em }
 a, .conversation-head :deep(.el-link) { display:inline-flex; align-items:center; gap:5px; color:#2563dd; font-size:14px }
@@ -273,6 +338,6 @@ button { cursor:pointer }
 .mobile-title strong,.mobile-title small { overflow:hidden; max-width:100%; white-space:nowrap; text-overflow:ellipsis }
 .mobile-title small { font-size:12px; color:#64748b }
 .mobile-bar button { flex:1; flex-direction:column; font-size:12px; color:#475569; gap:2px }
-.mobile-bar button svg { font-size:21px }
+.mobile-bar button i { font-size:21px }
 .mobile-bar button[aria-pressed=true] { color:#2563eb }
 </style>

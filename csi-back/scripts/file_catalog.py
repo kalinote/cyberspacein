@@ -26,7 +26,7 @@ from app.service.files.gaps import check_gaps
 from app.service.files.previews import derive
 from app.service.files.storage import private_write_options
 from app.service.files.duplicates import verify_duplicates
-from app.service.files.periodic import periodic
+from app.service.files.periodic import check_private, periodic
 
 
 async def run(args):
@@ -65,7 +65,7 @@ async def run(args):
             if not job:
                 raise ValueError("任务不存在")
             return job_view(job)
-        if cmd in ("recover-online", "check-gaps", "derive", "verify-duplicates", "incremental", "daily"):
+        if cmd in ("recover-online", "check-gaps", "derive", "verify-duplicates", "incremental", "daily", "check-private"):
             plan = None
         elif cmd == "worker":
             query = {
@@ -100,7 +100,7 @@ async def run(args):
             )
         es, client = None, None
         if (
-            cmd in {"recover-online", "check-gaps", "incremental", "daily"}
+            cmd in {"recover-online", "check-gaps", "incremental", "daily", "check-private"}
             or plan is not None and (
                 plan.scope in ES_TYPES
                 or plan.command in {"revert-catalog", "reconcile", "repair"}
@@ -134,6 +134,11 @@ async def run(args):
         if cmd in {"incremental", "daily"}:
             start = datetime.fromisoformat(args.start) if args.start else None
             return await periodic(db, es, client, binding, daily=cmd == "daily", bootstrap=start)
+        if cmd == "check-private":
+            if args.ids or args.start or args.end or args.prefix or args.scope:
+                raise ValueError("私有盘点只接受固定的采集媒体范围")
+            return await check_private(db, es, client, binding, write=write, limit=args.max_objects,
+                                       seconds=args.seconds, max_bytes=args.max_bytes)
         if cmd == "verify-duplicates":
             if args.ids or args.start or args.end or args.scope:
                 raise ValueError("重复核验不接受来源过滤或任意位置")
@@ -166,7 +171,7 @@ async def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=("inspect", "init", *COMMANDS, "status", "pause", "cancel", "resume", "retry", "worker", "recover-online", "check-gaps", "derive", "verify-duplicates", "incremental", "daily")
+        "command", choices=("inspect", "init", *COMMANDS, "status", "pause", "cancel", "resume", "retry", "worker", "recover-online", "check-gaps", "derive", "verify-duplicates", "incremental", "daily", "check-private")
     )
     parser.add_argument("--for", dest="action", choices=COMMANDS, help="盘点指定动作的范围并生成指纹")
     parser.add_argument("--scope", "--owner-type", default="", help="来源类型或对账方向 objects / references")

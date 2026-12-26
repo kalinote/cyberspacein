@@ -9,6 +9,7 @@ class EvidenceEntityRef(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     entity_type: Literal["article", "forum", "post", "wiki", "message"]
     uuid: str = Field(min_length=1, max_length=128, pattern=r"^[\w.:-]+$")
+    content_version: str | None = Field(None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None)
 
 
 class EvidenceVersionSource(BaseModel):

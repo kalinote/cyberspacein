@@ -240,8 +240,15 @@ def run(ctx) -> dict:
         ):
             raise ComponentFailure("Telegram 仅支持独立采集节点")
         options.update({key: ctx.get_config(key) for key in TELEGRAM_FIELDS})
-        if not offline and (len(queues) != int(options["telegram_mode"] != "verify") or not getattr(ctx, "_message_exchange", None)):
+        mode = options["telegram_mode"]
+        if not offline and (mode not in {"verify", "history", "incremental", "members", "refresh", "recheck", "media_backfill"}
+                            or len(queues) != int(mode not in {"verify", "media_backfill"})
+                            or not getattr(ctx, "_message_exchange", None)):
             raise ComponentFailure("请检查 Telegram 专用节点和入库连接")
+        if mode == "media_backfill" and (offline or not options["media_enabled"]
+                                         or "candidates" not in ctx.files.operations
+                                         or options["media_dry_run"] != ("upload" not in ctx.files.operations)):
+            raise ComponentFailure("补采需要已验收的在线 SDK、专用站点和文件授权")
     options["platforms"] = platforms
     capacity = 1 if offline else collector_setting("CONCURRENCY")
     # 不同站点并发首次导入 bs4 和 bs4.dammit 时可能发生循环等待。
@@ -327,6 +334,8 @@ def run(ctx) -> dict:
         }
         if messaging is not None:
             summary["telegram"] = messaging
+            if messaging.get("media_archived"):
+                ctx.mark_successful_result()
         if export:
             summary["output_file"] = export.publish(ctx.raise_if_cancelled)
             ctx.mark_successful_result()

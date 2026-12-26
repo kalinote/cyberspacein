@@ -52,7 +52,7 @@
                 <el-alert v-if="resolveErrors[selection.id]" :title="resolveErrors[selection.id]" type="error" :closable="false" class="mb-3" />
                 <p v-if="selectedResolved?.resolved_at" class="text-xs text-gray-400 mb-3">读取于 {{ new Date(selectedResolved.resolved_at).toLocaleString('zh-CN') }}</p>
                 <div v-if="selectedResolved?.chain" class="p-3 rounded-lg bg-indigo-50 text-sm"><strong>{{ selectedResolved.chain.title }}</strong><p class="text-xs mt-2 text-gray-500">当前修订 {{ selectedResolved.chain.revision }} · {{ selectedResolved.chain.nodes.length }} 个节点 · {{ selectedResolved.chain.edges.length }} 条关系</p><p class="text-xs mt-2">{{ selectedResolved.chain.purpose }}</p></div>
-                <div v-for="item in selectedResolved?.items || []" :key="`${item.entity_type}:${item.uuid}`" class="entity-preview"><el-tag v-if="item.missing" type="danger" size="small">实体缺失</el-tag><router-link :to="entityDetailPath(item)" target="_blank" class="text-sm font-medium text-blue-600">{{ item.title || '查看实体' }} ↗</router-link><p class="text-xs text-gray-400 mt-1">{{ item.platform }} · {{ item.crawled_at || item.last_edit_at || '时间未提供' }}</p><p class="text-xs text-gray-500 mt-2 line-clamp-4 whitespace-pre-wrap">{{ item.clean_content }}</p><el-button v-if="selectedNode.kind === 'collection' && editable && !selectedEntry?.data.inherited" link type="danger" size="small" :disabled="selectedNode.members.length === 1" @click="removeMember(item)">移出集合</el-button></div>
+                <div v-for="item in selectedResolved?.items || []" :key="`${item.entity_type}:${item.uuid}`" class="entity-preview"><el-tag v-if="item.missing" type="danger" size="small">实体缺失</el-tag><el-tag v-if="item.entity_type==='message'" :type="item.version_status==='current' ? 'success' : 'warning'" size="small">{{ item.version_status==='changed' ? '依据已变更' : item.version_status==='current' ? '版本一致' : '版本未绑定' }}</el-tag><router-link :to="entityDetailPath(item)" target="_blank" class="text-sm font-medium text-blue-600">{{ item.title || '查看实体' }} ↗</router-link><p class="text-xs text-gray-400 mt-1">{{ item.platform }} · {{ item.crawled_at || item.last_edit_at || '时间未提供' }}</p><p class="text-xs text-gray-500 mt-2 line-clamp-4 whitespace-pre-wrap">{{ item.clean_content }}</p><el-button v-if="selectedNode.kind === 'collection' && editable && !selectedEntry?.data.inherited" link type="danger" size="small" :disabled="selectedNode.members.length === 1" @click="removeMember(item)">移出集合</el-button></div>
                 <el-empty v-if="selectedResolved?.total === 0" description="当前没有匹配的实体" :image-size="50" />
                 <div v-if="selectedResolved?.total > 30" class="my-3"><p class="text-xs text-gray-400 mb-2">共 {{ selectedResolved.total }} 个成员，图中展开当前页。</p><el-pagination small :current-page="selectedResolved.page" :page-size="30" :total="selectedResolved.total" layout="prev, pager, next" :pager-count="5" @current-change="resolveSelection" /></div>
                 <el-button v-if="selectedNode.kind === 'collection' && editable && !selectedEntry?.data.inherited" size="small" @click="openPicker('members')">补充集合成员</el-button>
@@ -76,7 +76,7 @@
                 <el-form-item label="关系说明"><el-input v-model="selectedEdge.description" type="textarea" :rows="4" maxlength="20000" placeholder="为什么建立这条关系？有哪些依据或疑点？" /></el-form-item>
                 <p v-if="['先于', '导致'].includes(selectedEdge.label)" class="text-xs text-amber-600 mb-4">时间先后与因果关系需要分别判断，请在说明中记录理由。</p>
                 <div class="flex justify-between items-center mb-3"><h3 class="text-sm font-semibold">原文依据</h3><el-button size="small" @click="openPicker('anchors')">添加依据</el-button></div>
-                <div v-for="(anchor, index) in selectedEdge.anchors" :key="index" class="bg-gray-50 rounded-lg border border-gray-200 p-3 mb-3"><router-link :to="entityDetailPath(anchor.entity)" target="_blank" class="text-xs text-blue-600 break-all">{{ anchor.entity.entity_type }} · {{ anchor.entity.uuid }} ↗</router-link><el-input v-model="anchor.quote" type="textarea" :rows="3" maxlength="10000" placeholder="摘录原文，保留支持该关系的具体内容" class="mt-3" /><el-input v-model="anchor.locator" maxlength="1000" placeholder="定位说明：段落、楼层或时间点" class="mt-2" /><el-button link type="danger" size="small" @click="selectedEdge.anchors.splice(index, 1)">移除依据</el-button></div>
+                <div v-for="(anchor, index) in selectedEdge.anchors" :key="index" class="bg-gray-50 rounded-lg border border-gray-200 p-3 mb-3"><router-link :to="entityDetailPath(anchor.entity)" target="_blank" class="text-xs text-blue-600 break-all">{{ anchor.entity.entity_type }} · {{ anchor.entity.uuid }} ↗</router-link><p v-if="anchor.entity.entity_type==='message'" class="mt-2 text-xs text-gray-500">消息依据只保留位置和版本</p><el-input v-else v-model="anchor.quote" type="textarea" :rows="3" maxlength="10000" placeholder="摘录原文，保留支持该关系的具体内容" class="mt-3" /><el-input v-model="anchor.locator" maxlength="1000" placeholder="定位说明：段落、楼层或时间点" class="mt-2" /><el-button link type="danger" size="small" @click="selectedEdge.anchors.splice(index, 1)">移除依据</el-button></div>
                 <el-button type="danger" plain size="small" class="mt-4" @click="removeEdge">删除关系</el-button>
               </el-form>
             </div>
@@ -126,7 +126,7 @@ import { useMobileViewport } from '@/composables/useMobileViewport';
 import { rememberRecentVisit } from '@/stores/recentVisits';
 import { safeMode } from '@/stores/safeMode';
 import { evidenceApi } from '@/api/evidence';
-import { CHAIN_STATUS, RELATION_STATUS, NODE_KINDS, evidenceId, makeEvidenceNode, graphPayload, projectEvidenceGraph, entityDetailPath } from '@/utils/evidence';
+import { CHAIN_STATUS, RELATION_STATUS, NODE_KINDS, evidenceId, makeEvidenceNode, graphPayload, projectEvidenceGraph, entityDetailPath, hasMessageRefs } from '@/utils/evidence';
 import { hasPerm } from '@/utils/permissionKit';
 import { PERM } from '@/utils/permissions';
 const router = useRouter(),
@@ -256,7 +256,7 @@ async function load() {
     if (sequence !== loadSequence || !pageActive) return;
     if (isMobile.value && !hasPerm(PERM.operations.evidence.chain.read)) throw new Error('当前账号没有读取证据链的权限');
     graph.value = response.data;
-    rememberRecentVisit(route, graph.value.title);
+    rememberRecentVisit(route, hasMessageRefs(graph.value) ? '会话证据链' : graph.value.title)
     savedState.value = serialized.value;
     resolved.value = {};
     resolveErrors.value = {};
@@ -297,7 +297,7 @@ async function save() {
     if (!editable.value) { saveError.value = '编辑权限已变更，请重新加载确认服务器状态；本地草稿已保留'; return false; }
     graph.value.revision = response.data.revision;
     savedState.value = submitted;
-    rememberRecentVisit(route, graph.value.title);
+    rememberRecentVisit(route, hasMessageRefs(graph.value) ? '会话证据链' : graph.value.title)
     ElMessage.success('证据链已保存');
     return true;
   } catch (e) {
@@ -738,6 +738,7 @@ function arrange(mode) {
   }));
 }
 function exportGraph() {
+  if (hasMessageRefs(graph.value)) return ElMessage.warning('含消息引用的证据链仅限在系统内查看')
   const blob = new Blob([JSON.stringify({
     id: graph.value.id,
     revision: graph.value.revision,

@@ -3,6 +3,10 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from elasticsearch import AsyncElasticsearch
+from fastapi import Request
+
+from app.core.exceptions import ForbiddenException
+from app.service.message import message_query, visible_chats
 
 from app.schemas.constants import ALL_INDEX
 from app.core.safe_mode import SAFE_FILTER, safe_mode, visible_query
@@ -97,7 +101,51 @@ def _change_rate_percent(first_count: int, last_count: int, bucket_count: int) -
     return (last_count - first_count) / first_count * 100.0
 
 
-async def fetch_platform_status(es: AsyncElasticsearch) -> OverviewPlatformStatusSchema:
+async def overview_chats(request: Request) -> list[str]:
+    """统计接口仅使用已鉴权请求的可读来源，没有消息权限时沿用原三类统计。"""
+    context = getattr(request.state, "auth_context", None)
+    if not context:
+        return []
+    try:
+        return await visible_chats(context.user)
+    except ForbiddenException:
+        return []
+
+
+async def message_counts(es, ids) -> dict:
+    """分别统计可见消息、群和频道，列表、平台详情与总览共用一致的统计口径。
+
+    Args:
+        es: 当前只读检索连接。
+        ids: 当前访问者有权查看的会话编号。
+    """
+    start, now = _today_range_bounds()
+    window = {"gte": start.isoformat(), "lte": now.isoformat()}
+    values = {"messages": 0, "groups": 0, "channels": 0, "today": 0, "crawled": 0, "latest": None}
+    if not ids:
+        return values
+    result = await es.search(index="message", ignore_unavailable=True, allow_no_indices=True, size=0,
+        query=message_query(ids, [], roles=["conversation", "message"]), aggs={
+            "messages": {"filter": {"term": {"record_type": "message"}}, "aggs": {
+                "today": {"filter": {"range": {"publish_at": window}}},
+                "crawled": {"filter": {"range": {"crawled_at": window}}},
+                "latest": {"max": {"field": "publish_at"}},
+            }},
+            "chats": {"filter": {"term": {"record_type": "conversation"}}, "aggs": {
+                "groups": {"filter": {"terms": {"conversation_type": ["group", "supergroup"]}}},
+                "channels": {"filter": {"term": {"conversation_type": "channel"}}},
+            }},
+        })
+    aggs = result.get("aggregations") or {}
+    if aggs:
+        messages, chats = aggs["messages"], aggs["chats"]
+        values.update(messages=messages["doc_count"], groups=chats["groups"]["doc_count"],
+                      channels=chats["channels"]["doc_count"], today=messages["today"]["doc_count"],
+                      crawled=messages["crawled"]["doc_count"], latest=_max_agg_to_datetime(messages["latest"]))
+    return values
+
+
+async def fetch_platform_status(es: AsyncElasticsearch, message_ids=()) -> OverviewPlatformStatusSchema:
     count_filter = {"query": SAFE_FILTER} if safe_mode.get() else {}
     count_result = await es.count(index=ALL_INDEX, ignore_unavailable=True, **count_filter)
     total_doc_count = int(count_result.get("count", 0))
@@ -118,7 +166,16 @@ async def fetch_platform_status(es: AsyncElasticsearch) -> OverviewPlatformStatu
         platform = key if isinstance(key, str) else (str(key) if key is not None else "")
         by_platform.append(OverviewPlatformCountSchema(platform=platform, doc_count=int(b.get("doc_count", 0))))
 
-    return OverviewPlatformStatusSchema(by_platform=by_platform, total_doc_count=total_doc_count)
+    counts = await message_counts(es, message_ids)
+    if counts["messages"] or counts["groups"] or counts["channels"]:
+        telegram = next((row for row in by_platform if row.platform == "Telegram"), None)
+        if not telegram:
+            telegram = OverviewPlatformCountSchema(platform="Telegram", doc_count=0)
+            by_platform.append(telegram)
+        telegram.doc_count += counts["messages"]
+        telegram.group_count, telegram.channel_count = counts["groups"], counts["channels"]
+        by_platform.sort(key=lambda row: row.doc_count, reverse=True)
+    return OverviewPlatformStatusSchema(by_platform=by_platform, total_doc_count=total_doc_count + counts["messages"])
 
 
 def _today_range_bounds(now: Optional[datetime] = None) -> tuple[datetime, datetime]:
@@ -152,7 +209,7 @@ def _max_agg_to_datetime(agg: dict) -> Optional[datetime]:
         return None
 
 
-async def fetch_summary_status(es: AsyncElasticsearch) -> OverviewSummaryStatusSchema:
+async def fetch_summary_status(es: AsyncElasticsearch, message_ids=()) -> OverviewSummaryStatusSchema:
     today_start, now = _today_range_bounds()
     gte = today_start.isoformat()
     lte = now.isoformat()
@@ -180,22 +237,25 @@ async def fetch_summary_status(es: AsyncElasticsearch) -> OverviewSummaryStatusS
     today_new = int(aggs.get("today_new", {}).get("doc_count", 0))
     latest = _max_agg_to_datetime(aggs.get("latest_last_edit") or {})
 
+    counts = await message_counts(es, message_ids)
     return OverviewSummaryStatusSchema(
-        total_doc_count=total,
-        today_crawl_count=today_crawl,
-        today_new_count=today_new,
-        latest_last_edit_at=latest,
+        total_doc_count=total + counts["messages"],
+        message_count=counts["messages"], group_count=counts["groups"], channel_count=counts["channels"],
+        today_crawl_count=today_crawl + counts["crawled"],
+        today_new_count=today_new + counts["today"],
+        latest_last_edit_at=max((dt for dt in (latest, counts["latest"]) if dt), default=None),
     )
 
 
 async def fetch_latest_intelligence(
-    es: AsyncElasticsearch, limit: int
+    es: AsyncElasticsearch, limit: int, message_ids=()
 ) -> OverviewLatestIntelligenceSchema:
     """查询按内容时间倒序排列的最新情报。
 
     Args:
         es: Elasticsearch 异步客户端。
         limit: 返回记录数量。
+        message_ids: 已授权的群和频道编号。
 
     Returns:
         仅包含可解析内容时间的情报记录及裁剪后的正文摘要。
@@ -243,7 +303,25 @@ async def fetch_latest_intelligence(
             last_edit_at=last_edit_at,
             is_highlighted=source.get("is_highlighted") or False,
         ))
-    return OverviewLatestIntelligenceSchema(items=items)
+    if message_ids:
+        recent = await es.search(index="message", ignore_unavailable=True, allow_no_indices=True, size=limit,
+            query=message_query(message_ids, [{"exists": {"field": "publish_at"}}]),
+            sort=[{"publish_at": {"order": "desc", "unmapped_type": "date"}},
+                  {"sequence": {"order": "desc", "unmapped_type": "long"}}],
+            source=["uuid", "conversation_id", "conversation_name", "publish_at", "clean_content", "highlight"])
+        for hit in recent["hits"]["hits"]:
+            row = hit["_source"]
+            stamp = parse_datetime(row.get("publish_at"))
+            if stamp:
+                items.append(OverviewLatestIntelligenceItemSchema(
+                    uuid=row["uuid"], entity_type="message", platform="Telegram",
+                    title=row.get("conversation_name") or "会话消息", section="消息",
+                    conversation_id=row["conversation_id"], is_highlighted=bool(row.get("highlight")),
+                    clean_content=(row.get("clean_content") or "仅包含附件或服务事件")[:200],
+                    last_edit_at=stamp.astimezone(TZ_SH),
+                ))
+        items.sort(key=lambda row: row.last_edit_at, reverse=True)
+    return OverviewLatestIntelligenceSchema(items=items[:limit])
 
 
 async def fetch_time_field_stats(
@@ -252,6 +330,7 @@ async def fetch_time_field_stats(
     unit: OverviewTimeUnitEnum,
     n: int,
     platform_keyword: Optional[str] = None,
+    message_ids=(),
 ) -> OverviewTimeSeriesStatsSchema:
     start_local, end_local = compute_time_window(unit, n)
     day_span = (end_local.date() - start_local.date()).days + 1
@@ -298,6 +377,20 @@ async def fetch_time_field_stats(
     total = _get_es_total(result)
     buckets_raw = result.get("aggregations", {}).get("timeline", {}).get("buckets", [])
 
+    if message_ids and platform_keyword in (None, "Telegram"):
+        clock = "publish_at" if field == "content_time" else "crawled_at"
+        extra = await es.search(index="message", ignore_unavailable=True, allow_no_indices=True, size=0,
+            track_total_hits=True, query=message_query(message_ids, [
+                {"range": {clock: {"gte": start_iso, "lte": end_iso}}}
+            ]), aggs={"timeline": {"date_histogram": {
+                **body["aggs"]["timeline"]["date_histogram"], "field": clock,
+            }}})
+        total += _get_es_total(extra)
+        combined = {b["key"]: dict(b) for b in buckets_raw}
+        for bucket in extra.get("aggregations", {}).get("timeline", {}).get("buckets", []):
+            current = combined.setdefault(bucket["key"], {**bucket, "doc_count": 0})
+            current["doc_count"] += bucket["doc_count"]
+        buckets_raw = [combined[key] for key in sorted(combined)]
     buckets: list[OverviewTimeBucketSchema] = []
     for b in buckets_raw:
         try:

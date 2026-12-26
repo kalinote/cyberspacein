@@ -12,7 +12,7 @@ from app.schemas.general import PageParamsSchema, PageResponseSchema
 from app.schemas.response import ApiResponseSchema
 from app.schemas.search import (
     EntitySearchRequestSchema,
-    SearchResultSchema,
+    EntitySearchPage,
     SearchTemplateCreateRequestSchema,
     SearchTemplateSchema,
     SearchTemplateUpdateRequestSchema,
@@ -28,7 +28,7 @@ router = APIRouter(
 )
 
 
-@router.post("/entity", response_model=PageResponseSchema[SearchResultSchema], summary="搜索实体")
+@router.post("/entity", response_model=EntitySearchPage, summary="搜索实体")
 async def search_entity(params: EntitySearchRequestSchema, request: Request):
     """
     搜索实体接口，支持关键词/向量/融合三种搜索模式，多种过滤条件
@@ -37,7 +37,8 @@ async def search_entity(params: EntitySearchRequestSchema, request: Request):
     if not es:
         return ApiResponseSchema.error(code=250001, message="Elasticsearch连接未初始化")
 
-    if "message" in (params.entity_type or []) or params.message_records or params.conversation_id:
+    if ("message" in (params.entity_type or []) or params.message_records or params.conversation_id
+            or params.conversation_visibility or params.message_type or params.sender_id):
         return await search_with_messages(es, params, request.state.auth_context.user)
     try:
         return await search_entity_service(es, params, instruct="Given a web search query, retrieve relevant passages that answer the query")

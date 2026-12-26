@@ -169,7 +169,7 @@ def create_component_token(
                 "sdk:signals",
                 *(["sdk:account:credentials"] if account_attempt is not None and not account_report_only else []),
                 *([s for s in file_scopes or () if s in {
-                    "sdk:files:register", "sdk:files:commit", "sdk:files:receipts",
+                    "sdk:files:register", "sdk:files:commit", "sdk:files:receipts", "sdk:files:telegram",
                 }] if file_attempt is not None else []),
                 *(["sdk:messaging"] if message_attempt is not None else []),
                 *(["sdk:account:report"] if account_attempt is not None else []),

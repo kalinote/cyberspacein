@@ -41,7 +41,10 @@ async def measure(db, field, now):
             {"$count": "count"},
         ], maxTimeMS=5000)
         return next((item["count"] for item in await missing.to_list(1)), 0)
-    pending = {"kind": {"$in": ["file_ingest", "file_sync"]}, "status": {"$in": ["prepared", "pending_reconcile", "retry"]}}
+    pending = {"$or": [
+        {"kind": {"$in": ["file_ingest", "file_sync"]}, "status": {"$in": ["prepared", "pending_reconcile", "retry"]}},
+        {"kind": "telegram_media", "status": {"$in": ["pending", "verified"]}, "lease_until": {"$lt": now}},
+    ]}
     if field == "pending":
         return await db.file_jobs.count_documents(pending, maxTimeMS=5000)
     if field == "recovery_failed":
@@ -54,7 +57,7 @@ async def measure(db, field, now):
         )
     if field == "conflicts":
         return await db.file_jobs.count_documents({
-            "kind": {"$in": ["file_request", "file_manifest"]}, "created_at": {"$gte": now - timedelta(hours=1)},
+            "kind": {"$in": ["file_request", "file_manifest", "telegram_media"]}, "created_at": {"$gte": now - timedelta(hours=1)},
             "$or": [{"results.status": {"$in": ["conflict", "unconfirmed"]}}, {"status": "failed"}],
         }, maxTimeMS=5000)
     if field in {"queued_seconds", "pending_seconds"}:
@@ -108,6 +111,7 @@ async def summary(db):
     return {
         "at": now,
         "objects": objects,
+        "private_media": (await db.file_jobs.find_one({"_id": "private:telegram"}) or {}).get("counters"),
         "jobs": jobs,
         "verification": checks,
         "completed_scopes": results,

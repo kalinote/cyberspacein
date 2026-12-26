@@ -79,6 +79,8 @@ import { wikiApi } from '@/api/wiki'
 import { evidenceApi } from '@/api/evidence'
 import { highlightApi } from '@/api/highlight'
 import { searchApi } from '@/api/search'
+import { searchCategories } from '@/utils/message'
+import { safeMode } from '@/stores/safeMode'
 import MobileHighlightCard from '@/components/target/MobileHighlightCard.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import { hasPerm, hasAll } from '@/utils/permissionKit'
@@ -96,6 +98,7 @@ const collections = computed(() => mobileEntries.value.filter(entry => entry.pat
 const entryLabels = { '/search': '情报检索', '/target/highlights': '重点实体', '/target/wiki': '专题 Wiki', '/target/evidence': '证据链' }
 const entryDescriptions = { '/search': '搜索全部情报材料', '/target/highlights': '继续阅读重要线索', '/target/wiki': '查阅专题与引用', '/target/evidence': '追溯材料之间的关联' }
 const canPreview = computed(() => hasAll([PERM.pages.target.access, PERM.pages.target.highlights.visible, PERM.pages.target.highlights.access, PERM.operations.search.entity.execute]))
+const canReadMessages = computed(() => hasPerm(PERM.operations.content.message.read))
 const highlightTotal = ref(null)
 const { counts } = useOverviewCounts([
   { permission: PERM.operations.target.wiki.read, fetch: () => wikiApi.listPages({ page: 1, pageSize: 1 }), fields: { wiki: 'total' } },
@@ -131,6 +134,7 @@ async function loadHighlightPreview() {
     const params = {
       page: 1,
       page_size: 6,
+      ...searchCategories([], canReadMessages.value),
       is_highlighted: true,
       search_mode: 'keyword',
       sort_by: 'time',
@@ -159,7 +163,7 @@ async function cancelHighlight(entity) {
   const type = String(entity.entity_type || '').toLowerCase()
   const key = type + ':' + entity.uuid
   if (!active || !canPreview.value || !hasPerm(PERM.operations.target.highlight.update)
-    || !entity.uuid || !['article', 'post', 'forum'].includes(type) || cancelling.has(key)) return
+    || !entity.uuid || !['article', 'post', 'forum', 'message'].includes(type) || cancelling.has(key)) return
   cancelling.add(key)
   entity._highlightLoading = true
   try {
@@ -178,9 +182,12 @@ async function cancelHighlight(entity) {
 
 onMounted(loadHighlightPreview)
 onActivated(() => { if (!active) { active = true; return loadHighlightPreview() } })
-onDeactivated(() => { active = false; previewSequence++; highlightLoading.value = false })
+onDeactivated(() => { active = false; previewSequence++; highlightLoading.value = false; highlightItems.value = [] })
 onBeforeUnmount(() => { active = false; previewSequence++ })
-watch(canPreview, () => { if (active) loadHighlightPreview() })
+watch([canPreview, canReadMessages, safeMode], () => {
+  highlightItems.value = []
+  if (active) loadHighlightPreview()
+})
 </script>
 
 <style scoped>

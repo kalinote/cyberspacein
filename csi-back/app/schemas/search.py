@@ -3,11 +3,14 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.schemas.general import PageParamsSchema
+from app.schemas.general import PageParamsSchema, PageResponseSchema
 
 if TYPE_CHECKING:
     from app.models.search_template import SearchTemplateModel
 from app.schemas.constants import SearchModeEnum
+
+
+SNAPSHOT_PATTERN = r"^(start|[A-Za-z0-9_-]{32})$"
 
 
 class EntitySearchRequestSchema(PageParamsSchema):
@@ -18,8 +21,10 @@ class EntitySearchRequestSchema(PageParamsSchema):
     search_mode: SearchModeEnum = Field(default=SearchModeEnum.KEYWORD, description="搜索模式：keyword关键词、vector向量、hybrid融合")
     platform: str | None = Field(default=None, description="平台过滤，精确匹配")
     entity_type: list[str] | None = Field(default=None, description="实体类型过滤，支持 article、forum、post、message，传列表按或条件匹配")
+    snapshot: str | None = Field(None, pattern=SNAPSHOT_PATTERN)
     message_records: list[Literal["conversation", "message"]] | None = Field(None, description="会话资料或消息")
     conversation_id: str | None = Field(None, pattern=r"^-[1-9][0-9]{0,18}$")
+    conversation_visibility: Literal["public", "private"] | None = Field(None, description="仅筛选已核实会话的公开范围")
     message_type: str | None = Field(None, max_length=40)
     sender_id: str | None = Field(None, max_length=32)
     author: str | None = Field(default=None, description="作者名过滤，精确匹配")
@@ -77,6 +82,7 @@ class SearchResultSchema(BaseModel):
     author_uuid: str | None = Field(default=None, description="作者UUID")
     author_name: str = Field(description="作者名称")
     record_type: str | None = None
+    content_version: str | None = None
     conversation_id: str | None = None
     message_type: str | None = None
     sender_type: str | None = None
@@ -89,6 +95,12 @@ class SearchResultSchema(BaseModel):
     confidence: float = Field(default=1, description="置信度")
     is_highlighted: bool | None = Field(default=None, description="是否为重点目标")
     keywords_hits: int = Field(default=0, description="关键词命中次数")
+
+
+class EntitySearchPage(PageResponseSchema[SearchResultSchema]):
+    """旧请求仍只返回原分页字段，消息搜索可显式申请短期阅读快照。"""
+
+    snapshot: str | None = Field(None, exclude_if=lambda value: value is None)
 
 
 class SearchTemplateSchema(BaseModel):

@@ -25,7 +25,7 @@ from app.utils.id_lib import generate_id
 from app.utils.async_fetch import async_download_file
 from app.utils.file_security import validate_image_file, get_file_extension_from_mime, calculate_file_hash
 from app.utils.cos import upload_bytes_with_public_url, file_exists
-from app.service.overview import fetch_time_field_stats
+from app.service.overview import fetch_time_field_stats, message_counts, overview_chats
 
 logger = logger.bind(name=__name__)
 
@@ -201,14 +201,17 @@ async def get_platform_list(
     return PageResponseSchema.create(results, total, params.page, params.page_size)
 
 @router.get("/detail/{platform_id}", response_model=ApiResponseSchema[PlatformBaseInfoSchema], summary="获取平台详情")
-async def get_platform_detail(platform_id: str):
+async def get_platform_detail(platform_id: str, message_ids=Depends(overview_chats)):
     platform = await PlatformModel.find_one({"_id": platform_id})
     if not platform:
         return ApiResponseSchema.error(code=240407, message=f"平台不存在，ID: {platform_id}")
     if safe_mode.get() and any(tag.strip().upper() == "NSFW" for tag in platform.tags):
         return ApiResponseSchema.error(code=240451, message=BLOCKED_MESSAGE)
     
-    return ApiResponseSchema.success(data=PlatformBaseInfoSchema.from_doc(platform))
+    data = PlatformBaseInfoSchema.from_doc(platform)
+    if platform.type == "message" and platform.name == "Telegram":
+        data.message_stats = await message_counts(get_es(), message_ids)
+    return ApiResponseSchema.success(data=data)
 
 
 @router.get(
@@ -219,6 +222,7 @@ async def get_platform_detail(platform_id: str):
 async def get_platform_new_data_status(
     platform_id: str,
     params: Annotated[OverviewTimeSeriesParamsSchema, Depends(_time_series_params)],
+    message_ids=Depends(overview_chats),
 ):
     platform = await PlatformModel.find_one({"_id": platform_id})
     if not platform:
@@ -232,7 +236,7 @@ async def get_platform_new_data_status(
             "last_edit_at",
             params.unit,
             params.n,
-            platform_keyword=platform.name,
+            platform_keyword=platform.name, message_ids=message_ids,
         )
     except Exception as e:
         logger.exception(f"数据更新统计失败: {e}")

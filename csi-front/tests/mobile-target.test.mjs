@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import * as Vue from 'vue'
+import * as message from '../src/utils/message.js'
 import { babelParse, compileScript, compileTemplate, parse } from 'vue/compiler-sfc'
 import { PERM } from '../src/utils/permissions.js'
 import { KNOWLEDGE_DESTINATIONS } from '../src/utils/knowledgeNavigation.js'
@@ -25,6 +26,7 @@ function loadComponent(path, { search, highlight, request, denied = [], mobile =
   const imports = {
     vue: { ...Vue, onMounted: callback => hooks.mounted.push(callback), onActivated: callback => hooks.activated.push(callback), onDeactivated: callback => hooks.deactivated.push(callback), onBeforeUnmount: callback => hooks.unmount.push(callback) },
     '@/utils/agent/investigation': investigation,
+    '@/utils/message': message,
     '@/stores/auth': { getAuthState: () => ({ sessionId: '验收会话' }) },
     '@/api/agent': { agentApi: { getAgentsConfigList: async () => ({ data: [] }) } },
     'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push() {} }), onBeforeRouteLeave: callback => hooks.leave.push(callback) },
@@ -92,6 +94,28 @@ test('手机资料入口只呈现真实重点材料，保留独立入口权限�
   assert.equal(nodes(tree, 'button').find(node => renderedText(node).includes('专题 Wiki')).props.disabled, true)
   assert.doesNotMatch(renderedText(tree), /活跃目标|已完成目标|分类统计|优先级分布/)
   page.stop()
+})
+
+test('重点列表仅对有权用户合并消息范围，群资料与消息可以独立选取', async () => {
+  const calls = []
+  for (const permitted of [false, true]) {
+    const page = loadComponent(listPath, {
+      denied: permitted ? [] : [PERM.operations.content.message.read],
+      search: async params => {
+        calls.push(params)
+        return { code:0, data:{ items:[], total:0 } }
+      },
+    })
+    await page.state.loadData()
+    assert.equal(calls.at(-1).entity_type?.includes('message') || false, permitted)
+    if (permitted) {
+      page.state.entityTypes.value = ['conversation']
+      await page.state.applyFilters()
+      assert.deepEqual(calls.at(-1).message_records, ['conversation'])
+      assert.deepEqual(calls.at(-1).entity_type, ['message'])
+    }
+    page.stop()
+  }
 })
 
 test('缺少检索操作或重点页面访问权限时不请求资料接口', async () => {

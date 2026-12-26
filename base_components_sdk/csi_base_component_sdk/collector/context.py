@@ -78,6 +78,9 @@ class CollectorHTTPError(ValueError):
 TELEGRAM_FIELDS = (
     "telegram_mode", "conversation_id", "conversation_username", "all_history", "incremental_start",
     "start_time", "end_time", "member_filter", "user_ids", "max_messages", "max_members", "max_runtime_seconds",
+    "recheck_ids", "recheck_recent", "refresh_pins", "media_user_ids",
+    "media_enabled", "media_dry_run", "media_periodic", "media_ids", "media_avatar", "media_types", "media_reasons",
+    "media_retry", "media_limit", "media_file_mb", "media_total_mb", "media_retries",
 )
 
 
@@ -106,6 +109,7 @@ class CollectorContext:
             self.messaging_stats = {"rpc_calls": 0}
             self.cursor = {}
             self.next_cursor = None
+            self.media = None
         self.mode = options.get("crawler_type") or "default"
         if self.mode not in manifest["capabilities"]:
             raise ValueError("采集器不支持该采集模式")

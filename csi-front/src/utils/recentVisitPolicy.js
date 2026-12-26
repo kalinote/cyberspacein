@@ -2,6 +2,7 @@ import { PERM } from './permissions.js'
 import { hasAllForPermissions } from './permissionPolicy.js'
 
 const destinations = {
+  'message-detail': { param: 'conversationId', label: '会话阅读', permissions: [PERM.pages.search.access, PERM.operations.content.message.read] },
   'article-detail': { param: 'uuid', label: '文章阅读', permissions: [PERM.pages.search.access, PERM.operations.content.article.read] },
   'post-detail': { param: 'uuid', label: '贴文阅读', permissions: [PERM.pages.search.access, PERM.operations.content.post.read] },
   'forum-detail': { param: 'uuid', label: '论坛阅读', permissions: [PERM.pages.search.access, PERM.operations.content.forum.read] },
@@ -25,6 +26,13 @@ export function normalizeRecentVisit(route, permissions, title = '') {
   const id = route.params?.[destination.param]
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null
   const query = {}
+  if (route.name === 'message-detail') {
+    const anchor = route.query?.anchor
+    if (route.params.platformKey !== 'telegram' || !/^-[1-9]\d{0,18}$/.test(id) ||
+        typeof anchor !== 'string' || !/^[0-9a-f]{32}$/.test(anchor)) return null
+    return { key: route.name + ':telegram:' + id, name: route.name, label: destination.label,
+      params: { platformKey: 'telegram', conversationId: id }, query: { anchor }, title: 'Telegram 会话' }
+  }
   if (route.name === 'agent-analysis-detail') {
     const agentId = route.query?.agent_id
     if (typeof agentId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(agentId)) return null

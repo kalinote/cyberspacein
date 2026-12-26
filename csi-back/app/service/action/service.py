@@ -680,6 +680,11 @@ class ActionInstanceService:
                 logger.error(f"行动实例初始化失败，蓝图编译错误: {exc}")
                 return False, f"蓝图编译失败: {exc}"
         
+        if schedule_id and any(
+            node.instance_config.get("telegram_mode") == "media_backfill" and not node.instance_config.get("media_periodic")
+            for node in execution_plan.nodes
+        ):
+            return False, "计划运行需在 Telegram 补采节点明确启用周期补采"
         try:
             await freeze_accounts(execution_plan, initiator_user_id)
         except (ApiException, ValueError):

@@ -47,9 +47,12 @@ def object_args(doc: dict, policy: Policy) -> dict:
         doc["policy_domain"] == "manual"
         and bucket == policy.config.upload_bucket
         and key.startswith("files-private/")
+        and not key.startswith("files-private/telegram/")
     )
+    collected = (doc["policy_domain"] == "collected_private" and bucket == policy.config.upload_bucket
+                 and re.fullmatch(r"files-private/telegram/allocated/[0-9a-f]{32}/[0-9a-f]{64}", key))
     if (
-        not (legacy or manual)
+        not (legacy or manual or collected)
         or not valid_key(key)
         or policy.config.storage_id != storage["storage_id"]
     ):
@@ -123,7 +126,7 @@ async def put_private(client, policy, key, stream, size, mime):
     condition = {"IfNoneMatch": "*"}
     if policy.config.create_mode == "reserved":
         if not re.fullmatch(
-            r"files-private/(?:[0-9a-f]{32}/allocated/[0-9a-f]{32}/[0-9a-f]{64}|derived/allocated/[0-9a-f]{32}/[0-9a-f]{32}\.jpg)",
+            r"files-private/(?:(?:telegram|[0-9a-f]{32})/allocated/[0-9a-f]{32}/[0-9a-f]{64}|derived/allocated/[0-9a-f]{32}/[0-9a-f]{32}\.jpg)",
             key,
         ):
             raise ValueError("私有文件写入缺少独立分配的路径")
@@ -133,6 +136,8 @@ async def put_private(client, policy, key, stream, size, mime):
             if str(exc.response.get("Error", {}).get("Code")) not in {"404", "NotFound", "NoSuchKey"}:
                 raise
         else:
+            if key.startswith("files-private/telegram/"):
+                raise ValueError("私有采集对象键已存在，禁止覆盖")
             return
         condition = {}
     try:
@@ -141,7 +146,7 @@ async def put_private(client, policy, key, stream, size, mime):
             ContentDisposition="attachment", **condition,
         )
     except ClientError as exc:
-        if str(exc.response.get("Error", {}).get("Code")) not in {"412", "PreconditionFailed"}:
+        if key.startswith("files-private/telegram/") or str(exc.response.get("Error", {}).get("Code")) not in {"412", "PreconditionFailed"}:
             raise
 
 
@@ -313,11 +318,13 @@ async def verify_object(
         return "missing" if len(runs) >= 2 else "missing_suspected"
     if not same_object(row, head):
         if write:
-            await observe(db, policy, {**head, "Key": args["Key"]}, run)
+            await observe(db, policy, {**head, "Key": args["Key"]}, run,
+                          collected=row["policy_domain"] == "collected_private", manual=row["policy_domain"] == "manual")
         return "object_changed"
     if not binary:
         if write:
-            await observe(db, policy, {**head, "Key": args["Key"]}, run)
+            await observe(db, policy, {**head, "Key": args["Key"]}, run,
+                          collected=row["policy_domain"] == "collected_private", manual=row["policy_domain"] == "manual")
         return "metadata_checked"
     actual, mime, info = await streamed_digest(
         client, args, head, throttle=throttle, raw_if_match=policy.config.raw_if_match

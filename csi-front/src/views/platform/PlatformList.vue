@@ -17,7 +17,7 @@
         <article v-for="platform in platformList" :key="platform.id" class="platform-mobile-card">
           <button class="platform-mobile-card-link" @click="handleViewDetail(platform.id)">
             <div class="platform-mobile-card-title"><img v-if="platform.logo" :src="getLogoUrl(platform.logo)" alt="" /><Icon v-else icon="mdi:web" class="platform-mobile-logo" /><div><h2>{{ platform.name }}</h2><p>{{ [platform.category, platform.sub_category, platform.net_type].filter(Boolean).join(' · ') }}</p></div><Icon icon="mdi:chevron-right" /></div>
-            <div class="platform-mobile-tags"><el-tag :type="getStatusType(platform.status)" size="small">{{ platform.status || '状态未设置' }}</el-tag><el-tag type="info" size="small">{{ platform.type === 'post' ? '贴文' : platform.type === 'forum' ? '论坛' : platform.type === 'article' ? '文章' : platform.type }}</el-tag></div>
+            <div class="platform-mobile-tags"><el-tag :type="getStatusType(platform.status)" size="small">{{ platform.status || '状态未设置' }}</el-tag><el-tag type="info" size="small">{{ platform.type === 'post' ? '贴文' : platform.type === 'forum' ? '论坛' : platform.type === 'article' ? '文章' : platform.type === 'message' ? '消息' : platform.type }}</el-tag></div>
             <p class="platform-mobile-description">{{ platform.description || '暂无描述' }}</p>
             <div v-if="platform.tags?.length" class="platform-mobile-tags"><el-tag v-for="tag in platform.tags.slice(0, 3)" :key="tag" size="small" effect="plain" :type="isSensitiveLabel(tag) ? 'danger' : 'info'">{{ tag }}</el-tag><span v-if="platform.tags.length > 3">+{{ platform.tags.length - 3 }}</span></div>
           </button>
@@ -26,7 +26,7 @@
       </div>
       <div v-if="!listError && pagination.total > pagination.pageSize" class="platform-mobile-pagination"><el-pagination :current-page="pagination.page" :page-size="pagination.pageSize" :total="pagination.total" :pager-count="5" layout="prev, pager, next" @current-change="handlePageChange" /></div>
       <MobileSheet v-model="filterVisible" title="筛选平台">
-        <el-form label-position="top"><el-form-item label="平台状态"><el-select v-model="draftStatus"><el-option label="全部状态" value="" /><el-option v-for="status in ['活跃', '非活跃', '离线']" :key="status" :label="status" :value="status" /></el-select></el-form-item><el-form-item label="内容类型"><el-radio-group v-model="draftType"><el-radio-button value="">全部</el-radio-button><el-radio-button value="forum">论坛</el-radio-button><el-radio-button value="article">文章</el-radio-button><el-radio-button value="post">贴文</el-radio-button></el-radio-group></el-form-item></el-form>
+        <el-form label-position="top"><el-form-item label="平台状态"><el-select v-model="draftStatus"><el-option label="全部状态" value="" /><el-option v-for="status in ['活跃', '非活跃', '离线']" :key="status" :label="status" :value="status" /></el-select></el-form-item><el-form-item label="内容类型"><el-radio-group v-model="draftType"><el-radio-button value="">全部</el-radio-button><el-radio-button value="forum">论坛</el-radio-button><el-radio-button value="article">文章</el-radio-button><el-radio-button value="post">贴文</el-radio-button><el-radio-button value="message">消息</el-radio-button></el-radio-group></el-form-item></el-form>
         <template #footer><div class="platform-mobile-footer"><el-button @click="draftStatus = ''; draftType = ''">重置</el-button><el-button type="primary" @click="selectedStatus = draftStatus; selectedType = draftType; filterVisible = false; handleSearch()">应用筛选</el-button></div></template>
       </MobileSheet>
     </main>
@@ -81,6 +81,7 @@
               <el-option label="论坛" value="forum" />
               <el-option label="文章" value="article" />
               <el-option label="贴文" value="post" />
+              <el-option label="消息" value="message" />
             </el-select>
           </div>
           <div class="flex items-end">
@@ -127,7 +128,7 @@
                   <h3 class="text-lg font-bold text-gray-900 mb-2 truncate">{{ platform.name }}</h3>
                   <div class="flex flex-wrap items-center gap-2 mb-2">
                     <el-tag :type="getStatusType(platform.status)" size="small">{{ platform.status }}</el-tag>
-                    <el-tag type="primary" size="small">{{ platform.type }}</el-tag>
+                    <el-tag type="primary" size="small">{{ platform.type === 'message' ? '消息' : platform.type }}</el-tag>
                   </div>
                 </div>
               </div>
@@ -279,6 +280,7 @@
           >
             <el-option label="forum" value="forum" />
             <el-option label="post" value="post" />
+              <el-option label="消息 (message)" value="message" />
             <el-option label="article" value="article" />
           </el-select>
         </el-form-item>

@@ -90,6 +90,14 @@
                 <p class="text-xl font-bold text-gray-900">{{ dataSummary.lastUpdate }}</p>
               </div>
             </div>
+            <div v-if="dataSummary.messages || dataSummary.channels || dataSummary.groups"
+              class="basis-full flex flex-wrap items-center justify-center gap-5 text-sm text-slate-600">
+              <span class="inline-flex items-center gap-1.5"><Icon icon="mdi:message-text-outline" class="text-blue-500"/>已收录消息</span>
+              <span><b>{{ formatSummaryNumber(dataSummary.messages) }}</b> 条消息</span>
+              <span><b>{{ formatSummaryNumber(dataSummary.groups) }}</b> 个群组</span>
+              <span><b>{{ formatSummaryNumber(dataSummary.channels) }}</b> 个频道</span>
+              <router-link v-if="canOpenMessages" class="text-blue-600" to="/search?platform=Telegram">查看记录 ›</router-link>
+            </div>
           </div>
         </div>
       </div>
@@ -296,7 +304,7 @@
             <router-link
               v-for="item in latestIntelligence"
               :key="`${item.entity_type}:${item.uuid}`"
-              :to="{ name: `${item.entity_type}-detail`, params: { uuid: item.uuid } }"
+              :to="item.entity_type === 'message' ? entityDetailPath(item) : { name: `${item.entity_type}-detail`, params: { uuid: item.uuid } }"
               class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden hover:shadow-md transition-shadow focus-visible:outline-2 focus-visible:outline-blue-500"
             >
               <div class="p-5 h-full flex flex-col">
@@ -305,10 +313,10 @@
                     :type="item.entity_type === 'forum' ? 'success' : 'primary'"
                     size="small"
                   >
-                    {{ item.entity_type === 'forum' ? '论坛' : item.entity_type === 'post' ? '贴文' : '文章' }}
+                    {{ {forum:'论坛',post:'贴文',message:'消息'}[item.entity_type] || '文章' }}
                   </el-tag>
                   <time :datetime="item.last_edit_at" class="text-xs text-gray-500">
-                    {{ item.entity_type === 'post' ? '时间' : '编辑于' }} {{ formatLatestEditAt(item.last_edit_at) }}
+                    {{ item.entity_type === 'message' ? '发送于' : item.entity_type === 'post' ? '时间' : '编辑于' }} {{ formatLatestEditAt(item.last_edit_at) }}
                   </time>
                 </div>
                 <h3 class="font-bold text-gray-900 text-lg mb-2 line-clamp-2 break-words" :title="item.title || '无标题'">
@@ -400,12 +408,18 @@ import { Icon } from "@iconify/vue";
 import * as echarts from "echarts";
 import Header from "@/components/Header.vue";
 import { overviewApi } from "@/api/overview";
+import { entityDetailPath } from '@/components/target/targetContent'
+import { safeMode } from '@/stores/safeMode'
+import { hasAll } from '@/utils/permissionKit'
+import { PERM } from '@/utils/permissions'
 import MobileWorkbench from '@/components/mobile/MobileWorkbench.vue';
 import { useMobileViewport } from '@/composables/useMobileViewport';
 
 defineOptions({ name: "Home" });
 const { isMobile } = useMobileViewport();
 const homeActive = ref(false);
+const canOpenMessages = computed(() => hasAll([PERM.pages.search.access, PERM.operations.search.entity.execute, PERM.operations.content.message.read]))
+let overviewVersion = 0
 
 const RANGE_CONFIG = {
   trend30d: { n: 30, unit: "day" },
@@ -477,9 +491,11 @@ function formatLatestEditAt(iso) {
 }
 
 async function fetchSummaryStatus() {
+  const version = overviewVersion
   overviewSummaryLoading.value = true;
   try {
     const res = await overviewApi.getSummaryStatus();
+    if (version !== overviewVersion) return
     const d = res?.data;
     if (!d) {
       dataSummary.value = {
@@ -493,6 +509,9 @@ async function fetchSummaryStatus() {
     }
     dataSummary.value = {
       total: d.total_doc_count ?? 0,
+      messages: d.message_count ?? 0,
+      channels: d.channel_count ?? 0,
+      groups: d.group_count ?? 0,
       todayNew: d.today_new_count ?? 0,
       todayCrawl: d.today_crawl_count ?? 0,
       alarm: ALARM_PLACEHOLDER,
@@ -519,12 +538,15 @@ let latestIntelligenceTimer = null;
 /** 加载按内容最后编辑时间倒序排列的最新情报，供自动刷新和手动重试使用。 */
 async function fetchLatestIntelligence() {
   if (latestIntelligenceLoading.value) return;
+  const version = overviewVersion
   latestIntelligenceLoading.value = true;
   latestIntelligenceError.value = false;
   try {
     const res = await overviewApi.getLatestIntelligence({ limit: 3 });
     if (!Array.isArray(res?.data?.items)) throw new Error("最新情报响应格式错误");
-    latestIntelligence.value = res.data.items;
+    if (version === overviewVersion) {
+      latestIntelligence.value = res.data.items.filter(item => item.entity_type !== 'message' || entityDetailPath(item))
+    }
   } catch {
     latestIntelligence.value = [];
     latestIntelligenceError.value = true;
@@ -909,6 +931,10 @@ function startDesktopOverview() {
 
 /** """释放桌面图表，避免手机分支或缓存页面继续轮询。""" */
 function stopDesktopOverview() {
+  ++overviewVersion
+  latestIntelligenceLoading.value = false
+  latestIntelligence.value = []
+  dataSummary.value = { ...dataSummary.value, messages: 0, groups: 0, channels: 0 }
   window.clearInterval(latestIntelligenceTimer);
   if (resizeHandler) window.removeEventListener("resize", resizeHandler);
   resizeHandler = null;
@@ -918,7 +944,7 @@ function stopDesktopOverview() {
   }
 }
 
-watch(isMobile, () => {
+watch([isMobile, safeMode, canOpenMessages], () => {
   stopDesktopOverview();
   startDesktopOverview();
 });

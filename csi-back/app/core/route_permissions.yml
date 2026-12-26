@@ -58,11 +58,16 @@ routes:
   - {method: GET, path: "/alerts/worker/status", principal: user, permission: "operation:alert:worker:read"}
   - {method: GET, path: "/article/detail/{uuid}", principal: user, permission: "operation:content:article:read"}
   - {method: PUT, path: "/article/{uuid}/safe-content", principal: user, permission: "operation:content:article:update"}
+  - {method: POST, path: "/message/snapshots/close", principal: user, permission: "operation:content:message:read"}
   - {method: GET, path: "/message/detail/{uuid}", principal: user, permission: "operation:content:message:read"}
   - {method: GET, path: "/message/conversations/telegram/{cid}", principal: user, permission: "operation:content:message:read"}
   - {method: GET, path: "/message/conversations/telegram/{cid}/stream", principal: user, permission: "operation:content:message:read"}
   - {method: GET, path: "/message/{uuid}/replies", principal: user, permission: "operation:content:message:read"}
+  - {method: GET, path: "/message/{uuid}/history", principal: user, permission: "operation:content:timeline:read"}
   - {method: GET, path: "/message/conversations/telegram/{cid}/members", principal: user, permission: "operation:content:message-members:read"}
+  - {method: GET, path: "/message/conversations/telegram/{cid}/users/{uid}", principal: user, permission: "operation:content:message-members:read"}
+  - {method: GET, path: "/message/conversations/telegram/{cid}/users/{uid}/avatar", principal: user, permission: "operation:content:message-members:read"}
+  - {method: PUT, path: "/message/{uuid}/decision", principal: user, permission: "operation:content:message:update"}
   - {method: PUT, path: "/message/{uuid}/highlight", principal: user, permission: "operation:target:highlight:update"}
   - {method: GET, path: "/post/detail/{uuid}", principal: user, permission: "operation:content:post:read"}
   - {method: GET, path: "/forum/detail/{uuid}", principal: user, permission: "operation:content:forum:read"}
@@ -201,6 +206,8 @@ routes:
   - {method: POST, path: "/action/sdk/{component_run_id}/log-batches", principal: component, scope: "sdk:logs"}
   - {method: POST, path: "/action/sdk/{component_run_id}/signals", principal: component, scope: "sdk:signals"}
   - {method: POST, path: "/action/sdk/{component_run_id}/files/resolve", principal: component, scope: "sdk:files:register"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/files/candidates", principal: component, scope: "sdk:files:telegram"}
+  - {method: POST, path: "/action/sdk/{component_run_id}/files/upload", principal: component, scope: "sdk:files:telegram"}
   - {method: POST, path: "/action/sdk/{component_run_id}/files/register", principal: component, scope: "sdk:files:register"}
   - {method: POST, path: "/action/sdk/{component_run_id}/files/status", principal: component, scope: "sdk:files:register"}
   - {method: POST, path: "/action/sdk/{component_run_id}/files/prepare", principal: component, scope: "sdk:files:commit"}

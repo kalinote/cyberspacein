@@ -58,6 +58,7 @@ class PlatformBaseInfoSchema(BaseModel):
     name: str = Field(description="平台名称")
     description: str = Field(description="平台描述")
     type: str = Field(description="平台类型")
+    message_stats: dict | None = Field(None, description="当前访问者可见的消息、群和频道统计")
     net_type: str = Field(description="网络类型(Tor/明网)")
     status: str = Field(description="平台状态")
     created_at: datetime = Field(description="平台创建时间")

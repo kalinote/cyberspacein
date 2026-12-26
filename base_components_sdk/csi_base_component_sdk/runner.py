@@ -292,7 +292,7 @@ def run_component(args: argparse.Namespace) -> int:
             if init_data.get("files"):
                 context.files = FileChannel(
                     init_data["files"], attempt=context.attempt, exchange=backend.file_batch,
-                    check=context.check_file_operation,
+                    check=context.check_file_operation, upload=getattr(backend, "upload_media", None),
                 )
         else:
             context = _local_context(

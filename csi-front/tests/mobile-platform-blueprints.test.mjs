@@ -32,7 +32,8 @@ function harness(t, file, options = {}) {
   const bindings = {
     RelatedFiles: { name: 'RelatedFiles' },
     useManagedFiles: () => ({ items: ref([]), mapping: ref({ bind: (_, field, slot, raw) => raw }) }),
-    ref, computed, reactive, watch, nextTick, markRaw,
+    ref, computed, reactive, watch, nextTick, markRaw, safeMode: ref(false),
+    messageApi: { closeSnapshot() {} }, entityDetailPath: item => '/details/message/' + item.uuid,
     onMounted: fn => hooks.mounted.push(fn), onActivated: fn => hooks.activated.push(fn), onDeactivated: fn => hooks.deactivated.push(fn), onBeforeUnmount: fn => hooks.beforeUnmount.push(fn),
     useRoute: () => route, useRouter: () => ({ push: path => events.push(['navigate', path]) }), useMobileViewport: () => ({ isMobile: ref(options.mobile !== false) }),
     hasPerm: code => hasAllForPermissions(auth.permissions, [code]), hasAll: codes => hasAllForPermissions(auth.permissions, codes), PERM,

@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from app.api.v1.endpoints.action import accounts as api
 from app.api.v1.endpoints.alert import routes as alert_routes
-from app.core.exceptions import ApiException, ForbiddenException
+from app.core.exceptions import ApiException, BadRequestException, ForbiddenException
 from app.core.security import create_access_token, create_component_token, decode_component_token
 from app.dependencies.auth import ComponentContext
 from app.models.action.accounts import AccountModel, RateLimitModel, check_identity_index
@@ -1129,11 +1129,12 @@ async def test_database_index_preflight(account_env):
     await check_identity_index(previous)
 
 
-async def test_telegram_batch_replay_and_identity(account_env, monkeypatch):
+async def test_telegram_batch_replay_and_identity(account_env, monkeypatch, tmp_path):
     """用真实账号授权、执行计划和隔离库验证身份冻结、串行、漏回执重投及重复确认。"""
     from app.models.action.node import ActionNodeModel
     from app.schemas.action.sdk import SDKMessageRequest
     from app.service.action import messaging, telegram
+    from hashlib import md5
     from app.service.action.compiler import BlueprintCompiler
     from app.models.action.blueprint import GraphModel
     from app.service.component.catalog import select_collectors
@@ -1162,7 +1163,7 @@ async def test_telegram_batch_replay_and_identity(account_env, monkeypatch):
     ]))
     binding = dict(account_id=account.id, account_target="telegram", account_operation="use_credentials",
                    platforms=["telegram"], telegram_mode="verify")
-    plan, run = await prepare_bound_run(account_env, binding, site="telegram")
+    plan, run = await prepare_bound_run(account_env, binding, site="telegram", version="1.0.2")
     plan.nodes[0].definition_id = node.id
     await ActionInstanceModel.get_motor_collection().update_one({"_id": "a"}, {"$set": {"execution_plan_snapshot": plan.model_dump()}})
     await ActionInstanceNodeModel.get_motor_collection().update_one({"_id": "ni"}, {"$set": {"definition_id": node.id}})
@@ -1227,8 +1228,21 @@ async def test_telegram_batch_replay_and_identity(account_env, monkeypatch):
     await exchange("identity", user_id="42")
     parts = [dict(schema="csi.messaging.v1", kind="user", part_key=f"user:telegram:user:{uid}", payload={
         "platform": "Telegram", "user_id": uid, "source_id": "telegram:user:" + uid,
+        "entity_type": "user", "uuid": md5(f"user:telegram:{uid}".encode()).hexdigest(),
         "display_name": "测试", "crawled_at": "2026-02-01T00:00:00+00:00",
     }) for uid in ["12", "13"]]
+    with pytest.raises(BadRequestException, match="可见依据"):
+        await exchange("stage", parts=parts, cursor={"high": 106, "before": 104}, revision=0)
+    for uid, seq in [("12", 106), ("13", 104)]:
+        src = f"telegram:{cfg['conversation_id']}:{seq}"
+        parts.append(dict(schema="csi.messaging.v1", kind="message", part_key="message:" + src, payload={
+            "platform": "Telegram", "conversation_id": cfg["conversation_id"], "source_id": src,
+            "entity_type": "message", "spider_name": "telegram", "data_version": 1,
+            "record_type": "message", "sequence": seq, "message_id": str(seq), "message_type": "text",
+            "uuid": md5(("message:" + src).encode()).hexdigest(), "clean_content": "隔离样本",
+            "sender_id": uid, "sender_type": "user", "publish_at": "2026-01-01T00:00:00+00:00",
+            "crawled_at": "2026-02-01T00:00:00+00:00",
+        }))
     staged = await exchange("stage", parts=parts, cursor={"high": 106, "before": 104}, revision=0)
     await exchange("close")
     await ActionInstanceNodeModel(
@@ -1247,15 +1261,172 @@ async def test_telegram_batch_replay_and_identity(account_env, monkeypatch):
         await exchange("commit", target, page=page, keys=keys)
     with pytest.raises(ForbiddenException):
         await exchange("prepare", producer, page=page, keys=keys)
-    await exchange("prepare", target, page=page, keys=keys[:1])
-    receipt = await exchange("commit", target, page=page, keys=keys[:1])
+    await exchange("prepare", target, page=page, keys=keys[:-1])
+    receipt = await exchange("commit", target, page=page, keys=keys[:-1])
     assert receipt["remaining"] == 1
     resumed = await exchange("open")
     assert len(resumed["pending"]) == 1 and resumed["cursor"] == {}
     await exchange("close")
-    await exchange("prepare", target, page=page, keys=keys[1:])
-    assert (await exchange("commit", target, page=page, keys=keys[1:]))["committed"]
+    await exchange("prepare", target, page=page, keys=keys[-1:])
+    assert (await exchange("commit", target, page=page, keys=keys[-1:]))["committed"]
     assert (await exchange("commit", target, page=page, keys=keys))["duplicate"]
     assert await db.external_users.count_documents({}) == 2
     assert (await exchange("open"))["cursor"]["before"] == 104
     await exchange("close")
+
+    # 固定模拟时钟，隔离调度入口只派发到本测试的已授权运行，始终不连接平台。
+    from app.models.action.schedule import ActionScheduleModel
+    from app.service.action.schedule import ActionScheduleService
+    from test_action_schedule import _patch_schedule_lock, _schedule
+
+    slot = datetime(2026, 7, 20, 1, tzinfo=timezone.utc)
+    schedule = _schedule(blueprint_id="bp", initiator_user_id=account_env.user.id)
+    actions = ActionInstanceModel.get_motor_collection()
+    graph.nodes[0].data.instance_config = dict(cfg, telegram_mode="incremental", all_history=False, max_messages=3)
+    dispatched = []
+
+    async def dispatch(blueprint_id, params, **kwargs):
+        """用隔离执行计划模拟正常派发，回传系统调度器生成的任务令牌。"""
+        assert kwargs["request_start"] and not kwargs["debug"] and not params and blueprint_id == "bp"
+        frozen = BlueprintCompiler.compile(graph, definitions, "standalone", local_releases=releases)
+        await runtime.freeze_accounts(frozen, kwargs["initiator_user_id"])
+        key = "scheduled-" + str(len(dispatched))
+        original = await actions.find_one({"_id": "a"})
+        await actions.insert_one({**original, "_id": key, "execution_plan_snapshot": frozen.model_dump(),
+                                  "schedule_id": schedule.id, "trigger_key": kwargs["trigger_key"]})
+        for nid, rid in [("ni", "run"), ("si", "writer")]:
+            node_data = await db.action_instance_nodes.find_one({"_id": nid})
+            if nid == "ni":
+                node_data["instance_config"] = frozen.nodes[0].instance_config
+            await db.action_instance_nodes.insert_one({**node_data, "_id": key + nid, "action_id": key})
+            run_data = await db.component_runs.find_one({"_id": rid})
+            await db.component_runs.insert_one({**run_data, "_id": key + rid, "action_id": key, "node_instance_id": key + nid})
+        dispatched.append(kwargs["trigger_key"])
+        return True, key
+
+    with monkeypatch.context() as local:
+        _patch_schedule_lock(local)
+        local.setattr(ActionScheduleModel, "find_one", AsyncMock(return_value=schedule))
+        local.setattr(ActionBlueprintModel, "find_one", AsyncMock(return_value=SimpleNamespace(is_template=False)))
+        local.setattr("app.service.action.schedule.ActionInstanceService.init", dispatch)
+        for n, numbers in enumerate(([112, 111, 110], [109, 108, 107], [], [113])):
+            due = slot + timedelta(hours=n)
+            key = await ActionScheduleService.trigger_due_schedule(schedule.id, due)
+            assert key == f"scheduled-{n}"
+            assert await ActionScheduleService.trigger_due_schedule(schedule.id, due) is None
+            claims = decode_component_token(create_component_token(key, key + "ni", key + "run", **grant))
+            current = ComponentContext(action_id=key, node_instance_id=key + "ni", component_run_id=key + "run",
+                                       component_id=COLLECTOR_COMPONENT_ID, claims=claims, scopes=frozenset(claims["scope"]))
+            sink_ctx = SimpleNamespace(action_id=key, component_run_id=key + "writer", node_instance_id=key + "si")
+            state = await exchange("open", current)
+            assert state["cursor"]["low"] == (112 if n == 3 else 106)
+            if n in (1, 2):
+                assert state["cursor"]["before"] == 110 and state["cursor"]["high"] == 112
+            if not numbers:
+                assert [p["payload"]["sequence"] for p in state["pending"]] == [107]
+                assert state["pending"][0]["event_key"] == page + ":" + keys[-1]
+                await exchange("close", current)
+                keys = keys[-1:]
+                assert (await exchange("prepare", sink_ctx, page=page, keys=keys))["prepared"] == 1
+            else:
+                await exchange("identity", current, user_id="42")
+                rows = []
+                for seq in numbers:
+                    src = f"telegram:{cfg['conversation_id']}:{seq}"
+                    doc = dict(parts[-1]["payload"], sequence=seq, message_id=str(seq), source_id=src,
+                               uuid=md5(("message:" + src).encode()).hexdigest())
+                    rows.append(dict(parts[-1], payload=doc, part_key="message:" + src))
+                cursor = [{"low": 106, "high": 112, "before": 110, "done": False}, {"low": 112},
+                          {"low": 113}][state["revision"]]
+                page = (await exchange("stage", current, parts=rows, cursor=cursor, revision=state["revision"]))["page"]
+                await exchange("close", current)
+                stored = await db.message_sync.find_one({"mode": "incremental"})
+                keys = list(stored["pending"]["parts"])
+                await exchange("prepare", sink_ctx, page=page, keys=keys)
+            if n == 1:
+                assert (await exchange("commit", sink_ctx, page=page, keys=keys[:2]))["remaining"] == 1
+                await actions.update_one({"_id": key}, {"$set": {"status": "paused"}})
+                with pytest.raises(ForbiddenException):
+                    await exchange("commit", sink_ctx, page=page, keys=keys[-1:])
+                with pytest.raises(ForbiddenException):
+                    await exchange("open", current)
+                await actions.update_one({"_id": key}, {"$set": {"status": "running"}})
+                assert len((await exchange("open", current))["pending"]) == 1
+                await exchange("close", current)
+                await actions.update_one({"_id": key}, {"$set": {"status": "stopped"}})
+                with pytest.raises(ForbiddenException):
+                    await exchange("open", current)
+                continue
+            assert (await exchange("commit", sink_ctx, page=page, keys=keys))["committed"]
+            stored = await db.message_sync.find_one({"mode": "incremental"})
+            assert "pending" not in stored and stored["cursor"] == cursor
+            await actions.update_one({"_id": key}, {"$set": {"status": "completed"}})
+        assert len(set(dispatched)) == len(dispatched) == 4
+        previous = await db.component_runs.find_one({"_id": "scheduled-1run"})
+        assert previous["telegram_sync"]["pending"] == 1 and previous["telegram_sync"]["persisted"] == 2
+    saved_history = await db.message_sync.find_one({"mode": "history"})
+    assert saved_history["cursor"]["high"] == 106
+    assert [(row["items"], row["messages"]) for row in saved_history["receipt_samples"]] == [(4, 2)]
+    assert [row["messages"] for row in stored["receipt_samples"]] == [3, 3, 1]
+    assert not await db.message_accounts.count_documents({"run": {"$exists": True}})
+
+    # 按同一账号切到无出边的补采节点，保持原来的同步页和回执。
+    import json
+    from app.core.config import settings
+    from app.service.component.catalog import check_action_platform
+    from app.service.files import graph as files, ingest, telegram_media
+    from app.service.files.policy import FileSettings, Policy, digest
+
+    baseline = await db.message_sync.find({}).to_list(None)
+    profile = tmp_path / "test-profile.json"
+    profile.write_text(json.dumps({
+        "protocol": files.PROTOCOL, "environment": "b" * 64, "telegram_media": "a" * 64, "components": {},
+        "binding": digest([settings.COS_ENDPOINT.rstrip("/"), settings.COS_BUCKET_NAME]),
+    }))
+    storage = Policy.from_config(FileSettings(_env_file=None, sdk_mode="shadow", catalog_read=True,
+                                             sdk_revisions="*", sdk_release_file=str(profile), telegram_media=True,
+                                             upload_bucket="private-test"))
+    monkeypatch.setattr(files, "policy", lambda: storage)
+    monkeypatch.setattr(ingest, "policy", lambda: storage)
+    monkeypatch.setattr(telegram_media, "policy", lambda: storage)
+    monkeypatch.setattr(telegram_media, "get_mongodb", lambda: db)
+    monkeypatch.setattr(telegram_media, "get_es", lambda: None)
+    graph.nodes = graph.nodes[:1]
+    graph.edges = []
+    graph.nodes[0].data.instance_config = dict(cfg, telegram_mode="media_backfill", all_history=False,
+                                               media_ids=["106"], media_enabled=True, media_types=["image"])
+    preview = BlueprintCompiler.compile(graph, definitions, "standalone")
+    assert "files" not in preview.nodes[0].execution.config["component"]
+    plan = BlueprintCompiler.compile(graph, definitions, "standalone", local_releases=releases)
+    await runtime.freeze_accounts(plan, account_env.user.id)
+    check_action_platform(plan)
+    altered = plan.model_copy(deep=True)
+    altered.nodes[0].instance_config["media_ids"] = ["100"]
+    with pytest.raises(ValueError):
+        check_action_platform(altered)
+    run.file_access = plan.nodes[0].execution.config["component"]["files"]
+    await run.save()
+    await ActionInstanceModel.get_motor_collection().update_one({"_id": "a"}, {"$set": {"execution_plan_snapshot": plan.model_dump()}})
+    await ActionInstanceNodeModel.get_motor_collection().update_one({"_id": "ni"}, {"$set": {"instance_config": plan.nodes[0].instance_config}})
+    claims = decode_component_token(create_component_token("a", "ni", "run", **grant, **files.file_token_options(run)))
+    preview_ctx = ComponentContext(**identity, claims=claims, scopes=frozenset(claims["scope"]))
+    assert "sdk:files:telegram" in preview_ctx.scopes and "sdk:files:register" not in preview_ctx.scopes
+    assert await exchange("open", preview_ctx) == {"media": True}
+    with pytest.raises(ForbiddenException):
+        await telegram_media.MediaIngest.open(preview_ctx, run)
+    await exchange("identity", preview_ctx, user_id="42")
+    assert await ingest.authorize(preview_ctx, 1, "candidates")
+    assert (await telegram_media.MediaIngest.open(preview_ctx, run)).scope
+    for attempt, operation in [(2, "candidates"), (1, "upload"), (1, "register"), (1, "commit")]:
+        with pytest.raises(ForbiddenException):
+            await ingest.authorize(preview_ctx, attempt, operation)
+    with pytest.raises(ForbiddenException):
+        await exchange("stage", preview_ctx, parts=[], revision=0, cursor={})
+    await exchange("close", preview_ctx)
+    with pytest.raises(ForbiddenException):
+        await telegram_media.MediaIngest.open(preview_ctx, run)
+    await db.message_sources.update_one({}, {"$set": {"user_id": "43"}})
+    with pytest.raises(BadRequestException, match="原采集账号"):
+        await exchange("open", preview_ctx)
+    assert baseline == await db.message_sync.find({}).to_list(None)
+    assert not await db.message_accounts.count_documents({"run": "run"})

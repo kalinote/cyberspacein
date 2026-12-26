@@ -119,12 +119,22 @@ class BackendClient:
         """在已有组件通道提交有界文件批次，凭据仅随当前运行发送。"""
         if not self._token or self.attempt is None or payload.get("attempt") != self.attempt:
             raise RuntimeError("文件操作的执行次数失效")
-        if operation not in {"resolve", "register", "status", "prepare", "commit", "receipts"}:
+        if operation not in {"resolve", "register", "status", "prepare", "commit", "receipts", "candidates"}:
             raise RuntimeError("文件操作不受支持")
         return self._request(
             "POST", "files/" + operation, headers={"Content-Type": "application/json"},
             data=json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(),
             timeout=(4, 25), allow_redirects=False,
+        )
+
+    def upload_media(self, handle, upload_id, stream):
+        """按本轮单次授权流式上传，不重发原始请求体或跟随重定向。"""
+        if not self._token or self.attempt is None:
+            raise RuntimeError("文件执行凭据未就绪")
+        return self._request(
+            "POST", "files/upload", params={"attempt": self.attempt}, data=stream,
+            headers={"Content-Type": "application/octet-stream", "X-Media-Handle": handle,
+                     "X-Media-Upload": upload_id}, timeout=(5, 40), allow_redirects=False,
         )
 
     def message_batch(self, operation: str, **data) -> dict[str, Any]:

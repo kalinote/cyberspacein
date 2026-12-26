@@ -1,7 +1,8 @@
 from datetime import datetime
 from typing import Any, Literal
+from urllib.parse import unquote
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 from app.models.wiki import (
@@ -119,6 +120,16 @@ class WikiFootnotesPutSchema(WikiMutateBaseSchema):
 
 class WikiReferencesPutSchema(WikiMutateBaseSchema):
     items: list[WikiReferenceSchema]
+
+    @field_validator("items")
+    @classmethod
+    def no_message_references(cls, items):
+        """共享专题无法逐人复核消息权限，新引用只允许非消息实体。"""
+        for ref in items:
+            url = unquote(ref.url or "").lower()
+            if (ref.entity_type or "").strip().lower() == "message" or "/details/message/" in url:
+                raise ValueError("消息仅支持在授权会话或人工证据链中定位")
+        return items
 
 
 class WikiRestoreSchema(WikiMutateBaseSchema):

@@ -52,6 +52,93 @@ ENTITY_FIELDS = [
 ]
 
 
+MESSAGE_EXCLUSION = {
+    key: {"$ne": "message"} for key in (
+        "nodes.entity.entity_type", "nodes.members.entity_type", "edges.anchors.entity.entity_type",
+    )
+}
+
+
+def message_refs(data):
+    """遍历单条、集合和关系依据中的消息引用，不读取自由文本。"""
+    for node in data.get("nodes", []):
+        for ref in [node.get("entity"), *node.get("members", [])]:
+            if ref and ref["entity_type"] == "message":
+                yield ref
+    for edge in data.get("edges", []):
+        for anchor in edge.get("anchors", []):
+            if anchor["entity"]["entity_type"] == "message":
+                yield anchor["entity"]
+
+
+async def visible_versions(keys, user):
+    """批量核验引用的消息来源及可见状态，列表和单链使用相同的范围。"""
+    from app.service.message import content_version, find_rows, message_query, visible_chats
+
+    ids = await visible_chats(user)
+    keys = list(keys)
+    versions = {}
+    for start in range(0, len(keys), 200):
+        rows = await find_rows(message_query(ids, [{"ids": {"values": keys[start:start+200]}}],
+                                             roles=["message", "conversation"]), 200) if ids else []
+        versions.update((row["_id"], content_version(row["_source"])) for row in rows)
+    return versions
+
+
+async def chain_scope(user):
+    """只允许摘要和统计包含仍可完整读取的消息链，普通证据链沿用原查询。"""
+    from app.service.message import READ
+
+    base = {"deleted": False, **MESSAGE_EXCLUSION}
+    if not await has_backend_permissions(user, [READ]):
+        return base
+    collection = EvidenceChainModel.get_motor_collection()
+    refs = {}
+    fields = {"nodes.entity": 1, "nodes.members": 1, "edges.anchors.entity": 1}
+    async for doc in collection.find({"deleted": False, "$nor": [MESSAGE_EXCLUSION]}, fields):
+        refs[doc["_id"]] = {ref["uuid"] for ref in message_refs(doc)}
+    if not refs:
+        return base
+    versions = await visible_versions(set().union(*refs.values()), user)
+    allowed = [key for key, sources in refs.items() if sources and sources <= versions.keys()]
+    return {"deleted": False, "$and": [{"$or": [MESSAGE_EXCLUSION, {"_id": {"$in": allowed}}]}]}
+
+
+async def check_message_refs(data, user, *, bind=False, previous=None):
+    """按当前会话授权批量核验人工引用。只保存版本和定位指针，已变更的原引用不得悄悄重绑。
+
+    Args:
+        data: 准备读取或写入的图定义。
+        user: 当前人工使用者，后台工具不提供此身份。
+        bind: 保存新引用时绑定当前版本。
+        previous: 原图，用于保留可提示失效的旧版本引用。
+    """
+    refs = list(message_refs(data))
+    if not refs:
+        return
+    if not user:
+        raise ForbiddenException("消息证据仅限人工查阅")
+    keys = {ref["uuid"] for ref in refs}
+    versions = await visible_versions(keys, user)
+    if len(versions) != len(keys):
+        raise ForbiddenException("部分消息依据已不可见，请核对来源和访问权限")
+    old = {(ref["uuid"], ref.get("content_version")) for ref in message_refs(previous or {})}
+    for ref in refs:
+        key = ref["uuid"]
+        if bind:
+            seen = ref.get("content_version")
+            if seen and seen != versions[key] and (key, seen) not in old:
+                raise BadRequestException("消息版本发生变化，请重新选取依据")
+            if not seen and (key, None) not in old:
+                ref["content_version"] = versions[key]
+    for edge in data.get("edges", []):
+        for anchor in edge.get("anchors", []):
+            if anchor["entity"]["entity_type"] == "message":
+                if bind and anchor.get("quote"):
+                    raise BadRequestException("消息依据只保存引用，请移除原文摘录")
+                anchor["quote"] = ""
+
+
 def chain_summary(doc: dict) -> dict:
     """生成不包含图正文的列表记录。"""
     return {
@@ -123,7 +210,7 @@ async def graph_write_lock():
         await locks.delete_one({"_id": "topology", "owner": owner})
 
 
-async def validate_references(chain_id: str, graph: EvidenceGraph) -> None:
+async def validate_references(chain_id: str, graph: EvidenceGraph, user=None) -> None:
     """遍历子链引用验证无递归，普通实体关系不参与此项校验。"""
     pending = {node.chain_id for node in graph.nodes if node.kind == "chain"}
     visited = set()
@@ -136,10 +223,13 @@ async def validate_references(chain_id: str, graph: EvidenceGraph) -> None:
             return
         visited.update(current)
         docs = await collection.find(
-            {"_id": {"$in": list(current)}, "deleted": False}, {"nodes.chain_id": 1}
+            {"_id": {"$in": list(current)}, "deleted": False},
+            {"nodes.chain_id": 1, "nodes.entity": 1, "nodes.members": 1, "edges.anchors.entity": 1},
         ).to_list(length=None)
         if len(docs) != len(current):
             raise BadRequestException("引用的子链不存在或已删除")
+        for doc in docs:
+            await check_message_refs(doc, user)
         pending = {
             node["chain_id"]
             for doc in docs
@@ -206,7 +296,7 @@ async def write_chain(
     operator: str,
     chain_id: str | None = None,
     expected_revision: int | None = None,
-    *, operation_id: str | None = None,
+    *, operation_id: str | None = None, user=None,
 ) -> dict:
     """校验并原子保存图，修订冲突时保留服务器已有内容。
 
@@ -216,6 +306,7 @@ async def write_chain(
         chain_id: 为空时创建新图。
         expected_revision: 更新时必须匹配的修订号。
         operation_id: 服务端提供的可核对操作编号。
+        user: 手工操作时用于核对消息来源的当前用户。
     """
     creating = chain_id is None
     chain_id = chain_id or uuid4().hex
@@ -224,14 +315,16 @@ async def write_chain(
         previous = None
         if not creating:
             previous = await get_chain(chain_id)
+            await check_message_refs(previous, user)
             if previous["revision"] != expected_revision:
                 raise ApiException(
                     240409, "证据链已被其他用户修改，请保留当前编辑并重新加载后合并"
                 )
-        await validate_references(chain_id, graph)
+        await validate_references(chain_id, graph, user)
         await validate_endpoints(graph, previous)
         now = datetime.now(timezone.utc)
         payload = graph.model_dump()
+        await check_message_refs(payload, user, bind=True, previous=previous)
         payload.update(updated_at=now, updated_by=operator, last_operation_id=operation_id)
         if creating:
             await collection.insert_one(
@@ -254,15 +347,17 @@ async def write_chain(
         return await get_chain(chain_id)
 
 
-async def delete_chain(chain_id: str, expected_revision: int, *, operation_id: str | None = None) -> None:
+async def delete_chain(chain_id: str, expected_revision: int, *, operation_id: str | None = None, user=None) -> None:
     """仅删除没有被其他证据链引用的图，不删除原始实体。"""
     collection = EvidenceChainModel.get_motor_collection()
     async with graph_write_lock():
-        await get_chain(chain_id)
+        await check_message_refs(await get_chain(chain_id), user)
         parent = await collection.find_one(
-            {"deleted": False, "nodes.chain_id": chain_id}, {"title": 1}
+            {"deleted": False, "nodes.chain_id": chain_id}, {"title": 1, "nodes.entity": 1, "nodes.members": 1, "edges.anchors": 1}
         )
         if parent:
+            if any(message_refs(parent)):
+                raise BadRequestException("仍被其他证据链引用，请先解除引用")
             raise BadRequestException(
                 f"仍被证据链「{parent['title']}」引用，请先解除引用"
             )
@@ -278,10 +373,10 @@ async def delete_chain(chain_id: str, expected_revision: int, *, operation_id: s
 
 
 async def list_chains(
-    q: str, status: str | None, page: int, page_size: int, tags: list[str] | None = None
+    q: str, status: str | None, page: int, page_size: int, tags: list[str] | None = None, *, scope=None,
 ) -> dict:
     """搜索证据链元数据并分页。"""
-    filters = {"deleted": False}
+    filters = dict(scope) if scope is not None else {"deleted": False, **MESSAGE_EXCLUSION}
     if q.strip():
         pattern = re.compile(re.escape(q.strip()), re.IGNORECASE)
         filters["$or"] = [
@@ -321,12 +416,16 @@ async def read_entity(ref: EvidenceEntityRef, user) -> dict:
     """读取一个确定版本，源数据缺失时保留引用状态。"""
     await require_content_access(user, ref.entity_type)
     if ref.entity_type == "message":
-        from app.service.message import resolve
+        from app.service.message import content_version, resolve
 
         row = await resolve(user, ref.uuid)
+        status = "current" if ref.content_version == content_version(row) else "changed" if ref.content_version else "legacy"
         return {**ref.model_dump(), "title": row.get("conversation_name") or "会话",
-                "platform": row["platform"], "last_edit_at": row.get("publish_at") or row["crawled_at"],
-                "clean_content": "请打开原始材料查看授权范围内的消息。"}
+                "platform": row["platform"], "record_type": row["record_type"],
+                "conversation_id": row["conversation_id"], "version_status": status,
+                "last_edit_at": row.get("edit_at") or row.get("publish_at") or row["crawled_at"],
+                "clean_content": {"current": "原文请在获准会话内查看。", "changed": "原依据版本已变化，链接定位当前记录。",
+                                  "legacy": "旧引用未绑定版本，请核对当前记录。"}[status]}
     if ref.entity_type == "wiki":
         doc = await WikiPageModel.get_motor_collection().find_one(
             {"_id": ref.uuid}, {"title": 1, "source_note": 1, "updated_at": 1}
@@ -421,6 +520,7 @@ async def resolve_node(node: EvidenceNode, user, page: int, page_size: int) -> d
         if not await has_backend_permissions(user, ["operation:evidence:chain:read"]):
             raise ForbiddenException("没有读取子链的权限")
         result["chain"] = await get_chain(node.chain_id)
+        await check_message_refs(result["chain"], user)
     elif node.kind == "versions":
         result.update(await query_versions(node.version_source, user, page, page_size))
     elif node.kind in {"entity", "collection"}:

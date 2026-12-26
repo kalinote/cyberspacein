@@ -6,7 +6,8 @@ from app.core.exceptions import ForbiddenException, NotFoundException
 from app.core.safe_mode import content_blocked, safe_mode
 from app.schemas.files import FileQuery
 from app.service.auth.service import get_user_permissions
-from app.service.message import MEDIA, visible_chats
+from app.service.message import MEDIA, MEMBERS, find_rows, message_query, visible_chats
+from .telegram_links import avatar_records, confirmed_links, source_binding
 
 from .catalog import active_counts, file_type
 from .extract import title_for
@@ -162,12 +163,16 @@ class Reader:
         if self.chats is None and any(ref["owner_type"] == "message" for ref in refs):
             self.chats = set(await visible_chats(self.user))
         records = await current_layers(self.db, self.es, refs)
+        private = await confirmed_links(self.db, refs, records, docs)
         results = []
         for ref in refs:
             row = records.get(ref["owner_key"])
             if not row or not self.row_visible(ref, row):
                 continue
             doc = docs.get(ref["file_id"])
+            if (ref.get("resolution", {}).get("mode") == "telegram" or
+                    doc and doc["policy_domain"] == "collected_private") and ref["_id"] not in private:
+                continue
             if doc:
                 if (doc["policy_domain"] == "manual") != (ref["owner_type"] == "manual"):
                     continue
@@ -483,6 +488,42 @@ class Reader:
             raise NotFoundException(UNAVAILABLE)
         await self.attach_posters([first])
         return {**first, "reference_count": count, "owner_count": len(records)}
+
+    async def avatar(self, cid, uid):
+        """按当前会话、成员和媒体交集读取头像缩略图，用户档案不加入通用文件列表。
+
+        Args:
+            cid: 会话标记编号。
+            uid: 此会话内已核实的用户编号。
+        """
+        denied = NotFoundException(UNAVAILABLE)
+        if safe_mode.get() or not all(self.allowed(code) for code in (CATALOG, MEMBERS, MEDIA, PREVIEW)):
+            raise denied
+        allowed = await visible_chats(self.user, cid)
+        if not await find_rows(message_query(allowed, [], roles=["conversation"])):
+            raise denied
+        origin = await self.db.message_sources.find_one({"_id": "telegram:" + cid})
+        records = await avatar_records(self.db, cid, source_binding(origin or {}), [uid])
+        if not records:
+            raise denied
+        owner = next(iter(records))
+        head = await self.db.file_sync_heads.find_one({"owner_type": "user", "owner_id": owner, "layer": "profile"})
+        ref = head and await self.db.file_references.find_one({
+            "owner_type": "user", "owner_id": owner, "owner_key": head["_id"], "set_id": head["set_id"],
+            "field": "avatar", "role": "avatar", "resolution.mode": "telegram", "archive_status": "archived",
+        })
+        if not ref:
+            raise denied
+        doc = await self.db.files.find_one({
+            "_id": ref["file_id"], "current": True, "status": "available", "verification_status": "verified",
+        })
+        active = await current_layers(self.db, self.es, [ref])
+        if (not doc or active.get(ref["owner_key"], {}).get("avatar") != records[owner].get("avatar")
+                or not await confirmed_links(self.db, [ref], active, {doc["_id"]: doc})):
+            raise denied
+        if "thumbnail" not in self.present(ref, doc, records[owner])["actions"]:
+            raise denied
+        return ref, doc
 
     async def access(self, ref_id, purpose):
         """每次重新验证引用、版本、用途和权限，原始对象键永远留在服务端。"""

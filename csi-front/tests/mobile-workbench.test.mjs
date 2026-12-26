@@ -60,7 +60,12 @@ function createWorkbenchHarness(t, options = {}) {
     onDeactivated: hook => hooks.deactivated.push(hook), onBeforeUnmount: hook => hooks.beforeUnmount.push(hook),
     getAuthState: () => auth, PERM,
     hasAll: codes => hasAllForPermissions(auth.permissions, codes), hasPerm: code => hasAllForPermissions(auth.permissions, [code]),
-    recentVisits: ref([]), clearRecentVisits() {},
+    storedVisits: ref(options.visits || []), clearRecentVisits() {}, safeMode: ref(false), entityDetailPath: () => '',
+    overviewApi: {
+      getSummaryStatus: config => invoke('overview', undefined, config),
+      getLatestIntelligence: (params, config) => invoke('latest', params, config),
+    },
+    messageApi: { detail: key => invoke('detail', key, { silent:true }) },
     getStatusTagType() {}, getStatusText() {}, getAgentSessionStatusLabel() {}, getAgentSessionStatusTagType() {},
     alertApi: { getStats: config => invoke('stats', undefined, config), getInstances: (params, config) => invoke('alerts', params, config) },
     actionApi: { getActionHistorySummary: config => invoke('summary', undefined, config), getActionHistory: (params, config) => invoke('actions', params, config) },
@@ -139,6 +144,31 @@ test('会话最近访问只保存所属引擎标识，不携带注入参数或�
   const item = normalizeRecentVisit({ name: 'agent-analysis-detail', params: { sessionId: 'session-a' }, query: { agent_id: 'agent-a', injection_param: '私有实体参数', redirect: '//example.com' } }, ['*'])
   assert.deepEqual(item.query, { agent_id: 'agent-a' })
   assert.equal(normalizeRecentVisit({ name: 'agent-analysis-detail', params: { sessionId: 'session-a' }, query: { agent_id: '//example.com' } }, ['*']), null)
+})
+
+test('消息最近访问按会话去重，仅在当前仍有权时恢复锚点和展示实时名称', async t => {
+  const { auth, storage, store } = createRecentHarness(t)
+  auth.permissions = [...articlePermissions, PERM.operations.content.message.read]
+  const route = { name:'message-detail', params:{ platformKey:'telegram', conversationId:'-10' } }
+  const first = 'a'.repeat(32), last = 'b'.repeat(32)
+  for (const anchor of [first,last]) store.rememberRecentVisit({ ...route, query:{ anchor, text:'旧正文' } }, '旧标题')
+  assert.equal(store.recentVisits.value.length, 1)
+  assert.deepEqual(store.recentVisits.value[0].query, { anchor:last })
+  assert.doesNotMatch(storage.get(storageKey), /旧正文|旧标题/)
+  let canRead = true
+  const { page } = createWorkbenchHarness(t, { visits:store.recentVisits.value, request: method => {
+    if (method === 'detail') return canRead
+      ? Promise.resolve({ data:{ uuid:last, conversation_name:'当前频道', conversation_id:'-10' }, code:0 })
+      : Promise.reject(new Error('来源不可见'))
+  } })
+  page.activate()
+  await page.refresh()
+  assert.equal(page.recentVisits.value[0].title, '当前频道')
+  canRead = false
+  await page.refresh()
+  assert.equal(page.recentVisits.value.length, 0)
+  auth.permissions = articlePermissions
+  assert.equal(store.recentVisits.value.length, 0)
 })
 
 test('缓存首页隐藏期间挂载手机工作台不会请求，激活后只创建一个轮询', async t => {

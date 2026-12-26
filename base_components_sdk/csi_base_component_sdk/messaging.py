@@ -82,15 +82,27 @@ def collect_page(ctx, site, module):
         module: 已审核的消息采集模块。
     """
     params = site.params
+    media = params.get("telegram_mode") == "media_backfill"
+    if media and (site.offline or "candidates" not in ctx.files.operations):
+        raise MessageFailure("当前运行没有在线媒体能力")
     target = params.get("conversation_id")
     offline = site.offline
     state = {} if offline else ctx.message_batch("open")
+    failure = {}
     try:
-        if state.get("pending"):
+        if media:
+            if state != {"media": True}:
+                raise MessageFailure("媒体任务不能重放消息页")
+            site.media = ctx.files.telegram
+        if "pending" in state:
             parts = state["pending"]
             site.messaging_stats["replayed"] = len(parts)
         else:
             site.cursor = state.get("cursor") or {}
+            if params.get("telegram_mode") == "recheck" and not offline:
+                if not isinstance(state.get("selection"), list):
+                    raise MessageFailure("复查需要后端核对已入库的目标")
+                site.selection = state["selection"]
             if not offline:
                 site._confirm_identity = lambda uid: ctx.message_batch("identity", user_id=uid)
             parts = []
@@ -104,9 +116,9 @@ def collect_page(ctx, site, module):
                 parts.append(part)
             if not offline and not site.messaging_stats.get("verified"):
                 raise MessageFailure("Telegram 未完成身份核验")
-            if params.get("telegram_mode") == "verify":
+            if params.get("telegram_mode") in {"verify", "media_backfill"}:
                 if parts:
-                    raise MessageFailure("身份核验不能输出业务数据")
+                    raise MessageFailure("核验和补采不能输出业务数据")
                 return
             if not isinstance(site.next_cursor, dict):
                 raise MessageFailure("消息页未正常结束，保留原进度")
@@ -121,11 +133,20 @@ def collect_page(ctx, site, module):
                     "stage", revision=state["revision"], cursor=site.next_cursor, parts=parts,
                 )
                 page = receipt["page"]
+                if suppressed := receipt.get("suppressed"):
+                    parts = [part for part in parts if part_digest(part) not in suppressed]
+                    site.messaging_stats["withheld"] = len(suppressed)
+                site.messaging_stats["received"] = len(parts)
             for part in parts:
                 part["event_key"] = page + ":" + part_digest(part)
         for part in parts:
             validate_part(part, target)
             yield part
+    except Exception:
+        failure = {"reason": site.messaging_stats.get("reason", "interrupted")}
+        raise
     finally:
         if not offline:
-            ctx.message_batch("close")
+            if site.messaging_stats.get("feedback_failed"):
+                failure["feedback_failed"] = True
+            ctx.message_batch("close", **failure)

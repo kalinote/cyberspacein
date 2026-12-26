@@ -18,6 +18,7 @@ from .plans import RESTORABLE, Plan, signature
 from .policy import ES_TYPES, MONGO_TYPES, RULE, Policy, digest
 from .sources import FIELDS, current_layers, identity, read_records
 from .storage import verify_object
+from .telegram_links import confirmed_links
 
 LEASE = timedelta(minutes=4)
 VISIBLE_JOB = {"kind": "scan"}
@@ -319,6 +320,7 @@ class Scanner:
                     self.run,
                     write=self.write,
                     record_id=key,
+                    source_row=row if self.plan.scope in {"message", "user"} else None,
                     platform=row.get("name") if self.plan.scope == "platform" else row.get("platform"),
                 )
                 counts.update(totals)
@@ -438,6 +440,7 @@ class Scanner:
         valid = await current_layers(
             self.db, self.es, [heads[r["owner_key"]] for r in active], throttle=self.throttle
         )
+        private = await confirmed_links(self.db, active, valid, files)
         for row in active:
             if row["owner_key"] not in valid:
                 counts["source_hidden_or_changed"] += 1
@@ -448,6 +451,8 @@ class Scanner:
             doc = files.get(row["file_id"])
             if not doc:
                 outcome = "missing" if row.get("error") == "confirmed_missing" else "unconfirmed"
+            elif doc["policy_domain"] == "collected_private" and row["_id"] not in private:
+                outcome = "version_mismatch"
             elif not doc["current"] or (
                 # 个人文件的权威关联来自已确认的上传意图，没有历史 URL 定位。
                 (doc["policy_domain"] != "manual" or valid.get(row["owner_key"], {}).get("file_id") != doc["_id"])

@@ -1,12 +1,19 @@
 """定期补偿、增量登记和双向对账，只有显式开启写入的维护进程可以运行。"""
 
+import asyncio
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from time import monotonic
+from uuid import uuid4
 
 from .catalog import active_counts, mark_orphans
 from .migration import Scanner, control, enqueue
 from .plans import Plan, signature
 from .policy import ES_TYPES, MONGO_TYPES
 from .recovery import recover
+from .storage import verify_object
+from .sources import current_layers
+from .telegram_links import PREFIX, confirmed_links
 
 
 async def scan(db, es, client, binding, plan):
@@ -34,6 +41,77 @@ async def scan(db, es, client, binding, plan):
     if result["status"] != "succeeded" or result["counters"].get("invalid_record"):
         raise ValueError(f"文件巡检未完成，请核对批次 {job['_id']}")
     return result["counters"]
+
+
+async def check_private(db, es, client, binding, *, write, limit=20000, seconds=3600, max_bytes=0):
+    """按私有前缀核对目录和来源。只输出技术计数，不将无主对象暴露给通用浏览。
+
+    Args:
+        db: 文件目录和来源绑定。
+        es: 只读消息索引。
+        client: 已授权的内部对象连接。
+        binding: 当前存储配置。
+        write: 仅在显式开启时更新核验和维护汇总。
+        limit: 单次检查的最大对象数。
+        seconds: 本轮检查时长上限。
+        max_bytes: 完整回读预算，为零时只核对对象头。
+    """
+    if (not binding.config.upload_bucket or not 1 <= limit <= 200000 or not 1 <= seconds <= 14400
+            or not 0 <= max_bytes <= 1024 ** 3 or write and binding.config.scan_mode != "apply"):
+        raise ValueError("私有文件核对范围、预算或存储配置无效")
+    now, run = datetime.now(timezone.utc), uuid4().hex
+    end = monotonic() + seconds
+    totals = Counter(objects=0, links=0, unassigned=0, unregistered=0, bytes=0, verified_bytes=0)
+    bucket = binding.config.upload_bucket
+    where = {"policy_domain": "collected_private", "current": True, "storage.bucket": bucket,
+             "storage.storage_id": binding.config.storage_id}
+
+    async def throttle():
+        """每次访问对象前检查速率和时限。"""
+        await asyncio.sleep(1 / binding.config.requests_per_second)
+        if monotonic() >= end:
+            raise TimeoutError("本轮私有文件盘点已超时")
+
+    token = {}
+    while True:
+        await throttle()
+        listing = await client.list_objects_v2(Bucket=bucket, Prefix=PREFIX, MaxKeys=500, **token)
+        keys = [o["Key"] for o in listing.get("Contents", [])]
+        totals["listed"] += len(keys)
+        if totals["listed"] > limit:
+            raise ValueError("私有对象数量超过核对上限，请调整盘点范围")
+        if keys:
+            totals["unregistered"] += len(keys) - await db.files.count_documents({**where, "storage.key": {"$in": keys}})
+        if not listing.get("IsTruncated"):
+            break
+        token = {"ContinuationToken": listing["NextContinuationToken"]}
+    cursor = db.files.find(where).limit(limit + 1)
+    while batch := await cursor.to_list(100):
+        if totals["objects"] + len(batch) > limit:
+            raise ValueError("私有目录超过核对上限")
+        docs = {doc["_id"]: doc for doc in batch}
+        refs = [r async for r in db.file_references.find({"file_id": {"$in": list(docs)}, "owner_type": "message"})]
+        live = {h["set_id"] async for h in db.file_sync_heads.find({"_id": {"$in": [r["owner_key"] for r in refs]}})}
+        active = [r for r in refs if r["set_id"] in live]
+        valid = await confirmed_links(db, active, await current_layers(db, es, active), docs)
+        linked = {r["file_id"] for r in active if r["_id"] in valid}
+        totals.update(objects=len(batch), links=len(valid), unassigned=len(docs.keys() - linked))
+        for doc in batch:
+            totals["bytes"] += doc["size"]
+            if doc["status"] in {"deleted", "quarantined", "corrupted"}:
+                totals["blocked"] += 1
+                continue
+            binary = 0 < doc["size"] <= max_bytes - totals["verified_bytes"] and bool(doc.get("sha256"))
+            if binary:
+                totals["verified_bytes"] += doc["size"]
+            await throttle()
+            outcome = await verify_object(db, client, binding, doc, run, write=write, binary=binary, throttle=throttle)
+            totals[outcome] += 1
+    if write:
+        await db.file_jobs.update_one({"_id": "private:telegram"}, {"$set": {
+            "kind": "private_inventory", "updated_at": now, "counters": dict(totals),
+        }}, upsert=True)
+    return dict(totals)
 
 
 async def periodic(db, es, client, binding, *, daily, bootstrap=None):
@@ -87,6 +165,8 @@ async def periodic(db, es, client, binding, *, daily, bootstrap=None):
             output["objects:" + prefix] = await scan(db, es, client, binding, plan)
         plan = Plan(command="reconcile", scope="references", **options)
         output["references"] = await scan(db, es, client, binding, plan)
+        if binding.config.telegram_media:
+            output["private_media"] = await check_private(db, es, client, binding, write=True)
         return output
 
     output.update(await recover(db, es, client, binding, write=True, limit=500, seconds=90))

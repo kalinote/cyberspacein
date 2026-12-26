@@ -13,7 +13,7 @@
           <template #source>
             <button class="locator" :class="n.meta.color" @click="emit('locate', n.meta.message_uuid)">
               <span>{{ n.meta.sender }} · {{ messageDate(n.meta.date, 'time') }}</span>
-              <span><Icon icon="mdi:map-marker-outline"/>定位消息</span>
+              <span><Icon icon="mdi:map-marker-outline"/>{{ n.meta.attachment_stale ? '原附件已变更' : n.meta.content_stale ? '原文已变更' : '定位消息' }}</span>
             </button>
           </template>
         </MarkingCard>

@@ -158,7 +158,7 @@ class ContentRoute(APIRoute):
         return protected
 
 
-async def stream(reader, request, ref_id, purpose):
+async def stream(reader, request, ref_id, purpose, *, avatar=None):
     """逐次复核来源和对象指纹，按需返回缩略图、单段 Range 或完整流。
 
     Args:
@@ -166,8 +166,14 @@ async def stream(reader, request, ref_id, purpose):
         request: 携带 Range 或短期票据的请求。
         ref_id: 归属已确认的引用编号。
         purpose: 预览、缩略图或原件下载。
+        avatar: 仅由会话头像入口传入的会话和成员编号。
     """
-    ref, doc = await reader.access(ref_id, purpose)
+    if avatar is not None:
+        if purpose != "thumbnail":
+            raise NotFoundException(UNAVAILABLE)
+        ref, doc = await reader.avatar(*avatar)
+    else:
+        ref, doc = await reader.access(ref_id, purpose)
     if getattr(request.state, "file_ticket", doc["_id"]) != doc["_id"]:
         raise NotFoundException(UNAVAILABLE)
     target = object_args(doc, reader.policy)

@@ -9,21 +9,24 @@ from app.core.safe_mode import visible_query
 from app.db.elasticsearch import get_es
 from app.db.mongodb import get_mongodb
 from app.schemas.constants import ALL_INDEX
-from app.schemas.general import PageResponseSchema
-from app.schemas.search import EntitySearchRequestSchema, SearchResultSchema
+from app.schemas.search import EntitySearchPage, EntitySearchRequestSchema, SearchResultSchema
+from app.service.message_window import live_hits, message_window, window_search
 from app.service.auth.service import has_backend_permissions
 from app.service.search import hit_to_search_result, keyword_query_body
 
 READ = "operation:content:message:read"
 MEMBERS = "operation:content:message-members:read"
 MEDIA = "operation:content:message-media:read"
+MANAGE = "operation:content:message:update"
 MISSING = "会话或消息不存在，或当前不可见"
 FIELDS = (
     "uuid source_id record_type conversation_id conversation_name conversation_type conversation_username "
     "visibility verified member_count pinned_message_ids announcement message_id message_type sequence "
     "publish_at edit_at crawled_at clean_content sender_type sender_name sender_id sender_username "
     "sender_signature reply_to thread_id quote reply_count reactions forward_count view_count media_group_id "
-    "media_resources url highlight platform spider_name nsfw"
+    "media_resources url highlight platform spider_name nsfw content_hash content_clock version_conflict "
+    "reply_root_id has_topics linked_conversation_id migrated_from_conversation_id migrated_to_conversation_id "
+    "content_blocks forward_origin via_bot_id"
 ).split()
 SORT_KEYS = ("publish_at", "sequence", "source_id")
 MEDIA_KINDS = ["image", "video", "animation", "video_note", "voice", "audio", "file", "sticker", "link"]
@@ -71,8 +74,11 @@ def message_query(ids: list[str], filters: list, keyword: str = "", roles=None, 
                    {"term": {"sender_id": term}}, {"term": {"message_id": term}}]
         if media:
             choices.append({"nested": {"path": "media_resources", "ignore_unmapped": True, "query": {
-                       "match": {"media_resources.file_name": {"query": term, "operator": "and"}}
-                   }}})
+                "bool": {"minimum_should_match": 1, "should": [
+                    {"match": {"media_resources.file_name": {"query": term, "operator": "and"}}},
+                    {"prefix": {"media_resources.file_name.keyword": {"value": term, "case_insensitive": True}}},
+                ]},
+            }}})
         if "conversation" in roles:
             choices.extend([{"term": {"conversation_username": {"value": bare, "case_insensitive": True}}},
                             {"term": {"conversation_id": term}}])
@@ -80,15 +86,48 @@ def message_query(ids: list[str], filters: list, keyword: str = "", roles=None, 
     return visible_query({"bool": body})
 
 
+def content_version(row: dict) -> str:
+    """按实体及实质内容生成标注、证据和历史共用的版本标识，互动数不会改变版本。"""
+    from app.service.files.policy import digest
+
+    if row.get("record_type") == "conversation":
+        return digest([row["uuid"], row.get("conversation_name"), row.get("clean_content"), row.get("conversation_username")])
+    return digest([row["uuid"], row.get("content_hash") or row.get("clean_content")])
+
+
 def project(row: dict, media: bool) -> dict:
     """输出可见字段，跨群引用、过期文件引用及未获准的附件信息不透传。"""
-    item = {k: row[k] for k in FIELDS if k in row and k != "nsfw"}
-    cid = item["conversation_id"]
+    from app.service.files.telegram_links import media_version
+
+    private = {"nsfw", "content_hash", "content_clock", "version_conflict", "reply_root_id", "thread_id", "quote",
+               "pinned_message_ids", "linked_conversation_id", "migrated_from_conversation_id", "migrated_to_conversation_id"}
+    private.update({"content_blocks", "forward_origin", "via_bot_id"})
+    item = {k: row[k] for k in FIELDS if k in row and k not in private}
+    item["content_version"] = content_version(row)
+    item["safety"] = "unknown" if row.get("nsfw") is None else "sensitive" if row["nsfw"] else "safe"
+    # 只输出经原文校对的 UTF-16 区间，不传外链、Telegram 媒体标识和隐藏转发对象。
+    spans, offset = [], 0
+    text = item.get("clean_content") or ""
+    for part in row.get("content_blocks") or []:
+        if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+            continue
+        end = offset + len(part["text"].encode("utf-16-le")) // 2
+        if part.get("type") in {"emoji", "mention", "link"} and end > offset:
+            spans.append({"type": part["type"], "start": offset, "end": end})
+        offset = end
+    if spans and text == "".join(p["text"] for p in row["content_blocks"]
+                                  if isinstance(p, dict) and isinstance(p.get("text"), str)):
+        item["spans"] = spans
+    if row.get("forward_origin"):
+        item["forwarded"] = True
+    if row.get("via_bot_id"):
+        item["via_bot"] = True
+    if media and (version := media_version(row)):
+        item["media_version"] = version
     if not re.fullmatch(r"https://t\.me/[A-Za-z0-9_]+(?:/[0-9]+)?", item.get("url") or ""):
         item.pop("url", None)
-    if "reply_to" in item and not (item["reply_to"] or {}).get("source_id", "").startswith(f"telegram:{cid}:"):
+    if "reply_to" in item:
         item["reply_to"] = {}
-        item.pop("quote", None)
     item["media_resources"] = [
         {k: entry[k] for k in ("role", "type", "file_name", "mime_type", "size") if k in entry}
         for entry in item.get("media_resources", []) if media
@@ -96,10 +135,15 @@ def project(row: dict, media: bool) -> dict:
     return item
 
 
-async def find_rows(query: dict, size=1, **options) -> list:
+async def find_rows(query: dict, size=1, *, window=None, **options) -> list:
     """查询指定角色的消息记录，默认按业务主键精确取一条。"""
-    result = await get_es().search(index="message", query=query, size=size, source=FIELDS,
-                                   ignore_unavailable=True, allow_no_indices=True, **options)
+    if window:
+        result = await window_search(get_es(), window, {
+            "query": query, "size": size, "_source": ["entity_type", "source_id"], **options,
+        })
+    else:
+        result = await get_es().search(index="message", query=query, size=size, source=FIELDS,
+                                       ignore_unavailable=True, allow_no_indices=True, **options)
     return result["hits"]["hits"]
 
 
@@ -124,6 +168,17 @@ async def search_with_messages(es, params: EntitySearchRequestSchema, user):
     if params.search_mode != "keyword":
         raise BadRequestException("消息仅支持关键词检索")
     allowed = await visible_chats(user, params.conversation_id)
+    if params.conversation_visibility:
+        # 公开范围只取当前可见资料，不根据消息快照猜测。
+        matched = []
+        for offset in range(0, len(allowed), 500):
+            visible = message_query(allowed[offset:offset + 500], [
+                {"term": {"visibility": params.conversation_visibility}},
+            ], roles=["conversation"])
+            result = await es.search(index="message", query=visible, size=500, source=["conversation_id"],
+                                     ignore_unavailable=True, allow_no_indices=True)
+            matched.extend(hit["_source"]["conversation_id"] for hit in result["hits"]["hits"])
+        allowed = matched
     legacy = [name for name in (params.entity_type or []) if name in ALL_INDEX]
     roles = params.message_records or ["conversation", "message"]
     old = params.model_copy(update={"entity_type": legacy or None})
@@ -157,8 +212,15 @@ async def search_with_messages(es, params: EntitySearchRequestSchema, user):
             if (doc['publish_at'].size() > 0) {emit(doc['publish_at'].value.toInstant().toEpochMilli());}
             else {emit(doc['crawled_at'].value.toInstant().toEpochMilli());}
           } else {""" + clock["script"] + "}"}}
-    result = await es.search(index=[*legacy, "message"], body=body, ignore_unavailable=True, allow_no_indices=True)
-    hits = result["hits"]["hits"]
+    indices = [*legacy, "message"]
+    scope = [params.model_dump(mode="json", exclude={"page", "snapshot"}), can_media]
+    async with message_window(es, user, params.snapshot, allowed, scope, indices) as window:
+        if window:
+            result = await window_search(es, window, body)
+            hits = await live_hits(es, result["hits"]["hits"], allowed)
+        else:
+            result = await es.search(index=indices, body=body, ignore_unavailable=True, allow_no_indices=True)
+            hits = result["hits"]["hits"]
     items = []
     for hit in hits:
         raw = hit["_source"]
@@ -182,11 +244,16 @@ async def search_with_messages(es, params: EntitySearchRequestSchema, user):
             title=escape(name), clean_content=escape(snippet), author_name=row.get("sender_name") or "",
             update_at=row.get("publish_at") or row["crawled_at"], keywords=filenames, nsfw=raw.get("nsfw"), aigc=None,
             message_type=row.get("message_type"), member_count=row.get("member_count"), sender_type=row.get("sender_type"),
+            content_version=row["content_version"],
             keywords_hits=int(pos >= 0), is_highlighted=bool(row.get("highlight")),
         ))
-    return PageResponseSchema.create(items, result["hits"]["total"]["value"], params.page, params.page_size)
+    page = EntitySearchPage.create(items, result["hits"]["total"]["value"], params.page, params.page_size)
+    if window:
+        page.snapshot = window["_id"]
+    return page
 
-async def stream(user, cid, anchor=None, before=None, after=None, limit=50, filters=None, keyword=""):
+
+async def stream(user, cid, anchor=None, before=None, after=None, limit=50, filters=None, keyword="", snapshot=None):
     """读取一段有序消息。翻页时重新核验边界并按发布时间、序号和来源键排他续读。
 
     Args:
@@ -198,6 +265,7 @@ async def stream(user, cid, anchor=None, before=None, after=None, limit=50, filt
         limit: 返回的消息数量上限。
         filters: 查看发言者、媒体或时间范围时附加的限制。
         keyword: 会话内检索词。
+        snapshot: 首屏申请或沿用当前范围的短期快照。
     """
     if sum(bool(x) for x in (anchor, before, after)) > 1:
         raise BadRequestException("定位和翻页参数不能同时使用")
@@ -206,54 +274,79 @@ async def stream(user, cid, anchor=None, before=None, after=None, limit=50, filt
     query = message_query(ids, filters or [], keyword, media=can_media)
     pivot = anchor or before or after
     boundary = []
-    if pivot:
-        match = {"term": {"source_id": pivot}} if pivot.startswith(f"telegram:{cid}:") else {"ids": {"values": [pivot]}}
-        boundary = await find_rows({"bool": {"filter": [query, match]}})
-        if not boundary:
-            raise NotFoundException(MISSING)
-    cursor = [boundary[0]["_source"][k] for k in SORT_KEYS] if boundary else None
+    scope = ["stream", cid, filters or [], keyword, can_media]
+    async with message_window(get_es(), user, snapshot, ids, scope, ["message"]) as window:
+        if pivot:
+            match = {"term": {"source_id": pivot}} if pivot.startswith(f"telegram:{cid}:") else {"ids": {"values": [pivot]}}
+            boundary = await find_rows({"bool": {"filter": [query, match]}}, **(
+                {"window": window, "sort": [{field: "asc"} for field in (*SORT_KEYS, "_shard_doc")]} if window else {}
+            ))
+            if not boundary:
+                raise NotFoundException(MISSING)
+        cursor = None
+        if boundary:
+            cursor = boundary[0]["sort"] if window else [boundary[0]["_source"][k] for k in SORT_KEYS]
 
-    async def read(side, count):
-        """额外读取一条判断是否还有内容，避免把边界行重复返回。"""
-        opts = {"sort": [{field: side} for field in SORT_KEYS]}
-        if cursor:
-            opts["search_after"] = cursor
-        return await find_rows(query, count + 1, **opts)
+        async def read(side, count):
+            """额外读取一条判断是否还有内容，避免把边界行重复返回。"""
+            opts = {"sort": [{field: side} for field in SORT_KEYS]}
+            if window:
+                opts["window"] = window
+                opts["sort"].append({"_shard_doc": side})
+            if cursor:
+                opts["search_after"] = cursor
+            return await find_rows(query, count + 1, **opts)
 
-    if anchor:
-        older, newer = await asyncio.gather(read("desc", limit - 1), read("asc", limit - 1))
-        left = min(len(older), max(limit // 2, limit - 1 - len(newer)))
-        right = limit - 1 - left
-        hits = older[:left][::-1] + boundary + newer[:right]
-        has_older, has_newer = len(older) > left, len(newer) > right
-    elif after:
-        hits = await read("asc", limit)
-        has_older, has_newer = True, len(hits) > limit
-        hits = hits[:limit]
-    else:
-        hits = await read("desc", limit)
-        has_older, has_newer = len(hits) > limit, bool(before)
-        hits = hits[:limit][::-1]
+        if anchor:
+            older, newer = await asyncio.gather(read("desc", limit - 1), read("asc", limit - 1))
+            left = min(len(older), max(limit // 2, limit - 1 - len(newer)))
+            right = limit - 1 - left
+            hits = older[:left][::-1] + boundary + newer[:right]
+            has_older, has_newer = len(older) > left, len(newer) > right
+        elif after:
+            hits = await read("asc", limit)
+            has_older, has_newer = True, len(hits) > limit
+            hits = hits[:limit]
+        else:
+            hits = await read("desc", limit)
+            has_older, has_newer = len(hits) > limit, bool(before)
+            hits = hits[:limit][::-1]
+        if window:
+            hits = await live_hits(get_es(), hits, ids)
     rows = [project(hit["_source"], can_media) for hit in hits]
-    parents = list({item["reply_to"]["source_id"] for item in rows if item.get("reply_to")})
+    targets = set()
+    for hit in hits:
+        raw = hit["_source"]
+        parent = (raw.get("reply_to") or {}).get("source_id", "")
+        if parent.startswith(f"telegram:{cid}:") and parent != raw["source_id"]:
+            targets.add(parent)
+        if raw.get("thread_id"):
+            targets.add(f"telegram:{cid}:{raw['thread_id']}")
     lookup = {}
-    if parents:
-        for hit in await find_rows(message_query(ids, [{"terms": {"source_id": parents}}]), len(parents)):
-            parent = hit["_source"]
-            lookup[parent["source_id"]] = {
-                "uuid": parent["uuid"], "sender_name": parent.get("sender_name"),
-                "text": (parent.get("clean_content") or "")[:96], "message_type": parent["message_type"],
+    if targets:
+        for hit in await find_rows(message_query(ids, [{"terms": {"source_id": list(targets)}}]), len(targets)):
+            target = hit["_source"]
+            lookup[target["source_id"]] = {
+                "uuid": target["uuid"], "sender_name": target.get("sender_name"),
+                "text": (target.get("clean_content") or "")[:96], "message_type": target["message_type"],
             }
     if rows:
         counts = await get_es().search(index="message", size=0, query=message_query(ids, [
             {"terms": {"reply_to.source_id": [r["source_id"] for r in rows]}}
         ]), aggs={"counts": {"terms": {"field": "reply_to.source_id", "size": len(rows)}}})
         replies = {b["key"]: b["doc_count"] for b in counts["aggregations"]["counts"]["buckets"]}
-        for row in rows:
+        for row, hit in zip(rows, hits):
+            raw = hit["_source"]
             row["visible_replies"] = replies.get(row["source_id"], 0)
-            if "reply_to" in row:
-                row["parent"] = lookup.get(row["reply_to"].get("source_id"))
-                if not row["parent"]:
-                    row.pop("quote", None)
-    return {"items": rows, "has_older": has_older, "has_newer": has_newer,
+            if "reply_to" in raw:
+                parent = (raw.get("reply_to") or {}).get("source_id")
+                row["parent"] = lookup.get(parent) if parent != raw["source_id"] else None
+                if row["parent"]:
+                    row["reply_to"] = {"source_id": parent}
+                    if raw.get("quote"):
+                        row["quote"] = raw["quote"]
+            if raw.get("thread_id") and (topic := lookup.get(f"telegram:{cid}:{raw['thread_id']}")):
+                row.update(thread_id=raw["thread_id"], topic=topic)
+    return {**({"snapshot": window["_id"]} if window else {}),
+            "items": rows, "has_older": has_older, "has_newer": has_newer,
             "anchor_uuid": boundary[0]["_id"] if anchor else None}

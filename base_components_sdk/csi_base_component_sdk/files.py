@@ -91,7 +91,7 @@ def describe_entity(document: dict, manifests: list) -> dict:
 class FileChannel:
     """只接受初始化响应授予的操作。禁用、旁路和强制运行各自独立。"""
 
-    def __init__(self, config=None, *, attempt=0, exchange=None, check=None):
+    def __init__(self, config=None, *, attempt=0, exchange=None, check=None, upload=None):
         """绑定单次运行的能力和取消检查。
 
         Args:
@@ -99,6 +99,7 @@ class FileChannel:
             attempt: 当前组件执行次数。
             exchange: SDK 私有的后端通道。
             check: 运行取消及超时检查。
+            upload: 单次私有文件写入通道。
         """
         self.enabled = False
         self.required = self.forward = False
@@ -126,12 +127,43 @@ class FileChannel:
             or (not self.required and self.create_mode != "conditional")
             or not exchange or not check or attempt < 1 or self.max_items < 1 or self.max_bytes < 512
             or (self.operations & REGISTER and len(self.storage_aliases) != 1)
-            or not self.operations <= REGISTER | COMMIT | {"receipts"}
+            or not self.operations <= REGISTER | COMMIT | {"receipts", "candidates", "upload"}
+            or self.operations.intersection({"candidates", "upload"}) and (
+                not self.required or self.forward or self.operations not in (
+                    {"candidates", "receipts"}, REGISTER | {"candidates", "upload", "receipts"}
+                ) or "upload" in self.operations and not upload
+            )
             or (self.operations and "receipts" not in self.operations)
         ):
             raise FileProtocolError("文件能力或执行范围不兼容")
         self.attempt, self._exchange, self._check = attempt, exchange, check
+        self._upload = upload
         self.enabled = True
+
+    def telegram(self, operation, *, stream=None, **item):
+        """处理单个媒体位置。写入响应丢失时按原句柄确认，绝不重传文件。
+
+        Args:
+            operation: 本轮允许的受限操作。
+            stream: 已通过预算检查的可定位文件流。
+            item: 仅包含当前句柄、摘要、长度或固定结果。
+        """
+        if "candidates" not in self.operations or operation not in self.operations:
+            raise FileProtocolError("本轮没有媒体操作权限")
+        if operation == "upload":
+            self._check()
+            stream.seek(0)
+            try:
+                result = self._upload(item["handle"], item["upload_id"], stream)
+                if result.get("status") == "failed":
+                    return result
+            except (requests.Timeout, requests.ConnectionError, requests.HTTPError):
+                self._check()
+            operation, item = "register", {"handle": item["handle"]}
+        result = self._batch(operation, [item])[0]
+        if result["status"] in {"unconfirmed", "conflict", "unknown"}:
+            raise FileProtocolError("媒体回执尚未确认，保留当前任务等待复核")
+        return result
 
     def check_storage(self, endpoint, bucket) -> bool:
         """检查执行器绑定的实际存储，禁止将相同键登记到另一个桶。"""

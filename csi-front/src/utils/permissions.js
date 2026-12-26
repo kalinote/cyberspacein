@@ -99,10 +99,12 @@ export const PERM = Object.freeze({
         delete: 'operation:search:template:delete'
       }
     },
+    overview: { dashboard: { read: 'operation:overview:dashboard:read' } },
     content: {
+      timeline: { read: 'operation:content:timeline:read' },
       article: { read: 'operation:content:article:read', update: 'operation:content:article:update' },
       post: { read: 'operation:content:post:read' },
-      message: { read: 'operation:content:message:read', members: 'operation:content:message-members:read', media: 'operation:content:message-media:read' },
+      message: { read: 'operation:content:message:read', manage: 'operation:content:message:update', members: 'operation:content:message-members:read', media: 'operation:content:message-media:read' },
       forum: { read: 'operation:content:forum:read', update: 'operation:content:forum:update' },
       platform: { credential: 'operation:content:platform-credential:update', read: 'operation:content:platform:read', delete: 'operation:content:platform:delete', create: 'operation:content:platform:create' }
     },

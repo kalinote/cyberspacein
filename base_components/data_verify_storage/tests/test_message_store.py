@@ -73,6 +73,21 @@ class MessageStorageTests(unittest.TestCase):
             main._process_batch(self.ctx, self.client, self.rows)
         self.ctx.rabbitmq.ack_message.assert_not_called()
 
+    def test_upgrade_conversation_fields(self):
+        """旧别名仅补齐缺失的迁移字段，不重建或覆盖原索引。"""
+        fields = {"migrated_from_conversation_id": {"type": "keyword"}}
+        self.es.indices.get_mapping.return_value = {"message_v1": {"mappings": {"properties": fields}}}
+        message_store._ensure_index(self.es)
+        name = "migrated_to_conversation_id"
+        self.es.indices.put_mapping.assert_called_once_with(index="message_v1", properties={name: message_store.FIELDS[name]})
+        fields[name] = message_store.FIELDS[name]
+        message_store._ensure_index(self.es)
+        self.es.indices.put_mapping.assert_called_once()
+        fields[name] = {"type": "long"}
+        with self.assertRaises(ComponentFailure):
+            message_store._ensure_index(self.es)
+        self.es.indices.create.assert_not_called()
+
     def test_duplicate_ack_without_rewrite(self):
         """消费端收到已完成回执时无需重复写入。"""
         self.ctx.message_batch.return_value = {"duplicate": True, "committed": True}

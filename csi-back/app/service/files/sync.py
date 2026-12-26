@@ -94,6 +94,7 @@ async def refresh(db, es, binding, scope, key, run, *, row=None, manifests=(), c
                     entry["source"].setdefault("reported_sha256", item["sha256"])
         candidate, counts = await stage(
             db, binding, layer, run, write=True, record_id=key,
+            source_row=row if scope in {"message", "user"} else None,
             platform=row.get("name") if scope == "platform" else row.get("platform"),
         )
         candidate["record_id"] = key

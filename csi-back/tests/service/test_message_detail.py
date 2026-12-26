@@ -123,7 +123,17 @@ async def test_group_members_and_notes(monkeypatch):
         ])
         await db.external_users.insert_one({"platform": "Telegram", "user_id": "42", "display_name": "甲"})
         members = (await api.members("-9", 1, "admin", None)).data
-        assert members["total"] == 1 and members["items"][0]["display_name"] == "甲"
+        assert members["total"] == 1 and "display_name" not in members["items"][0]
+        from app.service.files.telegram_links import source_binding
+
+        origin = {"_id": "telegram:-9", "account_id": "test", "user_id": "5"}
+        await db.message_sources.insert_one(origin.copy())
+        await db.message_user_sources.insert_one({
+            "platform": "Telegram", "conversation_id": "-9", "user_id": "42", "display_name": "甲（当前群）",
+            "binding": source_binding(origin),
+        })
+        members = (await api.members("-9", 1, "admin", None, keyword="甲")).data
+        assert members["items"][0]["display_name"] == "甲（当前群）"
         monkeypatch.setattr(annotation, "resolve", AsyncMock(return_value={"conversation_id": "-9"}))
         monkeypatch.setattr(annotation, "find_rows", AsyncMock(return_value=[hit(1)]))
         monkeypatch.setattr(annotation, "has_backend_permissions", AsyncMock(return_value=True))
@@ -135,6 +145,11 @@ async def test_group_members_and_notes(monkeypatch):
         assert found[0].content == "备注" and found[0].meta["message_uuid"] == "1"
         with pytest.raises(BadRequestException):
             await annotation.update_annotation(key, annotation.AnnotationUpdateSchema(meta={"message_uuid": "2"}), None)
+        changed = hit(1)
+        changed["_source"]["clean_content"] = "已编辑"
+        annotation.find_rows.return_value = [changed]
+        updated = (await annotation.update_annotation(key, annotation.AnnotationUpdateSchema(content="新备注"), None)).data
+        assert updated.meta["content_stale"] and updated.target.text_offset.text == ""
         await annotation.delete_annotation(None, key)
         assert not (await annotation.list_annotations("chat", None, "message")).data
     finally:

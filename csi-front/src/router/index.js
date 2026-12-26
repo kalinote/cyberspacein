@@ -268,13 +268,13 @@ const router = createRouter({
       path: '/details/message/:platformKey/:conversationId',
       name: 'message-detail',
       component: () => import('../views/details/MessageDetail.vue'),
-      meta: { requiresAuth: true, pagePermission: PERM.pages.search.access }
+      meta: { requiresAuth: true, pagePermission: PERM.pages.search.access, contentPermission: PERM.operations.content.message.read }
     },
     {
       path: '/details/message/:uuid',
       name: 'message-reference',
       component: () => import('../views/details/MessageDetail.vue'),
-      meta: { requiresAuth: true, pagePermission: PERM.pages.search.access }
+      meta: { requiresAuth: true, pagePermission: PERM.pages.search.access, contentPermission: PERM.operations.content.message.read }
     },
     {
       path: '/details/wiki/:id',
@@ -329,7 +329,8 @@ router.beforeEach(async (to) => {
   }
 
   const pagePermission = to.meta?.pagePermission
-  if (typeof pagePermission !== 'string' || !hasPerm(pagePermission)) {
+  if (typeof pagePermission !== 'string' || !hasPerm(pagePermission) ||
+      (to.meta.contentPermission && !hasPerm(to.meta.contentPermission))) {
     return { path: '/403' }
   }
 
@@ -339,7 +340,8 @@ router.beforeEach(async (to) => {
 window.addEventListener('csi:auth-refreshed', () => {
   const current = router.currentRoute.value
   const pagePermission = current.meta?.pagePermission
-  if (current.meta?.requiresAuth && (!pagePermission || !hasPerm(pagePermission))) {
+  if (current.meta?.requiresAuth && (!pagePermission || !hasPerm(pagePermission) ||
+      (current.meta.contentPermission && !hasPerm(current.meta.contentPermission)))) {
     router.replace('/403').catch(() => {})
   }
 })

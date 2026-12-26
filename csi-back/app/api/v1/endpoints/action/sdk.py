@@ -311,6 +311,9 @@ async def get_component_init(component_run_id: str):
     if telegram:
         if inputs or set(component_run.collector_releases) != {"telegram"}:
             raise ForbiddenException("Telegram 运行快照与专用节点不匹配")
+        if (instance_config.get("telegram_mode") == "media_backfill"
+                and (outputs or "candidates" not in (file_capabilities(component_run) or {}).get("operations", []))):
+            raise ForbiddenException("补采缺少文件能力或连接了业务队列")
         config = {k: v for k, v in instance_config.items() if k in TelegramOptions.model_fields}
         config.update(platforms=["telegram"], crawler_type="default")
     feedback = bool(account_attempt(component_run) and instance_config.get("account_id"))
@@ -424,6 +427,19 @@ async def heartbeat(component_run_id: str, data: SDKHeartbeatRequest):
     )
 
 
+@router.post("/{component_run_id}/files/upload", summary="按单次授权上传私有采集文件")
+async def upload_media(component_run_id: str, attempt: int, request: Request, response: Response):
+    """仅传输一次性意图对应的原始字节，禁止重定向和任意对象定位。"""
+    from app.service.files.telegram_media import upload
+
+    context = request.state.component_context
+    if context.component_run_id != component_run_id:
+        raise ForbiddenException("文件请求的运行身份不一致")
+    response.headers["Cache-Control"] = "no-store"
+    return ApiResponseSchema.success(data=await upload(context, attempt, request))
+
+
+@router.post("/{component_run_id}/files/candidates", summary="领取当前会话的媒体位置")
 @router.post("/{component_run_id}/files/resolve", summary="确认文件复用与上传意图")
 @router.post("/{component_run_id}/files/register", summary="登记文件清单")
 @router.post("/{component_run_id}/files/status", summary="登记未归档位置")

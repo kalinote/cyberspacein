@@ -11,6 +11,7 @@ from pymongo.errors import DuplicateKeyError
 
 from .extract import Layer
 from .policy import RULE, Policy, digest, valid_key
+from .telegram_links import PREFIX, media_key, source_binding
 
 CANDIDATE = re.compile(r"^([A-Fa-f0-9]{64})(?:\.[A-Za-z0-9]{1,12})?$")
 FILE_TYPES = {
@@ -106,12 +107,16 @@ def address(policy: Policy, key: str, bucket=None) -> str:
     return digest([policy.config.storage_id, bucket or policy.bucket, key])
 
 
-def object_fields(policy: Policy, obj: dict, *, manual=False) -> dict:
+def object_fields(policy: Policy, obj: dict, *, manual=False, collected=False) -> dict:
     """从 LIST 或 HEAD 提取源信息，不把对象名或 ETag 当作已核验的摘要。"""
     key = obj["Key"]
-    if not valid_key(key) or not (key.startswith("files-private/") if manual else key.startswith(policy.prefixes)):
+    private = manual or collected
+    if (not valid_key(key) or not (key.startswith("files-private/") if private else key.startswith(policy.prefixes))
+            or collected != key.startswith(PREFIX) or collected and (
+                manual or not policy.config.upload_bucket
+                or not re.fullmatch(PREFIX + r"allocated/[0-9a-f]{32}/[0-9a-f]{64}", key))):
         raise ValueError("对象不在计划存储范围内")
-    bucket = policy.config.upload_bucket if manual else policy.bucket
+    bucket = policy.config.upload_bucket if private else policy.bucket
     name = PurePosixPath(key)
     suffix = name.suffix.lower()[1:14]
     match = CANDIDATE.fullmatch(name.name)
@@ -140,7 +145,7 @@ def object_fields(policy: Policy, obj: dict, *, manual=False) -> dict:
         "extension": suffix,
         "file_type": file_type(mime, suffix),
         "sha256_candidate": candidate,
-        "policy_domain": "manual" if manual else "legacy",
+        "policy_domain": "collected_private" if collected else "manual" if manual else "legacy",
         "status": "quarantined" if error else "available",
         "error": error,
         "current": True,
@@ -178,7 +183,7 @@ def same_object(doc: dict, obj: dict) -> bool:
     return True
 
 
-async def observe(db, policy: Policy, obj: dict, run: str, *, manual=False) -> dict:
+async def observe(db, policy: Policy, obj: dict, run: str, *, manual=False, collected=False) -> dict:
     """幂等登记对象。只补齐相同对象的已知信息，同键变化先冻结。
 
     Args:
@@ -187,9 +192,10 @@ async def observe(db, policy: Policy, obj: dict, run: str, *, manual=False) -> d
         obj: 带原始 Key 和大小的对象观察结果。
         run: 扫描或上传意图编号。
         manual: 使用独立手动上传域。
+        collected: 使用已分配的私有采集键。
     """
     now = datetime.now(timezone.utc)
-    doc = object_fields(policy, obj, manual=manual)
+    doc = object_fields(policy, obj, manual=manual, collected=collected)
     where = {"locator": doc["locator"], "current": True}
     initial = {
         "_id": uuid4().hex,
@@ -199,7 +205,7 @@ async def observe(db, policy: Policy, obj: dict, run: str, *, manual=False) -> d
         "created_at": now,
         "metadata": {},
         "first_seen_run": run,
-        "origin": "manual" if manual else "inventory",
+        "origin": "telegram" if collected else "manual" if manual else "inventory",
     }
     seen = {"last_seen_run": run, "observed_at": now, "updated_at": now}
     try:
@@ -270,7 +276,7 @@ def association(entry: dict, doc: dict | None) -> tuple[str | None, str]:
 
 
 async def stage(
-    db, policy: Policy, layer: Layer, run: str, *, write: bool, platform="", record_id=None, manual_id=None
+    db, policy: Policy, layer: Layer, run: str, *, write: bool, platform="", record_id=None, manual_id=None, source_row=None
 ) -> tuple[dict, Counter]:
     """准备不可见的完整引用组并核对数量。
 
@@ -283,6 +289,7 @@ async def stage(
         platform: 从业务来源读取的平台。
         record_id: 历史修订的原始主键。
         manual_id: 已验证且归属本人上传的文件。
+        source_row: 复核 Telegram 持久回执时使用的原记录。
     """
     bucket = policy.config.upload_bucket if manual_id else policy.bucket
     group = digest([layer.set_id, policy.config.storage_id, bucket])
@@ -308,6 +315,26 @@ async def stage(
             if verified:
                 corrections[(ref["field"], ref["slot"], proof["prior_locator"])] = verified
     changes, expected, pending = [], {}, {}
+    restored = {}
+    if layer.kind in {"message", "user"} and source_row and layer.entries:
+        jobs = [job async for job in db.file_jobs.find({
+            "parent_id": group, "kind": "telegram_media", "status": "archived",
+        })]
+        if jobs:
+            for job in jobs:
+                cid = source_row.get("conversation_id") or job.get("avatar_cid")
+                if not cid:
+                    continue
+                source = await db.message_sources.find_one({"_id": "telegram:" + cid})
+                binding = source_binding(source or {})
+                if job["binding"] != binding:
+                    continue
+                if layer.kind == "user":
+                    from .telegram_links import avatar_records
+
+                    if layer.owner not in await avatar_records(db, cid, binding, [source_row["user_id"]]):
+                        continue
+                restored[job["_id"]] = job
     counts = Counter(slots=len(layer.entries), folded=layer.folded)
     for item in layer.entries:
         locator = locators.get(item["key"])
@@ -315,6 +342,18 @@ async def stage(
         file_id, error = association(item, files.get(locator) or corrected)
         if manual_id and layer.kind == "manual":
             file_id, error = manual_id, ""
+        ref_id = digest([group, item["field"], item["slot"]])[:32]
+        if restored and item["archive_status"] == "metadata_only":
+            key_data = {**item, "owner_type": layer.kind, "owner_id": layer.owner, "layer": layer.name}
+            saved = next((j for k, j in restored.items() if k == media_key(key_data, source_row, j["binding"])), None)
+            if (saved and saved["ref_id"] == ref_id and saved["fingerprint"] == item["source"]["fingerprint"]
+                    and await db.files.find_one({
+                        "_id": saved["file_id"], "policy_domain": "collected_private", "current": True,
+                        "status": "available", "verification_status": "verified",
+                        "locator": saved["locator"], "sha256": saved["sha256"],
+                    }, {"_id": 1})):
+                file_id, locator, error = saved["file_id"], saved["locator"], ""
+                item = {**item, "archive_status": "archived", "resolution": {"mode": "telegram", "task": saved["_id"]}}
         counts[item["archive_status"]] += 1
         if file_id:
             counts["matched"] += 1
@@ -322,7 +361,6 @@ async def stage(
             counts["reason_" + error] += 1
         if not write:
             continue
-        ref_id = digest([group, item["field"], item["slot"]])[:32]
         data = {k: v for k, v in item.items() if k != "key"}
         data.update(
             _id=ref_id,
@@ -345,7 +383,7 @@ async def stage(
         changes.append(UpdateOne({"_id": ref_id}, {"$setOnInsert": data}, upsert=True))
         expected[ref_id] = (item["field"], item["slot"], item["position"], item["source"]["fingerprint"])
         if file_id:
-            pending[ref_id] = file_id
+            pending[ref_id] = {k: data[k] for k in ("file_id", "locator", "resolution", "archive_status") if k in data}
     if changes:
         await db.file_references.bulk_write(changes, ordered=False)
         fields = {"field": 1, "slot": 1, "position": 1, "source.fingerprint": 1, "file_id": 1}
@@ -358,7 +396,7 @@ async def stage(
                 upgrades.append(
                     UpdateOne(
                         {"_id": ref["_id"], "file_id": None, "set_id": group},
-                        {"$set": {"file_id": pending[ref["_id"]], "error": "", "updated_at": now}},
+                        {"$set": {**pending[ref["_id"]], "error": "", "updated_at": now}},
                     )
                 )
         if expected:

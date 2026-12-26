@@ -1,7 +1,7 @@
 {
   "component_id": "69665f9d6d9534925bd9f910",
   "name": "实体验证存储",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "entrypoint": "main:run",
   "packages": [
     "validator"

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { messageKindLabel, dayRange, mergeStream, splitMessage } from '../src/utils/message.js'
+import { messageDate, messageKindLabel, dayRange, mergeStream, splitMessage, messageAlbums, wholeSelection, searchCategories } from '../src/utils/message.js'
 import * as Vue from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { PERM } from '../src/utils/permissions.js'
@@ -24,14 +24,15 @@ function pageHarness(t, file, options = {}) {
   const bindings = {
     useManagedFiles: () => ({ items: Vue.ref([]), mapping: Vue.ref({ bind: (_, field, slot, raw) => raw }) }),
     ref: Vue.ref, computed: Vue.computed, watch: Vue.watch, safeMode: Vue.ref(false),
-    nextTick: Vue.nextTick, markRaw: Vue.markRaw, PERM, messageKindLabel,
+    nextTick: Vue.nextTick, markRaw: Vue.markRaw, PERM, messageKindLabel, searchCategories,
     useRoute: () => Vue.reactive({ query: {}, params: { id: 'twitter-id' } }),
     useRouter: () => ({ push: path => events.push(path) }),
     useMobileViewport: () => ({ isMobile: Vue.ref(Boolean(options.mobile)) }),
     onMounted() {}, onBeforeRouteLeave() {}, onBeforeUnmount: fn => hooks.push(fn),
     hasPerm: options.hasPerm || (() => true), hasAny: () => true, guardPermission: () => true,
     formatDate: value => value, formatDateTime: value => value,
-    sanitizeHtml: value => String(value || ''), getCosUrl: value => value,
+    sanitizeHtml: value => String(value || ''), plainExcerpt: value => String(value || ''), getCosUrl: value => value,
+    messageApi: options.messageApi || { closeSnapshot() {} },
     platformApi: options.platformApi || {}, searchApi: options.searchApi || {}, highlightApi: {},
     ElMessage: Object.assign(value => messages.push(value), { error: value => messages.push(value), success: value => messages.push(value) }),
     ElNotification: value => messages.push(value),
@@ -202,12 +203,20 @@ test('桌面和手机默认检索全部类型，群组与消息只在实体类�
     const selected = mobile ? ['post', 'message'] : ['article', 'conversation']
     if (mobile) page.mobileFilterDraft.value.entityType = selected
     else page.categories.value = selected
+    if (mobile) page.mobileFilterDraft.value.conversationVisibility = 'private'
+    else page.conversationVisibility.value = 'public'
     page.applyFilters()
     assert.equal(requests.at(-1).page, 1)
     assert.deepEqual(requests.at(-1).entity_type, [selected[0], 'message'])
     assert.deepEqual(requests.at(-1).message_records, [selected[1]])
+    assert.equal(requests.at(-1).conversation_visibility, mobile ? 'private' : 'public')
     await Vue.nextTick()
   }
+  page.applyTemplateFilters({ rules: { entityType:['post'] } })
+  assert.deepEqual(requests.at(-1).entity_type, ['post'])
+  assert.equal(requests.at(-1).conversation_visibility, undefined)
+  page.applyTemplateFilters({ rules: { entityType:['message'], conversationVisibility:'public' } })
+  assert.equal(requests.at(-1).conversation_visibility, 'public')
 })
 
 test('群组和消息使用同一实体，只有消息附带上下文锚点', async t => {
@@ -245,6 +254,13 @@ test('无消息权限时默认搜索保留原有范围', async t => {
   assert.equal(page.getDetailRoute('message', 'm'), '')
 })
 
+test('名单观察和入库回执的 UTC 时间与同一瞬间的消息显示一致', () => {
+  const stamp = '2026-12-26T14:39:21.491000'
+  assert.equal(messageDate(stamp), messageDate(stamp + 'Z'))
+  assert.equal(messageDate(stamp), messageDate('2026-12-26T22:39:21.491+08:00'))
+  assert.equal(messageDate(null), '—')
+})
+
 test('聊天消息保留原文与重叠标注，跨页去重并按读取方向淘汰', () => {
   const text = '📎会议<附件>'
   const marks = [{ id: 'a', meta: {}, target: { textOffset: { start: 2, end: 4, text: '会议' } } }]
@@ -256,4 +272,41 @@ test('聊天消息保留原文与重叠标注，跨页去重并按读取方向�
   assert.deepEqual(mergeStream(rows.slice(1), rows.slice(0, 2), true, 3), rows.slice(0, 3))
   assert.deepEqual(mergeStream(rows.slice(0, 3), rows.slice(2), false, 3), rows.slice(1))
   assert.equal(new Date(dayRange('2026-12-31').end).getFullYear(), 2027)
+})
+
+test('相册不跨会话，组合表情、特殊字符及过期标注保留完整原文', () => {
+  const row = { conversation_id: '-11', media_group_id: '9', media_resources: [{ type: 'image' }] }
+  const samples = [{ ...row, uuid: 'a' }, { ...row, uuid: 'b' }, { ...row, uuid: 'c', conversation_id: '-12' }]
+  const grouped = messageAlbums(samples)
+  assert.deepEqual(grouped.get('a'), samples.slice(0, 2))
+  assert.deepEqual(grouped.get('c'), samples.slice(2))
+  const text = '甲👨‍👩‍👧‍👦好[.*]'
+  const marks = [{ id:'old', meta:{ content_stale:true }, target:{ textOffset:{ start:0, end:1, text:'甲' } } }]
+  assert.deepEqual(wholeSelection(text, 2, 7), { start:1, end:12 })
+  const parts = splitMessage(text, marks, '👧', [{ start:1, end:12, type:'emoji' }])
+  assert.equal(parts.find(p => p.match).text, '👨‍👩‍👧‍👦')
+  assert.equal(parts.find(p => p.match).type, 'emoji')
+  assert.equal(parts.some(p => p.mark), false)
+  assert.equal(splitMessage(text, [], '[.*]').filter(p => p.match)[0].text, '[.*]')
+})
+
+test('消息快照只在同一检索范围内复用并固定相对时间范围', async t => {
+  const params = [], closed = []
+  const { page } = pageHarness(t, 'views/Search.vue', {
+    messageApi: { closeSnapshot: key => closed.push(key) },
+    searchApi: { searchEntity: async request => {
+      params.push(request)
+      return { code:0, data:{ items:results, total:20, snapshot:'test-token' } }
+    } },
+  })
+  page.timeRange.value = '7d'
+  await page.performSearch()
+  page.currentPage.value = 2
+  await Vue.nextTick()
+  assert.deepEqual(params.map(r => r.snapshot), ['start','test-token'])
+  assert.equal(params[0].end_at, params[1].end_at)
+  page.searchQuery.value = '其他'
+  await page.performSearch({ resetPage:true })
+  assert.equal(params.at(-1).snapshot, 'start')
+  assert.deepEqual(closed, ['test-token'])
 })

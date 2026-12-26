@@ -15,6 +15,7 @@ from app.utils.status_codes import FILE_CONFLICT
 
 from .content import grant
 from .reader import UNAVAILABLE
+from .telegram_links import media_version
 
 DETACH = "operation:files:reference:update"
 PROHIBITED = {"restricted", "expired", "quarantined", "deleted", "corrupted", "missing"}
@@ -75,7 +76,7 @@ async def owner_page(reader, data, request, response):
                 owner = owners[ref["owner_id"]]
                 if kind == "wiki" and owner.revision and source.get("revision") != owner.revision:
                     continue
-                if owner.version and kind == "message" and str(source.get("content_version") or "") != owner.version:
+                if owner.version and kind == "message" and media_version(source) != owner.version:
                     continue
                 if owner.version and ref["layer"] in ("collected_html", "edited_html"):
                     if ref["owner_key"] not in stamps:

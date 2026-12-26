@@ -31,7 +31,7 @@ import FileThumb from './FileThumb.vue'
 import { fileApi, mediaPath, readImage } from '@/api/files'
 import { fileName, fileLabels, fileKinds, formatBytes, kindIcons } from '@/utils/files'
 
-const props = defineProps({ item: { type: Object, required: true }, mobile: Boolean })
+const props = defineProps({ item: { type: Object, required: true }, mobile: Boolean, activated: Boolean })
 const kind = computed(() => props.item.file.file_type)
 const isPicture = computed(() => kind.value === 'image' || kind.value === 'document')
 const source = ref('')
@@ -89,7 +89,7 @@ function resume() {
 }
 
 onMounted(() => {
-  if (kind.value === 'image' && props.item.file.size <= 12 * 1024 ** 2) open()
+  if (props.activated || (kind.value === 'image' && props.item.file.size <= 12 * 1024 ** 2)) open()
 })
 onBeforeUnmount(() => {
   controller.abort()

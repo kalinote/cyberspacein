@@ -3,7 +3,7 @@ import { safeMode } from '@/stores/safeMode'
 
 export const searchApi = {
   searchEntity(params) {
-    return request.post('/search/entity', safeMode.value ? { ...params, nsfw: false } : params)
+    return request.post('/search/entity', safeMode.value ? { ...params, nsfw: false } : params, { silent: !!params.snapshot })
   },
   getTemplateList(params) {
     return request.get('/search/templates', params)

@@ -6,12 +6,12 @@
         <el-input v-model="query" placeholder="输入关键词检索" class="evidence-entity-query flex-1" clearable aria-label="实体关键词" @keyup.enter="page = 1; load()" />
         <el-button type="primary" @click="page = 1; load()">检索</el-button>
       </div>
-      <div v-if="source !== 'wiki'" class="evidence-entity-types flex gap-3 items-center mb-3 text-xs text-gray-500"><span>实体类型</span><el-radio-group v-model="entityType" size="small" @change="page = 1; load()"><el-radio-button value="">全部</el-radio-button><el-radio-button value="article">文章</el-radio-button><el-radio-button value="forum">帖子 / 评论</el-radio-button><el-radio-button value="post">贴文</el-radio-button></el-radio-group></div>
+      <div v-if="source !== 'wiki'" class="evidence-entity-types flex gap-3 items-center mb-3 text-xs text-gray-500"><span>实体类型</span><el-radio-group v-model="entityType" size="small" @change="page = 1; load()"><el-radio-button value="">全部</el-radio-button><el-radio-button value="article">文章</el-radio-button><el-radio-button value="forum">帖子 / 评论</el-radio-button><el-radio-button value="post">贴文</el-radio-button><template v-if="canReadMessages"><el-radio-button value="conversation">群组与频道</el-radio-button><el-radio-button value="message">消息</el-radio-button></template></el-radio-group></div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" class="mb-3" />
       <div v-loading="loading" class="min-h-60 max-h-100 overflow-auto border border-gray-200 rounded-lg">
         <div v-for="item in items" :key="keyOf(item)" class="evidence-entity-row flex gap-3 p-4 border-b border-gray-100 items-start">
           <el-checkbox :model-value="Boolean(selected[keyOf(item)])" :aria-label="`选择${plainEntityTitle(item.title)}`" @change="toggleSelected(item, $event)" />
-          <div class="min-w-0 flex-1"><p class="font-medium text-gray-800">{{ plainEntityTitle(item.title) }}</p><p class="text-xs text-gray-400 mt-1">{{ item.entity_type }} · {{ item.platform || '专题事件' }} · {{ item.last_edit_at || item.update_at || '时间未提供' }}</p><p class="text-xs text-gray-500 line-clamp-2 mt-2">{{ plainEntityTitle(item.clean_content || item.sourceNote || '暂无摘要') }}</p></div>
+          <div class="min-w-0 flex-1"><p class="font-medium text-gray-800">{{ plainEntityTitle(item.title) }}</p><p class="text-xs text-gray-400 mt-1">{{ item.entity_type === 'message' ? (item.record_type==='conversation' ? '会话资料' : '消息') : item.entity_type }} · {{ item.platform || '专题事件' }} · {{ item.last_edit_at || item.update_at || '时间未提供' }}</p><p class="text-xs text-gray-500 line-clamp-2 mt-2">{{ plainEntityTitle(item.clean_content || item.sourceNote || '暂无摘要') }}</p></div>
           <el-button v-if="!['wiki', 'message'].includes(item.entity_type)" class="evidence-version-button" link type="primary" @click="openVersions(item)">选择版本</el-button>
         </div>
         <el-empty v-if="!items.length && !loading && !error" description="暂无结果，请调整关键词或来源" :image-size="60" />
@@ -42,7 +42,10 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { PERM } from '@/utils/permissions'
+import { hasPerm } from '@/utils/permissionKit'
+import { searchCategories } from '@/utils/message'
 import { ElMessage } from 'element-plus';
 import { searchApi } from '@/api/search';
 import { safeMode } from '@/stores/safeMode';
@@ -79,7 +82,8 @@ const versionNode = ref(null),
   versionTotal = ref(0),
   versionSelection = ref({});
 let requestId = 0;
-watch(safeMode, () => {
+const canReadMessages = computed(() => hasPerm(PERM.operations.content.message.read))
+watch([safeMode, canReadMessages], () => {
   ++requestId;
   items.value = [];
   versions.value = [];
@@ -109,7 +113,7 @@ async function load() {
     }) : await searchApi.searchEntity({
       keywords: query.value.trim() || undefined,
       search_mode: 'keyword',
-      entity_type: entityType.value ? [entityType.value] : undefined,
+      ...searchCategories(entityType.value ? [entityType.value] : [], canReadMessages.value),
       is_highlighted: source.value === 'highlights' ? true : undefined,
       page: page.value,
       page_size: 10,
@@ -191,15 +195,18 @@ function nodesFromSelection(selection, kind, label = '') {
   const entries = Object.values(selection);
   const refs = entries.map(item => ({
     entity_type: item.entity_type,
-    uuid: item.uuid
-  }));
+    uuid: item.uuid,
+    ...(item.entity_type === 'message' && item.content_version ? { content_version: item.content_version } : {})
+  }))
+  const labels = entries.map(item => item.entity_type === 'message'
+    ? (item.record_type === 'conversation' ? '会话资料' : '会话消息') : plainEntityTitle(item.title))
   return kind === 'collection' ? [makeEvidenceNode('collection', {
-    label: label || `${plainEntityTitle(entries[0].title).slice(0, 260)} · 集合`,
+    label: label || labels[0].slice(0, 260) + ' · 集合',
     members: refs
   })] : entries.map((item, index) => makeEvidenceNode('entity', {
-    label: plainEntityTitle(item.title),
+    label: labels[index],
     entity: refs[index]
-  }));
+  }))
 }
 function addSelection(kind) {
   emit('add', nodesFromSelection(selected.value, kind));
@@ -211,7 +218,12 @@ function addVersions(kind) {
 }
 watch(() => props.modelValue, async value => {
   ++requestId;
-  if (!value) return;
+  if (!value) {
+    items.value = []
+    selected.value = {}
+    return
+  }
+  entityType.value = ''
   selected.value = {};
   versionNode.value = null;
   error.value = '';
