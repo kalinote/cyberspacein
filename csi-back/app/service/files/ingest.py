@@ -19,7 +19,7 @@ from app.utils.cos import get_cos_client
 
 from .catalog import SCHEMA, observe, same_object
 from .extract import LAYERS
-from .graph import COMMIT, HTML, PRODUCERS, REGISTER, capabilities
+from .graph import COMMIT, HTML, MEDIA, MEDIA_SCOPES, PRODUCERS, REGISTER, capabilities
 from .policy import digest, policy, valid_key
 from .protocol import OPERATIONS
 from .sync import payload_signatures, settle, source_state
@@ -93,7 +93,10 @@ class Ingest:
             operation: 复用检查、上传确认或未归档状态。
             item: 已通过格式检查的单个来源。
         """
-        if item.layer != PRODUCERS.get(self.run.component_id):
+        producer = self.run.component_id
+        permitted = self.access.get("layers", [PRODUCERS.get(producer)])
+        supported = MEDIA_SCOPES.values() if producer == MEDIA else (PRODUCERS.get(producer),)
+        if item.layer not in permitted or item.layer not in supported:
             raise ValueError("引用层不在已授权的生产范围")
         if item.layer not in LAYERS[item.entity_type]:
             raise ValueError("来源没有对应引用层")
@@ -103,7 +106,10 @@ class Ingest:
             raise ValueError("清单分片位置无效")
         file_id, state = None, "recorded"
         if operation != "status":
-            html = self.run.component_id == HTML
+            html = producer == HTML or (
+                producer == MEDIA and item.key.startswith("content_resource/")
+                and (item.layer in ("collected_html", "cover") or (operation == "register" and item.existing))
+            )
             root = "content_resource/" if html else "media_resource/"
             tail = ("" if html else item.sha256[:2] + "/") + item.sha256
             suffix = r"(?:\.[A-Za-z0-9]{1,12})?" if html else ""
@@ -212,8 +218,10 @@ class Ingest:
         if self.access["mode"] == "required":
             supplied = set(item.supplied)
             needed = set()
-            if "safe_raw_content" in supplied:
+            if "collected_html" in layers and "safe_raw_content" in supplied:
                 needed.add("collected_html")
+            if "cover" in layers and "cover_image" in supplied:
+                needed.add("cover")
             if {"media_resources", "files_urls"} & supplied:
                 needed.add("attachments")
             required = needed & set(self.access.get("upstream_layers", ("collected_html", "attachments")))

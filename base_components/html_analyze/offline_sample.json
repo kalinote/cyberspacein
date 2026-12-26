@@ -9,8 +9,7 @@
   },
   "config": {
     "clean_content": true,
-    "safe_raw_content": true,
-    "media_localization": false
+    "safe_raw_content": true
   },
   "outputs": {
     "dict_out": {

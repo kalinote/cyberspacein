@@ -1,5 +1,6 @@
 import logging
 import re
+from html import unescape
 from typing import Set
 
 import bleach
@@ -9,78 +10,6 @@ from bs4 import BeautifulSoup
 
 
 logger = logging.getLogger(__name__)
-
-MEDIA_TAGS_ATTRS = {
-    'img': ['src', 'srcset', 'data-src', 'data-srcset'],
-    'video': ['src', 'poster', 'data-src', 'data-poster'],
-    'audio': ['src', 'data-src'],
-    'source': ['src', 'srcset', 'data-src', 'data-srcset'],
-    'image': ['href', 'xlink:href'],
-}
-
-def _filter_resource_url(url: str) -> str | None:
-    # 暂时不做过滤
-    return url
-
-def _extract_srcset_urls(srcset: str) -> Set[str]:
-    urls: Set[str] = set()
-    if not srcset:
-        return urls
-    for item in srcset.split(','):
-        item = item.strip()
-        if not item:
-            continue
-        tokens = item.split()
-        if tokens:
-            u = _filter_resource_url(tokens[0])
-            if u:
-                urls.add(u)
-    return urls
-
-
-def _extract_css_urls(css_content: str) -> Set[str]:
-    urls: Set[str] = set()
-    if not css_content:
-        return urls
-    url_pattern = r'url\s*\(\s*(["\']?)([^"\'()]+)\1\s*\)'
-    for match in re.finditer(url_pattern, css_content, flags=re.IGNORECASE):
-        u = _filter_resource_url(match.group(2).strip())
-        if u:
-            urls.add(u)
-    return urls
-
-
-def _collect_resource_links(html: str) -> list[str]:
-    soup = BeautifulSoup(html, 'html.parser')
-    seen: Set[str] = set()
-    result: list[str] = []
-    for tag_name, attrs in MEDIA_TAGS_ATTRS.items():
-        for tag in soup.find_all(tag_name):
-            for attr in attrs:
-                if tag.has_attr(attr):
-                    raw = tag[attr]
-                    if attr in ('srcset', 'data-srcset'):
-                        for u in _extract_srcset_urls(raw):
-                            if u not in seen:
-                                seen.add(u)
-                                result.append(u)
-                    else:
-                        u = _filter_resource_url(raw)
-                        if u and u not in seen:
-                            seen.add(u)
-                            result.append(u)
-    for tag in soup.find_all(style=True):
-        for u in _extract_css_urls(tag['style']):
-            if u not in seen:
-                seen.add(u)
-                result.append(u)
-    for style_tag in soup.find_all('style'):
-        if style_tag.string:
-            for u in _extract_css_urls(style_tag.string):
-                if u not in seen:
-                    seen.add(u)
-                    result.append(u)
-    return result
 
 
 class JSSafeAnalyzer:
@@ -145,7 +74,7 @@ class WebSanitizer:
             'section', 'article', 'aside', 'nav', 'header', 'footer', 'main',
             'figure', 'figcaption', 'details', 'summary',
             'mark', 'small', 'sub', 'sup', 'abbr', 'time',
-            'video', 'audio', 'source',
+            'video', 'audio', 'source', 'picture', 'track',
             'style', 'script'
         }
         self.allowed_attrs = allowed_attrs or {
@@ -201,6 +130,12 @@ class WebSanitizer:
     def _attribute_filter(self, tag: str, name: str, value: str) -> bool:
         if name.startswith('on'):
             return False
+        # 仅保留图片来源中的位图数据，不放行脚本、SVG 或其他属性中的 data 协议。
+        normalized = re.sub(r'[\s\x00-\x20\x7f-\xa0\ufffd]+', '', unescape(value)).lower()
+        if normalized.startswith('data:'):
+            return tag == 'img' and name in ('src', 'data-src', 'data-original') and bool(re.fullmatch(
+                r'data:image/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/=_\s-]+', value, re.I
+            ))
         if name in ['href', 'src', 'action', 'formaction', 'data', 'poster', 'cite']:
             value_lower = value.lower().strip()
             for scheme in self.dangerous_url_schemes:
@@ -242,6 +177,7 @@ class WebSanitizer:
                 self.raw_html,
                 tags=self.allowed_tags,
                 attributes=self._attribute_filter,
+                protocols=bleach.sanitizer.ALLOWED_PROTOCOLS | {'data'},
                 css_sanitizer=self.css_sanitizer,
                 strip=True
             )
@@ -328,8 +264,3 @@ def extract_text(html: str) -> str:
 def clean_html(html: str) -> str:
     """清理 HTML 中的不安全内容。"""
     return _clean_html_impl(html)
-
-
-def extract_resource_links(html: str) -> list[str]:
-    """提取 HTML 中引用的媒体资源链接。"""
-    return _collect_resource_links(html)

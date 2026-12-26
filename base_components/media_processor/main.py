@@ -1,55 +1,7 @@
-"""媒体资源处理器，入口为 csi-component run main:run。
+"""统一处理净化正文内的媒体、封面与附件，保留原始正文和源信息。
 
-组件选择：
-    按爬虫输出的正文结构选择，不按平台名称或接口响应是否为 JSON 选择。
-    raw_content 为 HTML 正文，需要提取纯文本、净化及替换 HTML 内媒体链接时，
-    使用原 html_analyze；其中媒体本地化需同时开启 safe_raw_content 和
-    media_localization。若有相对链接，配置 base_url_field=url。
-    正文已解析为纯文本、媒体位于 JSON 实体或独立数组时，使用 media_processor。
-    HTML 和独立媒体并存时，可由两个节点分别处理；本组件归档清单内的资源，
-    不替换 raw_content 或 safe_raw_content 中的链接。详细规则见 README.md。
-
-接口：
-    data_in(reference) -> data_out(reference)：逐条读取、处理并向全部下游发送。
-    dict_in(value) -> dict_out(value)：直接处理一个业务对象；可与队列输入并用。
-
-业务数据：
-    media_resources 为完整媒体清单，元素可为 URL 字符串或带 source_url 的对象；
-    对象中的 type、role、width、height 等额外元数据会保留。没有该字段时，
-    使用 files_urls 字符串数组。显式空清单表示没有媒体，不解析 raw_content。
-    输出保留正文和其他业务字段，media_resources 添加 stored_url、storage_key、
-    sha256、size、content_type、attempts、status 和 error；status 取值为
-    stored / failed / skipped。error 为 null 或 {code, message, retryable}。
-    files_urls 仍为字符串数组：成功项使用归档地址，其他项保留源地址。
-    media_summary 包含 status(empty/complete/partial/failed)、total 和逐状态计数。
-
-爬虫接入要求：
-    每条数据是可 JSON 序列化的业务对象，一条业务记录对应一个对象。
-    走本组件的完整内容链路时，爬虫或前置节点应已准备好 clean_content，
-    同时保留原始 raw_content 和业务标识；本组件只校验对象及媒体清单格式。
-    media_resources 是完整清单，非 null 时优先使用且不与 files_urls 合并；
-    [] 明确表示无媒体，即使 files_urls 非空也不会回退。没有两种清单时按无媒体
-    透传，因此采集到媒体时必须显式填充，不能仅放在 raw_content 或 cover_image。
-    媒体 URL 需为绝对 HTTP/HTTPS 文件直链；视频版本选择、相对地址补全、
-    临时签名和完整正文提取由爬虫完成。视频封面应作为单独媒体项提供。
-    下载鉴权使用节点级 download_headers / proxy_url，不读取爬虫 Cookie 配置，
-    不读取每项自定义 headers。不同鉴权要求应分配到各自配置的处理节点。
-    Scrapy Item 需声明实际使用的 files_urls 或 media_resources 字段；
-    普通字典输出直接携带相应数组。
-
-运行约定：
-    默认 continue 策略允许单项失败，fail 策略要求全部归档成功。
-    输入契约、配置或队列传输错误会终止组件，未确认消息由 SDK 退出时回收。
-    媒体处理采用软时间预算，阻塞中的请求受连接/读取超时约束。
-    EOS、ABORT、组件运行时限与 RabbitMQ 生命周期由 SDK 管理。
-
-配置：
-    max_workers=4，max_resources=100，max_retries=1（不含首次请求）；
-    download_size_limit=50M，total_size_limit=200M（包括重试时读取的字节）；
-    media_timeout_seconds=600，connect_timeout_seconds=10，read_timeout_seconds=15；
-    failure_policy=continue，object_prefix=media_resource，download_headers={}。
-    proxy_url 可选，为空时使用 DOWNLOAD_PROXY。对象存储使用 COS_* 环境变量，
-    本地单条配置见 test_config.json，队列配置见 test_queue_config.json。
+队列和字典使用同一套处理规则。归档成功后替换对应位置，默认保留失败位置，
+严格模式会在投递和确认输入前停止。文件登记通过 SDK 按最终保留的位置提交。
 """
 
 from __future__ import annotations

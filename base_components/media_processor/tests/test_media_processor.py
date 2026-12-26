@@ -1,5 +1,6 @@
 """使用本地 HTTP 服务和内存对象存储验证媒体处理及 SDK 消息确认规则。"""
 
+import base64
 import hashlib
 import json
 import logging
@@ -129,7 +130,11 @@ class MemoryStorage:
         self.last_condition = IfNoneMatch
         content = Body.read()
         assert len(content) == ContentLength
-        assert Key.endswith(hashlib.sha256(content).hexdigest())
+        checksum = hashlib.sha256(content).hexdigest()
+        if Key.startswith("content_resource/"):
+            assert Key.split("/")[-1].split(".")[0] == checksum
+        else:
+            assert Key.endswith(checksum)
         with self.lock:
             self.objects[Key] = (content, ContentType)
             self.puts.append(Key)
@@ -256,6 +261,138 @@ class MediaProcessorTests(unittest.TestCase):
         with self.assertRaises(FileProtocolError):
             processor.process(doc, self.heartbeat, files=invalid)
         self.assertEqual(MediaHandler.counts, count)
+
+    def file_channel(self, calls):
+        """使用真实强制登记通道，仅隔离后端传输。"""
+        def exchange(operation, data):
+            """记录脱敏后的 SDK 载荷，按引用层返回不同的回执。"""
+            replies = []
+            for i, item in enumerate(data["items"]):
+                calls.append((operation, item))
+                if operation == "resolve":
+                    answer = {"status": "upload", "intent_id": "a" * 64}
+                else:
+                    answer = {"status": "registered" if operation == "register" else "recorded",
+                              "manifest": {"count": 0 if item.get("status") == "empty" else item["total"],
+                                           "digest": item["group_hash"], "handle": fingerprint(item["layer"]),
+                                           "layer": item["layer"]}}
+                replies.append({"position": i, **answer})
+            return {"items": replies}
+
+        config = {"mode": "required", "protocol": PROTOCOL, "forward": True, "storage_aliases": ["media"],
+                  "binding": fingerprint([os.environ["COS_ENDPOINT"], "media"]),
+                  "operations": ["resolve", "register", "status", "receipts"]}
+        return FileChannel(config, exchange=exchange, attempt=1, check=self.heartbeat)
+
+    def test_article_body_cover_and_replay(self):
+        """相对图片与绝对封面下载一次，旧键格式、重复引用和原始正文均保留。"""
+        calls = []
+        channel = self.file_channel(calls)
+        processor = self.processor()
+        html = ('<p>链接 /image</p><a href="/image">普通链接</a>'
+                '<img data-src="/image" src="/placeholder"><img src="../image">'
+                '<video poster="/image" src="/video"></video>')
+        row = {"uuid": "a", "entity_type": "article", "raw_content": html, "safe_raw_content": html,
+               "url": self.base + "/page/1", "cover_image": self.base + "/image"}
+        result = processor.process(row, self.heartbeat, files=channel, forward=True)
+        target = "https://media.example.com/content_resource/" + hashlib.sha256(IMAGE).hexdigest() + ".png"
+        self.assertEqual(result["raw_content"], html)
+        self.assertEqual(row["safe_raw_content"], html)
+        self.assertEqual(result["cover_image"], target)
+        self.assertIn('<p>链接 /image</p><a href="/image">普通链接</a>', result["safe_raw_content"])
+        self.assertIn(f'src="{target}"', result["safe_raw_content"])
+        self.assertIn(f'poster="{target}"', result["safe_raw_content"])
+        self.assertNotIn("placeholder", result["safe_raw_content"])
+        self.assertNotIn("files_urls", result)
+        self.assertEqual(MediaHandler.counts, {"/image": 1, "/video": 1})
+        self.assertEqual(len(self.storage.puts), 2)
+        self.assertEqual(self.storage.last_condition, "*")
+        self.assertEqual([m["count"] for m in result[CONTROL]["manifests"]], [4, 1])
+        self.assertNotIn("http", str(calls))
+        self.assertEqual(sum(op == "resolve" for op, _ in calls), 2)
+        self.assertTrue(all(item.get("existing") and "intent_id" not in item for op, item in calls
+                            if op == "register" and item["layer"] == "collected_html" and item["key"].endswith(".png")))
+        repeated = processor.process(result, self.heartbeat, files=channel, forward=True)
+        self.assertEqual(repeated["safe_raw_content"], result["safe_raw_content"])
+        self.assertEqual(repeated["cover_image"], target)
+        self.assertEqual(MediaHandler.counts, {"/image": 1, "/video": 1})
+        self.assertEqual(len(self.storage.puts), 2)
+
+    def test_forum_folds_only_mirrored_files(self):
+        """论坛附件按实际落库位置登记，清单中镜像的正文地址不另计引用。"""
+        calls = []
+        result = self.processor().process({
+            "uuid": "f", "entity_type": "forum", "url": self.base + "/post",
+            "safe_raw_content": '<img src="/image"><img src="/image">',
+            "files_urls": ["/image", "/missing", "/video", "/video"],
+        }, self.heartbeat, files=self.file_channel(calls), forward=True)
+        self.assertEqual([m["count"] for m in result[CONTROL]["manifests"]], [2, 2])
+        self.assertNotIn("media_resources", result)
+        self.assertIn(result["files_urls"][0], result["safe_raw_content"])
+        self.assertEqual(result["files_urls"][1], "/missing")
+        self.assertEqual(len(result["files_urls"]), 3)
+        self.assertEqual(MediaHandler.counts, {"/image": 1, "/video": 1, "/missing": 1})
+        self.assertEqual({i["slot"]: op for op, i in calls if op != "resolve" and i["layer"] == "attachments"},
+                         {0: "status", 1: "register"})
+
+    def test_css_srcset_download_and_inline(self):
+        """样式、候选图、海报、内联位图与下载链接只在成功的位置回填。"""
+        image = "data:image/png;base64," + base64.b64encode(IMAGE).decode()
+        html = (f'<style>.x{{background:url(/image)}}</style><p style="background:url(/image)">段落</p>'
+                f'<img src="{image}"><picture><source data-srcset="/image 1x, /bad 2x"></picture>'
+                '<a download href="/video">附件</a><audio src="/video"></audio><a href="/video">链接</a>')
+        result = self.processor().process({"safe_raw_content": html, "url": self.base + "/page"}, self.heartbeat)
+        output = result["safe_raw_content"]
+        self.assertNotIn("base64", output)
+        self.assertNotIn("/image", output)
+        self.assertIn(" 1x, /bad 2x", output)
+        self.assertIn('<a href="/video">链接</a>', output)
+        self.assertEqual(len(self.storage.puts), 2)
+        self.assertEqual(MediaHandler.counts, {"/image": 1, "/video": 1, "/bad": 1})
+        self.assertEqual(result["media_summary"]["failed"], 1)
+
+    def test_scope_and_failure_policy_for_body_and_cover(self):
+        """范围可分别关闭，缺省不会声明清空，失败也不改写正文与封面。"""
+        calls = []
+        row = {"uuid": "a", "entity_type": "article", "page_url": self.base + "/post",
+               "raw_content": '<img src="/image">', "safe_raw_content": '<img src="/bad">', "cover_image": "/missing"}
+        processor = self.processor(process_html=False, base_url_field="page_url")
+        result = processor.process(row, self.heartbeat, files=self.file_channel(calls), forward=True)
+        self.assertEqual(result["safe_raw_content"], row["safe_raw_content"])
+        self.assertEqual(result["cover_image"], "/missing")
+        self.assertEqual(MediaHandler.counts, {"/missing": 1})
+        self.assertEqual([(op, i["layer"], i["status"]) for op, i in calls], [("status", "cover", "failed")])
+        result = processor.process({"uuid": "a", "entity_type": "article", "cover_image": ""},
+                                   self.heartbeat, files=self.file_channel(calls), forward=True)
+        self.assertEqual(result[CONTROL]["manifests"][0]["count"], 0)
+        with self.assertRaisesRegex(ValueError, "未全部完成"):
+            self.processor(process_cover=False, base_url_field="page_url", failure_policy="fail").process(row, self.heartbeat)
+        self.assertEqual(MediaHandler.counts, {"/missing": 1, "/bad": 1})
+        with self.assertRaisesRegex(ValueError, "消息批次"):
+            processor.process({"entity_type": "message"}, self.heartbeat)
+
+    def test_empty_and_failed_inline_body_preserves_source(self):
+        """空正文不触发归档，伪装成图片的文本不会上传或被替换。"""
+        processor = self.processor()
+        data = {"entity_type": "article", "safe_raw_content": '<img src="data:image/png;base64,PGh0bWw+">'}
+        result = processor.process(data, self.heartbeat)
+        self.assertEqual(result["safe_raw_content"], data["safe_raw_content"])
+        self.assertEqual(result["media_summary"]["failed"], 1)
+        self.assertEqual(processor.process({"entity_type": "article"}, self.heartbeat)["media_summary"]["status"], "empty")
+        self.assertFalse(self.storage.puts or MediaHandler.counts)
+
+    def test_post_uses_shared_cover_without_changing_source(self):
+        """贴文封面可以与附件共用对象，已有媒体源地址和原始字段保持原值。"""
+        calls = []
+        source = self.base + "/image"
+        row = {"uuid": "p", "entity_type": "post", "cover_image": source, "url": self.base + "/post",
+               "media_resources": [{"source_url": "/image", "role": "poster"}], "files_urls": ["/unused"]}
+        result = self.processor().process(row, self.heartbeat, files=self.file_channel(calls), forward=True)
+        self.assertEqual(result["files_urls"], [result["cover_image"]])
+        self.assertEqual(result["media_resources"][0]["source_url"], "/image")
+        self.assertEqual(MediaHandler.counts, {"/image": 1})
+        self.assertEqual(len(self.storage.puts), 1)
+        self.assertEqual([m["layer"] for m in result[CONTROL]["manifests"]], ["cover", "attachments"])
 
     def test_archive_preserves_content_metadata_order_and_deduplicates_urls(self):
         """归档图片和视频，保持业务字段且同一地址只下载一次。"""

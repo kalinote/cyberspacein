@@ -1,6 +1,6 @@
 # CSI 统一文件管理子系统开发方案
 
-**状态**　2026-12-21，文件库、个人上传、SDK 2.20.1、基础组件、详情接入和受限治理工具均已部署。M1–M5 存量建档和两轮全量对账已完成。仅对独立测试蓝图的一个修订开放旁路登记，原采集计划保持原状。六类详情受控读取仅对系统账号试点。见[部署与覆盖记录](#production)。[Telegram 开发](telegram-message-development-plan.md)保持暂停。
+**状态**　2026-12-26，文件库、个人上传、存量建档与对账、SDK 登记和统一媒体处理已部署。符合制品和链路验收条件的行动使用非阻塞登记。正文分析、媒体归档、最终入库分别由三个节点完成。见[部署与覆盖记录](#production)。[Telegram 开发](telegram-message-development-plan.md)保持暂停。
 
 **首个交付版本**　在现有 CSI 后端内建立文件目录和业务引用，先接管存量文件的查询、反查和对账。保留现有 COS 对象键、正文、蓝图、阅读 URL 和采集流程。用贴文验证可恢复的引用数量，再扩大到文章、论坛及其他来源。目录可以单独发布和停用。
 
@@ -55,7 +55,7 @@
 
 | 来源与现有代码 | 已有行为 | 改造时必须保留的语义 |
 |---|---|---|
-| [HTML 入口](../base_components/html_analyze/main.py)、[资源提取](../base_components/html_analyze/analyzer/html_analyzer.py)、[本地化](../base_components/html_analyze/analyzer/media_localizer.py)、[COS 上传](../base_components/html_analyze/analyzer/cos_uploader.py) | 启用安全 HTML 和媒体本地化后，提取源内容的资源，处理懒加载、相对路径及部分内联图片，计算 SHA-256，写 `content_resource/{摘要}{扩展名}`，在 `safe_raw_content` 中替换链接 | 源文、纯文本与安全渲染内容分开。下载时已有来源映射，多数未单独落库。被净化掉的标签可能已触发上传。封面字段需另查 |
+| [HTML 入口](../base_components/html_analyze/main.py)、[媒体定位](../base_components/media_processor/html_media.py)、[统一归档](../base_components/media_processor/processor.py) | HTML 节点只提取正文和净化 HTML。媒体节点依次处理启用的正文、封面、附件范围，在同一实体内共享下载、大小预算、摘要和存储结果 | 保留原始正文，按最终展示位置登记。同一张图同时作为正文和封面时，共享对象并保留不同引用 |
 | [贴文采集](../csi-collectors/twitter/collector.py)、[媒体组件](../base_components/media_processor/processor.py)、[前端归一化](../csi-front/src/utils/postMedia.js) | 优先 `media_resources`，兼容 `files_urls`。成功记录有 `storage_key / stored_url / sha256 / size / content_type` 等。默认 `media_resource/{摘要前两位}/{摘要}`，前缀可配置 | 保留 `media_id`、正文与海报配对、来源地址、顺序、逐项状态及 `media_summary`。失败项可能回退原地址，HLS/DASH 清单不能当成已下载视频 |
 | [实体校验](../base_components/data_verify_storage/validator/__init__.py)、[批量写入](../base_components/data_verify_storage/es_client.py) | Article、Forum、Post 按各自白名单过滤，按 UUID 批量写 ES。Article 不保留完整媒体清单，Forum 支持 `files_urls`，Post 支持两套清单 | 只在处理组件增加新字段会丢失。反过来，单独往 ES 补文件字段也可能在下次整文档写入时被覆盖 |
 | [安全内容修订](../csi-back/app/service/safe_content.py)、[时间线](../csi-back/app/api/v1/endpoints/timeline.py) | Article、Forum 优先展示 MongoDB `safe_content_edits.content`，首次版本由 HTML 摘要得出，后续使用修订版本。时间线按 `source_id` 汇集不同 UUID | 扫描采集层与修订层。不能只查当前显示正文，也不能用 `source_id` 或 `data_version` 合并时间线版本。人工净化允许的媒体标签与采集净化并不完全相同 |
@@ -436,9 +436,17 @@ MongoDB 使用字段投影与 `_id` 或可用的 `(updated_at,_id)` 索引稳定
 
 ### 6.2 部署与覆盖记录
 
+**2026-12-26 统一媒体归档上线**　审核器与执行器使用 SDK `2.20.1-2`，依赖环境锁保持不变。[当前 wheel 摘要](../csi-component-runtime/sdk.sha256)为 `de20b498186533a466b47322cb6e55a1e82405327f2c32f0e5204009b6c098df`。HTML 静态分析器 `1.0.13` 只绑定队列，媒体资源处理器 `1.0.12` 绑定队列和原存储。验收清单记录媒体节点可登记的三个引用层。全量旁路模式为 `shadow`，修订选择为 `*`。文件登记失败时依赖增量补扫与对账，强制确认仍按单独的部署条件控制。
+
+- [迁移逻辑](../csi-back/scripts/migrate_media_nodes.py)保留原有节点标识、模板参数和计划。6 条原来启用本地化的蓝图已在 HTML 和最终存储间增加媒体节点。4 条明确关闭下载的验收蓝图只清理旧参数，2 条已有媒体节点的贴文流程沿用原连接。
+- 21 条蓝图全部编译通过，8 条媒体流程通过校验。每日全量平台采集保持 9 个已选站点、10 页，计划仍停用。旧行动快照和已发布修订未重写。操作前后均未启动外站采集。
+- 断网测试用相同的内联位图覆盖正文两处和独立封面，验证一次上传、三个引用位置。隔离库覆盖旁路与强制登记，旧对象和历史正文均保留。上线后未发起外部下载或向生产桶写测试文件。
+
+**2026-12-21 首次部署记录**　下列版本、试点范围和统计为当时的验收结果。
+
 已在原 CSI 后端、审核器和执行器内启用文件库。文件库入口为 `/files`。API 关闭全库扫描和任务控制，迁移使用相同后端镜像中的受控命令。既有行动和计划未改动，未发起外站采集。没有迁移原文件、替换已存正文、修改旧桶策略或删除对象。
 
-**制品和灰度**　SDK `2.20.1-1` 的 [wheel 摘要](../csi-component-runtime/sdk.sha256)为 `168eb36c4586a4f5cb8a5aac9fcaef1a1ed74a8d077d07a148891defc32a2497`，共享环境锁为 `c892d68ab6de60b471153ff107631576dddf8cef6e54cc552eee8e1ffba5cce6`。7 个基础组件和 11 个生产站点经源码比对、离线试跑及修订校验后激活。五项服务绑定按旧组件身份复制给新制品，原版本与原绑定保留。执行器的 `check-deployment --file-profile` 结果和后端配置一致，运行审计无阻断。
+**制品和灰度**　SDK `2.20.1-1` 的 wheel 摘要为 `168eb36c4586a4f5cb8a5aac9fcaef1a1ed74a8d077d07a148891defc32a2497`，共享环境锁为 `c892d68ab6de60b471153ff107631576dddf8cef6e54cc552eee8e1ffba5cce6`。7 个基础组件和 11 个生产站点经源码比对、离线试跑及修订校验后激活。五项服务绑定按旧组件身份复制给新制品，原版本与原绑定保留。执行器的 `check-deployment --file-profile` 结果和后端配置一致，运行审计无阻断。
 
 - 测试副本“统一文件库 · 贴文回执灰度测试”仅复用旧测试图的 5 个节点和 4 条边。没有复制 Cookie、请求头、代理或历史查询词。蓝图 ID 为 `7e445417b292783e7a4c85b64a6d0f70`，唯一入选的已发布修订为 `4799636ead6f3bd61c3fb4069e329faf`。无计划、无行动实例。
 - 服务器 `shadow` 编译只给媒体处理和最终实体存储两个节点授予文件能力。草稿、调试、其他修订的文件能力均为空。真实采集和生产强制确认尚未开放。原图新增文件仍须用补扫对账。
@@ -649,8 +657,8 @@ MongoDB 使用字段投影与 `_id` 或可用的 `(updated_at,_id)` 索引稳定
 
 | 组件与当前版本 | 已接入的处理边界 | 兼容与防回归 |
 |---|---|---|
-| [html_analyze 1.0.11](../base_components/html_analyze/main.py) | 在 [MediaLocalizer](../base_components/html_analyze/analyzer/media_localizer.py) 内保留原始属性、相对地址解析、已上传键、摘要、大小、类型和逐项结果。复用当前 [下载器](../base_components/html_analyze/analyzer/media_downloader.py) 与上传器。对**最终净化并替换后的 HTML**解析实际槽位，再关联下载结果 | 保留原字符串返回及 `dict_in / dict_out`、Reference、纯文本和关闭本地化的行为。下载一次可绑定多处，净化后消失的资源不产生伪引用。不能仅按全局字符串替换次数建关系 |
-| [media_processor 1.0.11](../base_components/media_processor/main.py) | 从 [processor.py](../base_components/media_processor/processor.py) 已有流式下载和摘要结果生成 SDK 批次。保留既有 `stored` 结果按键、地址和 HEAD 跳过下载的逻辑，补登记时保留实际核验等级。新下载复用暂存，先检查复用意图，再上传及登记。逐项保留错误、海报和原始顺序 | 保持 `media_resources`、`files_urls`、`media_summary`、`failure_policy`、大小、时间、重试及资源数限制。重复地址只需下载一次，不能折叠不同用途。只有文件名或 Telegram 媒体 ID 的记录不进入原有 HTTP 下载器 |
+| [html_analyze 1.0.13](../base_components/html_analyze/main.py) | 仅提取纯文本和净化 HTML，保留原文 | 只绑定队列，不持有存储参数或文件登记权限 |
+| [media_processor 1.0.12](../base_components/media_processor/main.py) | 按 `process_html`、`process_cover`、`process_attachments` 和实体实际字段处理。正文与封面沿用原正文摘要键，附件沿用媒体摘要键。跨位置复用同一对象，按最终输出分别登记 `collected_html`、`cover`、`attachments` | 未提供的层不清空，失败位置保留原始地址 |
 | [data_verify_storage 1.0.12](../base_components/data_verify_storage/main.py) | 在原消息协议分流后、普通字段过滤前提取文件句柄，校验正文并按层准备回执。扩展 [ES 客户端](../base_components/data_verify_storage/es_client.py) 保留成功项定位与必要的写入版本，按结果确认引用 | 不把控制字段纳入三类实体白名单或传入 strict 消息映射。旧队列、空清单、文档级失败、逐项确认和重投按第 9 节处理 |
 | [content_embedding 1.0.11](../base_components/content_embedding/main.py) | 只将原配置的业务文本送入模型，必要时在兼容路径透传不透明句柄 | 不将清单、对象键、签名、媒体内容或 Telegram 数据作为模型输入。不为文件建向量 |
 | [data_storage 1.0.11](../base_components/data_storage/main.py) | 保留现有通用读写与导出。把新内部集合纳入受保护目标，检查[运行时存储入口](../csi-component-runtime/component_runtime/component_entry.py)和后端编译授权 | 普通 Mongo、ES、Redis 和文件输出不能绕过文件授权或导出句柄。仅经专门授权的业务导出可登记，不能向任意目录写文件 |
@@ -658,14 +666,14 @@ MongoDB 使用字段投影与 `_id` 或可用的 `(updated_at,_id)` 索引稳定
 | [snapshot](../base_components/snapshot) | 第一阶段仅扫描历史键。未来若重新启用，成功截图与 MHTML 各登记一次，允许单项缺失 | 不为迁移将它临时塞进生产组件列表。新发布须单独评估制品数与执行授权 |
 | [普通采集器](../csi-collectors)、[SDK 站点运行器](../base_components_sdk/csi_base_component_sdk/collector/main.py) | 现有 Article、Forum 原文和 X 媒体清单继续有效。新站点优先提供媒体 ID、角色、原名及可用来源。保留旧 manifest 能力 | 不强制重写所有站点，不给普通站点加通用 COS 或后端访问权。HTML 与独立附件同在时划分处理范围，避免二次下载 |
 
-**公共能力的提取顺序**　首轮保持两条既有上传路径，先统一描述、登记和回执。第二轮在 SDK 内提供可选的存储适配接口，复用内容摘要、对象定位、限额、去重与脱敏。站点认证、HTML 位置提取、HTTP 下载差异仍由相应组件处理。现有制品按独立包审核，避免从一个基础组件直接导入另一个组件的私有实现。避免让所有站点为未使用的文件能力加载新的依赖。
+**统一归档的职责分工**　采集器提供来源页和结构化字段，HTML 静态分析器只分析正文，媒体资源处理器统一负责下载、归档与按位置替换。SDK 2.20.1 构建 2 增加封面层摘要。使用新版制品验收清单冻结媒体处理范围，旧快照保持原有单层授权。
 
 ### 8.2 运行环境和发布约束
 
 1. 已发布 [SDK 2.20.1](../base_components_sdk/setup.py) 与运行镜像 `2.20.1-1`，保留上一套 `2.19.0-7`。七个基础组件使用精确依赖版本。[制品验证](../csi-component-runtime/component_runtime/artifacts.py)核对共享环境的版本、wheel 构建号和摘要。生产清单另核对运行锁、四个参与文件传递的制品和 HTML 与媒体的存储身份。
 2. 建议按 SDK 新增兼容接口安排新版本。优先发布新的兼容次版本，在升级分支验证所有精确依赖、历史重放和环境锁。仅修复打包问题时才考虑相同版本的新构建号。禁止覆盖已发布同版本包或只换文件不登记构建差异。若语义版本变化，须同步 SDK 版本声明、依赖、所有精确锁定的 manifest、组件版本和测试矩阵。
 3. 同步[运行镜像](../csi-component-runtime/Dockerfile)、[运行标签](../csi-component-runtime/.env.example)、[wheel 摘要](../csi-component-runtime/sdk.sha256)、[打包器](../csi-component-runtime/component_runtime/package_release.py)与 CI。审核与执行使用相同环境。环境摘要变化可能影响所有站点，即使采集逻辑未改也要逐一重验、按规则升版、审核和绑定，保留旧版本配套环境。
-4. [运行器](../csi-component-runtime/component_runtime/runtime.py)现有 `_MEDIA`、`_HTML` 对 COS 配置要求不同。`_VERIFY` 侧只需 ES 和 SDK 回执能力。不要给整个执行器组或所有采集器注入对象存储密钥。对象别名必须映射到同一实际存储，错误的端点或桶在试跑阶段阻断。
+4. [运行器](../csi-component-runtime/component_runtime/runtime.py)只向新版媒体处理器提供 COS，保留旧 HTML 制品原有的历史绑定。`_VERIFY` 侧只需 ES 和 SDK 回执能力。不要给整个执行器组或所有采集器注入对象存储密钥。对象别名必须映射到同一实际存储，错误的端点或桶在试跑阶段阻断。
 5. 当前生产预检要求 7 个基础组件、11 个生产站点，打包清单另含示例。P0–P5 不新增常驻生产组件。继续运行 `check-deployment` 与 [action_exit_audit --require-ready](../csi-back/scripts/action_exit_audit.py)。首次登记能力应有实际方法与协议探测，不能仅通过版本号推断。
 6. 新增依赖前遵循项目规则。首版优先复用已有 SDK、对象客户端和解析工具。图片探测、视频编码读取、缩略图生成缺依赖时留空并记录能力状态，后续独立评估，不能因可选探测失败阻塞文件目录上线。
 

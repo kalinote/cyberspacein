@@ -557,7 +557,7 @@ foreach ($name in 'html_analyze','data_verify_storage','data_storage') {
 
 | 组件 | 审核试跑内容 | 正式运行的附加绑定 |
 |---|---|---|
-| [HTML 静态分析](../base_components/html_analyze) | 加载 analyzer 子包，提取文本及清理 HTML，试跑禁用媒体本地化 | 普通分析无需对象存储。启用媒体本地化需完整配置第 14.5 节的四项 COS 必填变量 |
+| [HTML 静态分析](../base_components/html_analyze) | 加载 analyzer 子包，提取文本并净化 HTML | 1.0.13 起只需队列，媒体处理接在其后 |
 | [实体验证存储](../base_components/data_verify_storage) | 加载 validator 子包，使用普通值 documents 数组构造内存消息，执行原校验、分组与确认，模拟 Elasticsearch 批量写入 | ELASTICSEARCH_URL、ELASTICSEARCH_USERNAME、ELASTICSEARCH_PASSWORD。按实际索引设置 ELASTICSEARCH_VECTOR_DIMS |
 | [数据存储](../base_components/data_storage) | 使用内存消息和固定临时文件执行原写入、读回、内容比对及批量确认 | 默认仅 RabbitMQ。按需完整配置下列目标组，未配置目标在读写前拒绝 |
 
@@ -896,7 +896,7 @@ SDK 2.16.0 wheel SHA-256 为 `1DD59E9774D3E80E9BDDF44876DA6F82FC858F420385C90F7D
 | `uploads/`、`samples/`、`packages.json` | 按清单逐个导入 7 个普通组件和 11 个生产站点。`example_news` 仅为规则示例。审核必须由可信管理员完成 |
 | `bindings.example.json` | 5 个需要外部服务的组件按本次 ZIP 的 SHA-256 授权。模板不含业务凭证 |
 
-两个 Compose 项目独立构建和升级，部署在同一 Docker 主机，通过宿主机内网 IP 和发布端口通信，共用少数挂载目录。后端负责蓝图、计划、权限、版本启用、运行状态及统计。执行服务独立维护制品和共享环境。组件镜像随附 `csi_base_component_sdk-2.19.0-7-py3-none-any.whl`，摘要以交付包内 `sdk.sha256` 为准。镜像按 `telegram-requirements.txt` 单独安装并校验 Telegram 专用依赖，仅消息子进程加载。无需在后端或宿主机另装 SDK，不安装 Crawlab、Scrapy 或旧系统服务单元。
+两个 Compose 项目独立构建和升级，部署在同一 Docker 主机，通过宿主机内网 IP 和发布端口通信，共用少数挂载目录。后端负责蓝图、计划、权限、版本启用、运行状态及统计。执行服务独立维护制品和共享环境。当前组件镜像随附 `csi_base_component_sdk-2.20.1-2-py3-none-any.whl`，摘要以交付包内 `sdk.sha256` 为准。镜像按 `telegram-requirements.txt` 单独安装并校验 Telegram 专用依赖，仅消息子进程加载。无需在后端或宿主机另装 SDK，不安装 Crawlab、Scrapy 或旧系统服务单元。
 
 采集器源码和离线样本位于目录 csi-collectors/，旧爬虫工程已删除。站点按审核后的 ZIP 加载，无需在服务器上放置源码目录或启动常驻爬虫。`snapshot` 没有原组件目录映射，不在 7 个基础组件内。若实际库中另有自定义组件或站点，须先补齐并验证。
 
@@ -982,7 +982,7 @@ install -m 0600 -o 10002 -g 10001 bindings.example.json "$root/bindings/bindings
 | `API_V1_STR` | 默认 `/api/v1`。前缀以单个正斜线开始，与后端路由一致 |
 | `LOCAL_EXECUTOR_TOKEN` | 两套服务使用同一份独立随机值，推荐 32 随机字节转 64 位十六进制，至少 32 个非空白可打印 ASCII 字符。审核服务不接收 |
 | `LOCAL_COMPONENT_CATALOG`、`LOCAL_COMPONENT_INBOX` | Compose 自动设置。API 只读挂载 `/app/component-catalog`，读写挂载 `/app/component-inbox`。调度器从数据库读取生效记录，无需加载站点源码 |
-| `CSI_RUNTIME_TAG` | 组件项目必填，模板已填写 `2.19.0-7`（SDK 2.19.0，第 7 次修订构建）。Compose 用同一值设置两个服务的镜像标签，并传给 Dockerfile 选择本地 SDK wheel。须与随包版本及构建号完全一致。使用旧 `.env` 时检查此项，避免终端中的同名变量覆盖它 |
+| `CSI_RUNTIME_TAG` | 组件项目必填，模板已填写 `2.20.1-2`（SDK 2.20.1，第 2 次修订构建）。Compose 用同一值设置两个服务的镜像标签，并传给 Dockerfile 选择本地 SDK wheel。须与随包版本及构建号完全一致。使用旧 `.env` 时检查此项，避免终端中的同名变量覆盖它 |
 | `CSI_EXECUTOR_CAPACITY` | 仅组件项目设置，默认 `2`。单执行服务最多同时运行 1～32 个组件进程 |
 | `ACTION_SCHEDULER_POLL_SECONDS`、`ACTION_SCHEDULER_BATCH_SIZE`、`ACTION_SCHEDULER_LOCK_SECONDS`、`ACTION_SCHEDULER_HEARTBEAT_TTL_SECONDS` | 默认依次为 10、100、30、30。`ACTION_TIMEOUT_CHECK_INTERVAL_SECONDS` 默认 1 秒 |
 | `COLLECTOR_AI_MODEL_ID` | 可留空。启用 AI 时配置 `agent_models._id`，核对模型地址、密钥和模型名。AI 生成物仍经人工审核和离线试跑 |
@@ -1001,7 +1001,7 @@ install -m 0600 -o 10002 -g 10001 bindings.example.json "$root/bindings/bindings
 | 组件 | 附加值 |
 |---|---|
 | `media_processor` | `COS_ENDPOINT`、`COS_ACCESS_KEY`、`COS_SECRET_KEY`、`COS_BUCKET`。可选 `COS_REGION`、`COS_BASE_URL`、`DOWNLOAD_PROXY` |
-| `html_analyze` | 普通分析只需队列。启用媒体本地化时补齐上述四项 COS 必填值，可选超时及下载限制 |
+| `html_analyze` | 1.0.13 起仅绑定队列。正文媒体、独立封面与附件由 `media_processor` 1.0.12 起统一处理。旧制品的专用绑定只供历史快照使用 |
 | `content_embedding` | `ML_SERVICE_BASE_URL`，可选 `EMBEDDING_CONCURRENCY` |
 | `data_verify_storage` | `ELASTICSEARCH_URL`、`ELASTICSEARCH_USERNAME`、`ELASTICSEARCH_PASSWORD`。按索引设置 `ELASTICSEARCH_VECTOR_DIMS`，核对证书及 CA 路径在执行容器内可读，私有 CA 可放在 bindings 目录并引用 /etc/csi 下的路径 |
 | `data_storage` | 默认仅 RabbitMQ。按需加入下列完整目标组，不可只填部分键 |

@@ -6,9 +6,7 @@
     "config": {
         "clean_content": true,
         "safe_raw_content": true,
-        "media_localization": true,
-        "process_fields": "raw_content",
-        "base_url_field": "url"
+        "process_fields": "raw_content"
     },
     "inputs": {
         "dict_in": {

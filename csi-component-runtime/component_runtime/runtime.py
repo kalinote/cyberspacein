@@ -99,6 +99,8 @@ def service_bindings(release: dict) -> dict[str, str]:
         raise ValueError("无法读取组件服务绑定") from None
     values = bindings.get(release["sha256"]) if isinstance(bindings, dict) else None
     required, optional = _BINDINGS[release["component_id"]]
+    if release["component_id"] == _HTML and tuple(map(int, release.get("version", "0.0.0").split("."))) >= (1, 0, 13):
+        optional = set()
     if (
         not isinstance(values, dict)
         or (required | _QUEUE) - values.keys()
@@ -470,7 +472,9 @@ def main():
                 code = verified_release(root, release, lock)
                 if cid in _BINDINGS:
                     values = service_bindings(release)
-                    if args.file_profile and cid in {_HTML, _MEDIA}:
+                    if args.file_profile and (cid == _MEDIA or (
+                        cid == _HTML and tuple(map(int, release["version"].split("."))) < (1, 0, 13)
+                    )):
                         from csi_base_component_sdk.files import fingerprint
                         storage.add(fingerprint([values["COS_ENDPOINT"].rstrip("/"), values["COS_BUCKET"]]))
                     if args.file_profile and cid in {_HTML, _MEDIA, _EMBEDDING, _VERIFY}:
@@ -490,7 +494,7 @@ def main():
         if args.file_profile:
             from csi_base_component_sdk.backend_client import BackendClient
             from csi_base_component_sdk.context import ComponentContext
-            from csi_base_component_sdk.files import PROTOCOL, FileChannel
+            from csi_base_component_sdk.files import PROTOCOL, FileChannel, layer_signatures
             required = ["resolve", "register", "register_batch", "report_status", "prepare_references",
                         "commit_references", "receipts", "publish", "plan_object", "check_storage", "put_if_absent"]
             environments = {value["environment"] for value in profile.values()}
@@ -501,9 +505,15 @@ def main():
                 or not all(callable(getattr(FileChannel, name, None)) for name in required)
             ):
                 parser.error("文件 SDK 方法、存储或环境不一致。验收不可与外部探测合并执行")
+            unified = tuple(map(int, profile[_MEDIA]["version"].split("."))) >= (1, 0, 12)
+            if unified != (tuple(map(int, profile[_HTML]["version"].split("."))) >= (1, 0, 13)):
+                parser.error("HTML 分析和媒体处理制品必须使用同一套归档分工")
+            if unified and "cover" not in layer_signatures({"entity_type": "article", "cover_image": ""}):
+                parser.error("当前 SDK 缺少独立封面登记能力")
             print(json.dumps({
                 "protocol": PROTOCOL, "environment": environments.pop(), "binding": storage.pop(),
                 "components": {k: v["sha256"] for k, v in profile.items()},
+                **({"media_layers": ["attachments", "collected_html", "cover"]} if unified else {}),
             }, sort_keys=True))
             raise SystemExit(0)
         print("18 个生产制品、绑定、采集设置和导出目录检查通过，未连接业务队列")

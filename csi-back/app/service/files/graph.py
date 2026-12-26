@@ -16,6 +16,7 @@ EMBED = "69770a796d9534925bd9fa49"
 VERIFY = "69665f9d6d9534925bd9f910"
 STORAGE = "694a1a3c6d9534925bd9f70c"
 PRODUCERS = {HTML: "collected_html", MEDIA: "attachments"}
+MEDIA_SCOPES = {"process_html": "collected_html", "process_cover": "cover", "process_attachments": "attachments"}
 REGISTER = {"resolve", "register", "status"}
 COMMIT = {"prepare", "commit"}
 PROTECTED = {"files", "file_references", "file_sync_heads", "file_jobs"}
@@ -70,9 +71,28 @@ def freeze_files(nodes, edges, revision, *, debug=False):
         if mode == "required":
             raise ValueError("文件协议缺少当前运行环境的制品验收清单") from None
         return
+    # 历史清单和已冻结的行动仍按原来的单层权限运行。
+    unified = check.get("media_layers") == sorted(MEDIA_SCOPES.values())
+    layers = {}
+    for node in nodes:
+        cid = ids.get(node.id)
+        if cid == MEDIA and unified:
+            enabled = []
+            for option, layer in MEDIA_SCOPES.items():
+                flag = node.instance_config.get(option, True)
+                if isinstance(flag, dict):
+                    flag = flag.get("value", True)
+                if flag is True:
+                    enabled.append(layer)
+            if enabled:
+                layers[node.id] = enabled
+        elif cid in PRODUCERS and not unified:
+            layers[node.id] = [PRODUCERS[cid]]
     accepted = {}
     for key, config in configs.items():
         cid = ids[key]
+        if cid in PRODUCERS and key not in layers:
+            continue
         release = config.get("local_releases", {}).get(cid) or {}
         if (
             release.get("component_id") == cid and release.get("sha256")
@@ -98,7 +118,7 @@ def freeze_files(nodes, edges, revision, *, debug=False):
         if not changed:
             break
     for key, cid in ids.items():
-        if cid not in PRODUCERS or key not in accepted:
+        if key not in layers or key not in accepted:
             continue
         if key not in terminals and mode == "required":
             raise ValueError(f"文件生产节点 {key} 存在未接入回执的输出或混合导出支路")
@@ -108,7 +128,7 @@ def freeze_files(nodes, edges, revision, *, debug=False):
         raise ValueError("强制登记需要已核验的文件生产与最终存储链路")
     # 透传节点必须同时位于已验收的生产端下游和存储端上游。
     forwarding = set()
-    stack = [key for key in terminals if ids[key] in PRODUCERS]
+    stack = [key for key in terminals if key in layers]
     while stack:
         for edge in outgoing[stack.pop()]:
             if ids[edge.target] == EMBED and edge.target not in forwarding:
@@ -124,8 +144,9 @@ def freeze_files(nodes, edges, revision, *, debug=False):
         configs[key]["files"] = {
             "protocol": PROTOCOL, "mode": mode, "operations": sorted(ops),
             "component_id": cid, "node_id": key, "release": dict(release),
-            "layer": PRODUCERS.get(cid, ""), "upstream": sorted(upstream[key]),
-            "upstream_layers": sorted({PRODUCERS[ids[source]] for source in upstream[key]}),
+            "layer": PRODUCERS.get(cid, "") if not unified else "",
+            "layers": layers.get(key, []), "upstream": sorted(upstream[key]),
+            "upstream_layers": sorted({layer for source in upstream[key] for layer in layers[source]}),
             "terminals": sorted(terminals.get(key, ())), "forward": key in terminals and cid != VERIFY,
             "storage_aliases": [options.storage_id],
             "create_mode": options.create_mode if mode == "required" else "conditional",

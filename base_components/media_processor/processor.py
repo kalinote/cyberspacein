@@ -1,8 +1,10 @@
-"""独立处理结构化媒体清单，不解析 HTML 或平台原始数据。"""
+"""处理净化正文、独立封面和结构化附件，共用归档预算和 SDK 登记。"""
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import logging
 import math
 import os
 import re
@@ -10,15 +12,19 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
+from io import BytesIO
 from tempfile import SpooledTemporaryFile
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 import boto3
 import requests
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
-from csi_base_component_sdk.files import CONTROL, fingerprint
+from csi_base_component_sdk.files import CONTROL, FileProtocolError, fingerprint
+from html_media import BodyMedia, OutputMedia
+
+logger = logging.getLogger(__name__)
 
 
 class MediaError(Exception):
@@ -104,6 +110,17 @@ class MediaProcessor:
             raise ValueError(
                 "object_prefix 只能包含字母、数字、下划线、短横线和路径分隔符"
             )
+        self.enabled = set()
+        for option, layer in (("process_html", "collected_html"), ("process_cover", "cover"),
+                              ("process_attachments", "attachments")):
+            if not isinstance(config.get(option, True), bool):
+                raise ValueError(f"{option} 必须是布尔值")
+            if config.get(option, True):
+                self.enabled.add(layer)
+        self.base_field = config.get("base_url_field", "url")
+        if not isinstance(self.base_field, str):
+            raise ValueError("base_url_field 必须是字符串")
+        self.origins = ()
         self.client = None
         self.bucket = ""
         self.base_url = ""
@@ -136,76 +153,86 @@ class MediaProcessor:
             包含状态、归档信息或结构化错误的字典。
         """
         attempts = 0
+        inline = source_url.lower().startswith("data:")
         try:
             parsed = urlsplit(source_url)
-            if (
-                parsed.scheme not in ("http", "https")
-                or not parsed.hostname
-                or parsed.username
-                or parsed.password
+            if not inline and (
+                parsed.scheme not in ("http", "https") or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
             ):
                 raise ValueError
             parsed.port
         except ValueError:
-            error = MediaError(
-                "invalid_url", "媒体地址必须是无内嵌凭据的 HTTP 或 HTTPS 地址"
-            )
+            error = MediaError("invalid_url", "媒体地址必须是无内嵌凭据的 HTTP 或 HTTPS 地址")
         else:
-            error = None
             for attempts in range(1, self.max_retries + 2):
                 try:
                     self._check_budget(budget)
                     if parsed.path.lower().endswith((".m3u8", ".m3u", ".mpd")):
-                        raise MediaError(
-                            "unsupported_stream",
-                            "暂不支持 HLS/DASH 分片媒体，请提供媒体文件直链",
-                            status="skipped",
+                        raise MediaError("unsupported_stream", "暂不支持分片媒体，请提供文件直链", status="skipped")
+                    local = next((origin for origin in self.origins if source_url.startswith(origin + "/")), None)
+                    key = source_url[len(local) + 1:].split("?", 1)[0] if local else previous.get("storage_key")
+                    if local or (previous.get("status") == "stored" and isinstance(key, str)
+                                 and previous.get("stored_url") == f"{self.base_url}/{key}"):
+                        # 对已托管地址只检查对象头，避免将存储服务当成外部下载源。
+                        match = re.fullmatch(
+                            rf"(content_resource|{re.escape(self.prefix)})/(?:allocated/[0-9a-f]{{32}}/)?"
+                            r"(?:([0-9a-f]{2})/)?([0-9a-f]{64})(\.[A-Za-z0-9]{1,12})?", key,
                         )
-                    digest = previous.get("sha256", "")
-                    existing_key = (
-                        f"{self.prefix}/{digest[:2]}/{digest}"
-                        if isinstance(digest, str)
-                        else ""
-                    )
-                    recorded = previous.get("storage_key")
-                    if isinstance(recorded, str) and re.fullmatch(
-                        re.escape(self.prefix) + r"/allocated/[0-9a-f]{32}/" + re.escape(existing_key[len(self.prefix) + 1:]),
-                        recorded,
-                    ):
-                        existing_key = recorded
-                    if (
-                        previous.get("status") == "stored"
-                        and isinstance(digest, str)
-                        and re.fullmatch(r"[0-9a-f]{64}", digest)
-                        and previous.get("storage_key") == existing_key
-                        and previous.get("stored_url")
-                        == f"{self.base_url}/{existing_key}"
-                    ):
+                        valid = match and (
+                            (match[1] == "content_resource" and not match[2])
+                            or (match[1] == self.prefix and match[2] == match[3][:2] and not match[4])
+                        )
+                        if valid and (local or previous.get("sha256") == match[3]):
+                            try:
+                                meta = self.client.head_object(Bucket=self.bucket, Key=key)
+                            except ClientError as exc:
+                                if str(exc.response.get("Error", {}).get("Code")) not in ("404", "NoSuchKey", "NotFound"):
+                                    raise
+                                if local:
+                                    raise MediaError("missing_object", "原归档对象不存在") from None
+                            else:
+                                return {
+                                    "status": "stored", "stored_url": source_url if local else previous["stored_url"],
+                                    "sha256": match[3], "storage_key": key, "size": meta["ContentLength"],
+                                    "content_type": meta.get("ContentType", "application/octet-stream"),
+                                    "attempts": attempts, "error": None,
+                                }
+                        elif local:
+                            raise MediaError("unknown_key", "保留既有存储地址，等待文件库核验", status="skipped")
+                    if inline:
+                        header, _, raw = source_url.partition(",")
+                        if not re.fullmatch(r"data:image/(?:png|jpe?g|gif|webp|avif)(?:;charset=[\w-]+)?;base64", header, re.I):
+                            raise MediaError("invalid_inline", "只支持内联位图", status="skipped")
+                        encoded = "".join(raw.split())
+                        if len(encoded) > 4 * ((self.size_limit + 2) // 3):
+                            raise MediaError("size_limit", "内联图片超过单文件限制")
                         try:
-                            metadata = self.client.head_object(
-                                Bucket=self.bucket, Key=existing_key
-                            )
-                        except ClientError as exc:
-                            if str(exc.response.get("Error", {}).get("Code")) not in (
-                                "404",
-                                "NoSuchKey",
-                                "NotFound",
-                            ):
-                                raise
-                        else:
-                            return {
-                                "status": "stored",
-                                "stored_url": previous["stored_url"],
-                                "sha256": digest,
-                                "storage_key": existing_key,
-                                "size": metadata["ContentLength"],
-                                "content_type": metadata.get(
-                                    "ContentType", "application/octet-stream"
-                                ),
-                                "attempts": attempts,
-                                "error": None,
-                            }
-                    result = self._download_and_upload(source_url, referer, budget)
+                            value = base64.b64decode(encoded, altchars=b"-_", validate=True)
+                        except ValueError:
+                            raise MediaError("invalid_inline", "内联图片编码无效") from None
+                        size = len(value)
+                        if not size or size > self.size_limit:
+                            raise MediaError("size_limit", "内联图片为空或超过单文件限制")
+                        mime = header[5:].split(";")[0].lower()
+                        valid = (
+                            (mime == "image/png" and value.startswith(b"\x89PNG\r\n\x1a\n"))
+                            or (mime in ("image/jpeg", "image/jpg") and value.startswith(b"\xff\xd8\xff"))
+                            or (mime == "image/gif" and value.startswith((b"GIF87a", b"GIF89a")))
+                            or (mime == "image/webp" and value.startswith(b"RIFF") and value[8:12] == b"WEBP")
+                            or (mime == "image/avif" and value[4:12] in (b"ftypavif", b"ftypavis"))
+                        )
+                        if not valid:
+                            raise MediaError("invalid_inline", "内联图片与声明的格式不符")
+                        with budget["lock"]:
+                            budget["downloaded"] += size
+                            budget["inline"] += size
+                            if budget["downloaded"] > self.total_size_limit or budget["inline"] > 100 * 1024**2:
+                                raise MediaError("total_size_limit", "内联图片累计大小超过限制")
+                        result = self._store(source_url, budget, BytesIO(value), size, hashlib.sha256(value).hexdigest(),
+                                             mime, value[:1024])
+                    else:
+                        result = self._download_and_upload(source_url, referer, budget)
                     result.update(status="stored", attempts=attempts, error=None)
                     return result
                 except MediaError as exc:
@@ -349,24 +376,53 @@ class MediaProcessor:
                 )
             if sniff.startswith((b"<!doctype html", b"<html", b"<head", b"<body")):
                 raise MediaError("html_response", "媒体地址返回了 HTML 页面")
-            file_hash = digest.hexdigest()
+            return self._store(source_url, budget, content, size, digest.hexdigest(), content_type, prefix)
+
+    def _store(self, source_url, budget, content, size, file_hash, content_type, prefix):
+        """为同条记录内相同字节只申请一次上传，复用原有两类摘要键。
+
+        Args:
+            source_url: 唯一化后的来源地址。
+            budget: 实体共享的预算、登记通道和已归档结果。
+            content: 已完成大小与摘要检查的可定位字节流。
+            size: 正文字节数。
+            file_hash: 文件的 SHA-256。
+            content_type: 下载或内联资源的媒体类型。
+            prefix: 用于兼容旧正文对象扩展名的开头字节。
+        """
+        with budget["lock"]:
+            lock = budget["locks"].setdefault(file_hash, threading.Lock())
+        with lock:
+            if file_hash in budget["stored"]:
+                return dict(budget["stored"][file_hash])
+            layer = budget["layers"][source_url]
             key = f"{self.prefix}/{file_hash[:2]}/{file_hash}"
+            if layer in ("collected_html", "cover") and self.prefix == "media_resource":
+                ext = next((fmt for fmt in ("jpeg", "jpg", "png", "gif", "webp", "svg", "mp4", "webm", "ogg", "mp3", "wav")
+                            if fmt in content_type), "")
+                if not ext:
+                    ext = next((fmt for magic, fmt in ((b"\xff\xd8", "jpg"), (b"\x89PNG", "png"), (b"GIF", "gif"))
+                                if prefix.startswith(magic)), "")
+                    if prefix.startswith(b"RIFF") and prefix[8:12] == b"WEBP":
+                        ext = "webp"
+                suffix = ".jpg" if ext == "jpeg" else "." + ext if ext else ""
+                key = f"content_resource/{file_hash}{suffix}"
             self._check_budget(budget)
             channel = budget.get("files")
             reuse = False
             if channel:
                 plan, reuse = channel.plan_object(
-                    budget["owner"], "attachments", key, size, file_hash, content_type, source=source_url
+                    budget["owner"], layer, key, size, file_hash, content_type, source=source_url
                 )
                 key = plan["key"]
                 with budget["lock"]:
-                    budget["objects"][source_url] = plan
+                    budget["objects"][key] = (layer, plan)
                 self._check_budget(budget)
             write = not reuse
             if write and not (channel and channel.create_mode == "reserved"):
                 try:
                     existing = self.client.head_object(Bucket=self.bucket, Key=key)
-                    if channel and channel.required and existing["ContentLength"] != size:
+                    if existing["ContentLength"] != size:
                         raise MediaError("size_mismatch", "已有对象长度不一致")
                     write = False
                 except ClientError as exc:
@@ -382,62 +438,83 @@ class MediaProcessor:
                         Bucket=self.bucket, Key=key, Body=content, ContentLength=size,
                         ContentType=content_type or "application/octet-stream",
                     )
-            return {
+            result = {
                 "stored_url": f"{self.base_url}/{key}",
                 "storage_key": key,
                 "sha256": file_hash,
                 "size": size,
                 "content_type": content_type or "application/octet-stream",
             }
+            budget["stored"][file_hash] = result
+            return dict(result)
 
     def process(self, data: dict, heartbeat: Callable[[], None], *, files=None, forward=False) -> dict:
-        """处理一条业务数据，仅更新媒体清单、文件地址及媒体统计。
+        """按实体实际保存的字段归档媒体，原文及不参与处理的字段原样保留。
 
         Args:
-            data: 业务对象；优先读取 media_resources，否则读取 files_urls。
+            data: 业务实体，结构化媒体清单优先于兼容地址数组。
             heartbeat: 在主线程维持 SDK 心跳并检查取消的回调。
             files: 可选的文件登记通道。
-            forward: 仅在安全的队列投递链中传递清单。
-
-        Returns:
-            保留原业务字段并附带媒体处理结果的新对象。
-
-        Raises:
-            ValueError: 输入契约或存储配置无效，或严格模式下存在未归档媒体。
+            forward: 仅在受控队列投递链中传递清单。
         """
         heartbeat()
         if not isinstance(data, dict):
             raise ValueError("输入数据必须是 JSON 对象")
-        if data.get("schema") == "csi.messaging.v1":
+        kind = data.get("entity_type")
+        if data.get("schema") == "csi.messaging.v1" or kind == "message":
             raise ValueError("消息批次不能使用通用 HTTP 媒体处理")
-        resources = data.get("media_resources")
-        if resources is None:
-            resources = data.get("files_urls")
-        if resources is None:
-            resources = []
-        if not isinstance(resources, list):
+        output = dict(data)
+        output.pop(CONTROL, None)
+        allowed = {
+            "article": {"collected_html", "cover"}, "forum": {"collected_html", "attachments"},
+            "post": {"cover", "attachments"},
+        }
+        scopes = self.enabled & allowed.get(kind, self.enabled)
+        html = data.get("safe_raw_content") if "collected_html" in scopes else None
+        cover = data.get("cover_image") if "cover" in scopes else None
+        if (html is not None and not isinstance(html, str)) or (cover is not None and not isinstance(cover, str)):
+            raise ValueError("正文和封面地址必须是字符串")
+        body = BodyMedia(html) if html and "<" in html else None
+        attachments = data.get("media_resources")
+        if attachments is None:
+            attachments = data.get("files_urls")
+        if "attachments" not in scopes:
+            attachments = None
+        if attachments is not None and not isinstance(attachments, list):
             raise ValueError("media_resources 或 files_urls 必须是数组")
-        entries = []
-        unique = {}
-        for resource in resources:
-            entry = (
-                {"source_url": resource}
-                if isinstance(resource, str)
-                else deepcopy(resource)
-            )
+        entries, sources = [], []
+        if cover and cover.strip():
+            sources.append(("cover", cover, {}))
+        if body:
+            sources.extend(("collected_html", url, {}) for url in body.urls)
+        for resource in attachments or []:
+            entry = {"source_url": resource} if isinstance(resource, str) else deepcopy(resource)
             if isinstance(entry, dict) and not entry.get("source_url") and (entry.get("media_id") or entry.get("file_name")):
                 entries.append({**entry, "status": "skipped", "attempts": 0, "error": {"code": "metadata_only"}})
                 continue
-            if (
-                not isinstance(entry, dict)
-                or not isinstance(entry.get("source_url"), str)
-                or not entry["source_url"].strip()
-            ):
+            if not isinstance(entry, dict) or not isinstance(entry.get("source_url"), str) or not entry["source_url"].strip():
                 raise ValueError("媒体项必须是地址字符串或带非空 source_url 的对象")
             entry["source_url"] = entry["source_url"].strip()
             entries.append(entry)
-            if entry["source_url"] not in unique or entry.get("status") == "stored":
-                unique[entry["source_url"]] = entry
+            sources.append(("attachments", entry["source_url"], entry))
+
+        referer = data.get(self.base_field)
+        if not isinstance(referer, str) or not referer.startswith(("http://", "https://")):
+            referer = None
+        unique, layers, aliases = {}, {}, {}
+        for layer, raw, entry in sources:
+            url = raw.strip()
+            try:
+                if url and not url.startswith("#"):
+                    if url.startswith("//") and not referer:
+                        url = "https:" + url
+                    url = urldefrag(urljoin(referer or "", url)).url
+            except ValueError:
+                pass
+            aliases[raw] = url
+            if url not in unique or entry.get("status") == "stored":
+                unique[url] = entry
+            layers.setdefault(url, layer)
         if unique and self.client is None:
             settings = {
                 name: os.getenv(name)
@@ -456,6 +533,7 @@ class MediaProcessor:
                 os.getenv("COS_BASE_URL")
                 or f"{settings['COS_ENDPOINT'].rstrip('/')}/{self.bucket}"
             ).rstrip("/")
+            self.origins = (self.base_url, f"{settings['COS_ENDPOINT'].rstrip('/')}/{self.bucket}")
             self.client = boto3.client(
                 "s3",
                 endpoint_url=settings["COS_ENDPOINT"],
@@ -471,25 +549,22 @@ class MediaProcessor:
                 ),
             )
         budget = {
-            "deadline": time.monotonic() + self.timeout,
-            "downloaded": 0,
-            "lock": threading.Lock(),
+            "deadline": time.monotonic() + self.timeout, "downloaded": 0, "inline": 0,
+            "lock": threading.Lock(), "locks": {}, "stored": {}, "objects": {}, "layers": layers,
         }
-        channel = files if getattr(files, "enabled", False) is True else None
+        channel = files if getattr(files, "enabled", False) is True and kind in allowed else None
         if channel and unique and not channel.check_storage(os.getenv("COS_ENDPOINT"), self.bucket):
             channel = None
-        if channel and data.get("entity_type") in ("post", "forum"):
-            budget.update(files=channel, owner=data, objects={})
-        referer = data.get("url")
-        if not isinstance(referer, str) or not referer.startswith(
-            ("http://", "https://")
-        ):
-            referer = None
+        if channel:
+            budget.update(files=channel, owner=data)
+        inline_count = 0
         results = {}
         pending = {}
         try:
             for index, (source_url, previous) in enumerate(unique.items()):
-                if index >= self.max_resources:
+                inline = source_url.lower().startswith("data:")
+                inline_count += int(inline)
+                if index >= self.max_resources or (inline and inline_count > 50):
                     results[source_url] = {
                         "status": "skipped",
                         "stored_url": None,
@@ -521,63 +596,85 @@ class MediaProcessor:
             for future in pending:
                 future.cancel()
             raise
+        resolved = {raw: results[url] for raw, url in aliases.items()}
+        mapping = {raw: result["stored_url"] for raw, result in resolved.items() if result.get("stored_url")}
+        if body:
+            output["safe_raw_content"] = body.replace(mapping)
+        if cover in mapping:
+            output["cover_image"] = mapping[cover]
         processed = [
-            {**entry, **results[entry["source_url"]]} if entry.get("source_url") else entry for entry in entries
+            {**entry, **resolved[entry["source_url"]]} if entry.get("source_url") else entry for entry in entries
         ]
-        counts = {
-            state: sum(item["status"] == state for item in processed)
-            for state in ("stored", "failed", "skipped")
-        }
-        status = (
-            "empty"
-            if not processed
-            else "complete"
-            if counts["stored"] == len(processed)
-            else "partial"
-            if counts["stored"]
-            else "failed"
-        )
-        output = {
-            **data,
-            "media_resources": processed,
-            "files_urls": list(
-                dict.fromkeys(
-                    item.get("stored_url") or item["source_url"] for item in processed if item.get("stored_url") or item.get("source_url")
-                )
-            ),
-            "media_summary": {"status": status, "total": len(processed), **counts},
-        }
-        if channel and budget.get("files") and channel.required and resources == [] and (
-            data.get("media_resources") is None and data.get("files_urls") is None
-        ):
-            # 上游没有提供媒体位置时，不交付清空文件层的声明。
-            output.pop("media_resources", None)
-            output.pop("files_urls", None)
-        if channel and budget.get("files") and (data.get("media_resources") is not None or data.get("files_urls") is not None):
+        if attachments is not None or (kind not in allowed and "attachments" in scopes):
+            if kind != "forum":
+                output["media_resources"] = processed
+            output["files_urls"] = list(dict.fromkeys(
+                item.get("stored_url") or item["source_url"] for item in processed if item.get("source_url")
+            ))
+        all_items = processed + [resolved[raw] for layer, raw, _ in sources if layer != "attachments"]
+        counts = {state: sum(item["status"] == state for item in all_items) for state in ("stored", "failed", "skipped")}
+        status = ("empty" if not all_items else "complete" if counts["stored"] == len(all_items)
+                  else "partial" if counts["stored"] else "failed")
+        output["media_summary"] = {"status": status, "total": len(all_items), **counts}
+        if self.failure_policy == "fail" and (counts["failed"] or counts["skipped"]):
+            raise ValueError(
+                f"媒体归档未全部完成：成功 {counts['stored']}，失败 {counts['failed']}，跳过 {counts['skipped']}"
+            )
+        if not channel:
+            return output
+
+        def describe(layer, raw, result):
+            """用实际对象生成引用，跨层复用只确认已存在的对象，不能复用另一层的上传意图。"""
+            if result.get("status") != "stored":
+                facts = {"status": result["status"] if raw else "metadata_only"}
+            else:
+                key = result["storage_key"]
+                owner, plan = budget["objects"].get(key, (None, None))
+                facts = plan if owner == layer else {
+                    "storage_alias": channel.storage_aliases[0], "existing": True, "key": key,
+                    "size": result["size"], "sha256": result["sha256"],
+                }
+            return {**facts, "source_hash": fingerprint(raw or result.get("media_id") or result.get("file_name"))}
+
+        mirrored = set()
+        if html is not None:
+            records = {
+                mapping.get(raw, raw): describe(layer, raw, resolved[raw])
+                for layer, raw, _ in sources if layer == "collected_html"
+            }
+            positions = OutputMedia(records)
+            try:
+                positions.feed(output["safe_raw_content"])
+                positions.close()
+                mirrored = positions.addresses
+                channel.publish(output, "collected_html", positions.items, forward=forward)
+            except (ValueError, AssertionError, FileProtocolError):
+                if channel.required:
+                    raise FileProtocolError("正文文件登记失败，未确认输入") from None
+                logger.warning("正文文件旁路登记失败，保留正文并等待补扫")
+            heartbeat()
+        if cover is not None:
+            report = [dict(describe("cover", cover, resolved[cover]), role="cover")] if cover.strip() else []
+            channel.publish(output, "cover", report, forward=forward)
+            heartbeat()
+        if attachments is not None:
             report = []
+            seen = set()
             for entry in processed:
-                url = entry.get("source_url")
-                if entry["status"] == "stored":
-                    facts = budget["objects"].get(url) or {
-                        "storage_alias": channel.storage_aliases[0], "existing": True,
-                        "key": entry["storage_key"], "size": entry["size"], "sha256": entry["sha256"],
-                    }
-                else:
-                    facts = {"status": entry["status"] if url else "metadata_only"}
-                record = {**facts, "source_hash": fingerprint(url or entry.get("media_id") or entry.get("file_name"))}
+                raw = entry.get("source_url")
+                if kind == "forum":
+                    # 论坛最终只保留去重的 files_urls，正文已经覆盖的位置由正文层登记。
+                    target = entry.get("stored_url") or raw
+                    if not target or target in mirrored or target in seen:
+                        continue
+                    seen.add(target)
+                record = describe("attachments", raw, entry)
                 if re.fullmatch(r"[A-Za-z0-9_-]{1,48}", str(entry.get("role") or "")):
                     record["role"] = str(entry["role"])
                 report.append(record)
             channel.publish(output, "attachments", report, forward=forward)
             heartbeat()
-        if not forward or not channel or not channel.forward:
-            output.pop(CONTROL, None)
-        if self.failure_policy == "fail" and (counts["failed"] or counts["skipped"]):
-            raise ValueError(
-                f"媒体归档未全部完成：成功 {counts['stored']}，失败 {counts['failed']}，跳过 {counts['skipped']}"
-            )
         return output
-
 
     def close(self) -> None:
         """停止待执行任务并释放本组件持有的线程和存储连接。"""

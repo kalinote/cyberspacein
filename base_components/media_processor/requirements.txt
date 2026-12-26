@@ -1,4 +1,5 @@
 csi-base-component-sdk>=2.7.0
 requests
+beautifulsoup4
 boto3
 python-dotenv>=1.0.0

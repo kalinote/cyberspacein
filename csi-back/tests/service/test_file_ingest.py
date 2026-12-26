@@ -102,6 +102,27 @@ def test_freeze_per_release_and_branch(release):
         graph.freeze_files(nodes, edges, "legacy")
 
 
+def test_unified_scope_freezes_only_media(release):
+    """新版 HTML 只做分析，文件权限、范围开关和最终回执取自媒体节点。"""
+    path = Path(release.config.sdk_release_file)
+    profile = json.loads(path.read_text(encoding="utf-8"))
+    profile["media_layers"] = sorted(graph.MEDIA_SCOPES.values())
+    path.write_text(json.dumps(profile), encoding="utf-8")
+    nodes, edges = chain()
+    html = deepcopy(nodes[0])
+    html.id, html.definition_id = "html", graph.HTML
+    config = html.execution.config["component"]
+    config.update(component_ids=[graph.HTML], execution_backends={graph.HTML: LOCAL_BACKEND},
+                  local_releases={graph.HTML: {"component_id": graph.HTML, "environment": "stable",
+                                               "sha256": digest(graph.HTML)}})
+    nodes[0].instance_config = {"process_cover": {"value": False}, "process_attachments": False}
+    graph.freeze_files([html, *nodes], [SimpleNamespace(source="html", target="produce", data_type="reference"),
+                                       *edges], "selected")
+    assert "files" not in config
+    assert nodes[0].execution.config["component"]["files"]["layers"] == ["collected_html"]
+    assert nodes[2].execution.config["component"]["files"]["upstream_layers"] == ["collected_html"]
+
+
 @pytest.fixture
 async def pipeline(db, setup, release, request):
     """在双端真实协议实现之间仅替换传输、对象存储和 ES。
@@ -127,7 +148,12 @@ async def pipeline(db, setup, release, request):
 
     es.mget = versioned
     nodes, edges = chain()
-    if getattr(request, "param", None) == "shadow":
+    if getattr(request, "param", None) in ("unified", "unified_shadow"):
+        path = Path(release.config.sdk_release_file)
+        profile = json.loads(path.read_text(encoding="utf-8"))
+        profile["media_layers"] = sorted(graph.MEDIA_SCOPES.values())
+        path.write_text(json.dumps(profile), encoding="utf-8")
+    if getattr(request, "param", None) in ("shadow", "unified_shadow"):
         release.config.sdk_mode = "shadow"
         release.config.sdk_revisions = "*"
         graph.freeze_files(nodes, edges, None)
@@ -208,6 +234,38 @@ async def media(pipeline, *, owner="m", parts=2):
     tokens = row.pop("_csi_files")["manifests"]
     assert len(tokens) == 1 and tokens[0]["count"] == parts
     return row, tokens
+
+
+@pytest.mark.parametrize("pipeline", ["unified", "unified_shadow"], indirect=True)
+async def test_unified_body_and_cover_receipt(db, pipeline):
+    """正文与封面共享一个历史格式的对象，最终登记两个引用且上传意图不跨层复用。"""
+    channel = pipeline.produce
+    raw = pipeline.storage.raw
+    sha = sha256(raw).hexdigest()
+    key = f"content_resource/{sha}.png"
+    url = "https://file.test/old/" + key
+    row = {"entity_type": "article", "uuid": "new-article", "safe_raw_content": f'<img src="{url}">', "cover_image": url}
+    info, reuse = await asyncio.to_thread(channel.plan_object, row, "cover", key, len(raw), sha, "image/png")
+    assert not reuse
+    pipeline.storage.objects[key] = raw
+    copied = {k: v for k, v in info.items() if k != "intent_id"}
+    await asyncio.to_thread(channel.publish, row, "collected_html", [{**copied, "existing": True}], forward=True)
+    await asyncio.to_thread(channel.publish, row, "cover", [info], forward=True)
+    tokens = row.pop("_csi_files")["manifests"]
+    assert [item["layer"] for item in tokens] == ["collected_html", "cover"]
+    if channel.required:
+        missing = await asyncio.to_thread(pipeline.store.prepare_references, [SDK["describe_entity"](row, tokens[:1])])
+        assert missing[0]["status"] == "conflict"
+    prepare = await asyncio.to_thread(pipeline.store.prepare_references, [SDK["describe_entity"](row, tokens)])
+    assert prepare[0]["status"] == "prepared"
+    pipeline.es.rows["article"]["new-article"] = row
+    ack = {"receipt_id": prepare[0]["receipt_id"], "seq_no": 1, "primary_term": 1}
+    result = await asyncio.to_thread(pipeline.store.commit_references, [ack])
+    assert result[0]["status"] == "committed"
+    refs = await db.file_references.find({"file_id": {"$ne": None}}).to_list(None)
+    assert sorted(r["layer"] for r in refs) == ["collected_html", "cover"]
+    assert len({r["file_id"] for r in refs}) == 1
+    assert await db.files.count_documents({}) == 1
 
 
 @pytest.mark.parametrize("pipeline", ["shadow", "required"], indirect=True)

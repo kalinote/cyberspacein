@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Hash = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,96}$")]
-LayerName = Literal["collected_html", "attachments"]
+LayerName = Literal["collected_html", "cover", "attachments"]
 EntityKind = Literal["article", "forum", "post"]
 
 

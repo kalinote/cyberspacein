@@ -65,6 +65,8 @@ def layer_signatures(document: dict) -> dict:
     layers = {}
     if kind in ("article", "forum") and document.get("safe_raw_content") is not None:
         layers["collected_html"] = fingerprint(document["safe_raw_content"])
+    if kind in ("article", "post") and document.get("cover_image") is not None:
+        layers["cover"] = fingerprint(document["cover_image"])
     if kind in ("post", "forum"):
         primary = "media_resources" if kind == "post" and document.get("media_resources") is not None else "files_urls"
         if document.get(primary) is not None:
