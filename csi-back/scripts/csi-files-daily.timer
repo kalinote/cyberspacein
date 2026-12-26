@@ -1,0 +1,10 @@
+[Unit]
+Description=CSI 每日核对存储清单、文件和引用
+
+[Timer]
+OnCalendar=*-*-* 02:20:00 Asia/Shanghai
+Persistent=true
+Unit=csi-files@daily.service
+
+[Install]
+WantedBy=timers.target

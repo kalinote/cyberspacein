@@ -45,7 +45,7 @@ def freeze_files(nodes, edges, revision, *, debug=False):
                 raise ValueError("通用存储节点不能访问文件库内部集合")
         if len(components) == 1 and components[0] in {*PRODUCERS, EMBED, VERIFY}:
             configs[node.id], ids[node.id] = config, components[0]
-    if not configs or debug or not revision:
+    if not configs or debug:
         return
     try:
         binding = policy()
@@ -56,7 +56,8 @@ def freeze_files(nodes, edges, revision, *, debug=False):
     options = binding.config
     mode = options.sdk_mode
     selected = {value.strip() for value in options.sdk_revisions.split(",") if value.strip()}
-    if mode == "off" or (revision not in selected and not (mode == "shadow" and "*" in selected)):
+    # 常规蓝图执行没有修订号。只有全量非阻塞登记允许它们领取同样经过制品核验的能力。
+    if mode == "off" or not ((revision and revision in selected) or (mode == "shadow" and "*" in selected)):
         return
     try:
         check = json.loads(Path(options.sdk_release_file).read_text(encoding="utf-8"))
@@ -105,11 +106,19 @@ def freeze_files(nodes, edges, revision, *, debug=False):
             upstream[target].add(key)
     if mode == "required" and not upstream:
         raise ValueError("强制登记需要已核验的文件生产与最终存储链路")
+    # 透传节点必须同时位于已验收的生产端下游和存储端上游。
+    forwarding = set()
+    stack = [key for key in terminals if ids[key] in PRODUCERS]
+    while stack:
+        for edge in outgoing[stack.pop()]:
+            if ids[edge.target] == EMBED and edge.target not in forwarding:
+                forwarding.add(edge.target)
+                stack.append(edge.target)
     for key, release in accepted.items():
         cid = ids[key]
         if cid == VERIFY and not upstream[key]:
             continue
-        if cid == EMBED and key not in terminals:
+        if cid == EMBED and key not in forwarding:
             continue
         ops = (REGISTER if cid in PRODUCERS else COMMIT) | {"receipts"} if cid != EMBED else set()
         configs[key]["files"] = {

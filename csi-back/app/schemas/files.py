@@ -20,6 +20,7 @@ class FileQuery(FileRequest):
     """文件和引用共享的受限筛选，时间采用左闭右开区间。"""
 
     name: str = Field(default="", max_length=160)
+    is_orphan: bool | None = None
     sha256: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
     file_type: Literal["image", "video", "audio", "document", "archive", "snapshot", "other"] | None = None
     mime_type: str | None = Field(default=None, max_length=120)

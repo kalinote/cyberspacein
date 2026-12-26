@@ -13,6 +13,7 @@ COPY pyproject.toml ./
 COPY app ./app
 COPY scripts/action_exit_audit.py scripts/analysis_migration.py scripts/file_catalog.py ./scripts/
 RUN pip install --no-cache-dir .
+RUN python -m venv --system-site-packages --without-pip /opt/csi-files/.venv
 RUN python -c "import runpy; runpy.run_path('app/service/nanobot/utils/tokenizer.py')['get_token_encoder']()"
 
 EXPOSE 8080

@@ -3,6 +3,7 @@
     <img v-if="url" :src="url" alt="" />
     <el-icon v-else><component :is="kindIcons[kind] || 'Files'" /></el-icon>
     <span v-if="kind === 'video' && url" class="play"><el-icon><VideoPlay /></el-icon></span>
+    <span v-if="item.file?.is_orphan" class="orphan" title="尚无生效的业务引用">游离</span>
   </span>
 </template>
 
@@ -47,5 +48,7 @@ watch([visible, endpoint], async ([shown, id], _, cleanup) => {
 .kind-image { background: #eaf3fc; color: #588fd1; }
 .kind-audio { background: #ecf9f4; color: #32977c; }
 .kind-document { background: #fff2ec; color: #d57b4b; }
+.orphan { position: absolute; right: 5px; bottom: 5px; padding: 2px 6px; border-radius: 5px; color: #854205; background: #fff1c6; box-shadow: 0 0 0 1px #ce850f4d, 0 1px 4px #172b4726; font: 600 12px/16px sans-serif; }
+.file-rows .orphan { right: 2px; bottom: 2px; font-size: 10px; line-height: 13px; padding: 1px 3px; }
 .play { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; color: white; background: #0f172a66; position: absolute; }
 </style>

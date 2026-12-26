@@ -1,0 +1,10 @@
+[Unit]
+Description=CSI 文件库巡检 %i
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/workspace/csi-back
+ExecStart=/usr/bin/docker compose run -T --rm --no-deps --pull never -e FILES_SCAN_MODE=apply -e FILES_PAGE_LIMIT=1000 csi-back-api /opt/csi-files/.venv/bin/python -B -X utf8 -m scripts.file_catalog %i --database csi_db --mode apply
+TimeoutStartSec=8h

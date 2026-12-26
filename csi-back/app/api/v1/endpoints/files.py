@@ -73,6 +73,7 @@ async def capabilities(user=Depends(get_current_user)):
             "enabled": True,
             "upload": current.policy.upload_enabled and current.allowed(UPLOAD),
             "maintenance": current.allowed(MAINTAIN),
+            "orphans": current.can_review_orphans,
             "owners": current.kinds,
             "reading": read_options(current),
             "control": current.allowed(MAINTAIN)

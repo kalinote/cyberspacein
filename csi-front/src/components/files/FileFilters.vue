@@ -1,9 +1,13 @@
 <template>
   <form class="file-filters" @submit.prevent="$emit('apply', { ...form })">
-    <label>来源<select v-model="form.owner_type"><option value="">所有来源</option>
+    <label v-if="orphans && !references">关联状态<select v-model="form.is_orphan"
+      @change="form.is_orphan === true && Object.assign(form, { owner_type: '', role: '', platform: '' })">
+      <option value="">全部文件</option><option :value="true">仅游离文件</option><option :value="false">仅已关联文件</option>
+    </select></label>
+    <label>来源<select v-model="form.owner_type" :disabled="form.is_orphan === true"><option value="">所有来源</option>
       <option v-for="owner in owners" :key="owner" :value="owner">{{ sourceKinds[owner] }}</option>
     </select></label>
-    <label>用途<select v-model="form.role"><option value="">所有用途</option>
+    <label>用途<select v-model="form.role" :disabled="form.is_orphan === true"><option value="">所有用途</option>
       <option v-for="(label, key) in roles" :key="key" :value="key">{{ label }}</option>
     </select></label>
     <label v-if="references">归档状态<select v-model="form.archive_status"><option value="">全部状态</option>
@@ -12,7 +16,7 @@
     <label v-else>对象状态<select v-model="form.status"><option value="">全部状态</option>
       <option v-for="(label, key) in fileLabels" :key="key" :value="key">{{ label }}</option>
     </select></label>
-    <label>平台<input v-model="form.platform" maxlength="120" placeholder="平台全名" /></label>
+    <label>平台<input v-model="form.platform" :disabled="form.is_orphan === true" maxlength="120" placeholder="平台全名" /></label>
     <label>最小大小（MiB）<input v-model="form.size_min" type="number" step="any" min="0" placeholder="不限" /></label>
     <label>最大大小（MiB）<input v-model="form.size_max" type="number" step="any" min="0" placeholder="不限" /></label>
     <label>登记开始日期<input type="date" v-model="form.start" /></label>
@@ -28,7 +32,7 @@
       </div>
     </details>
     <footer>
-      <el-button native-type="button" @click="form = { file_type: filters.file_type }">重置条件</el-button>
+      <el-button native-type="button" @click="form = { file_type: filters.file_type, is_orphan: '' }">重置条件</el-button>
       <el-button type="primary" native-type="submit">应用筛选</el-button>
     </footer>
   </form>
@@ -36,9 +40,9 @@
 <script setup>
 import { ref } from 'vue'
 import { roles, fileLabels, archiveLabels, sourceKinds } from '@/utils/files'
-const props = defineProps({ filters: Object, owners: Array, references: Boolean })
+const props = defineProps({ filters: Object, owners: Array, references: Boolean, orphans: Boolean })
 defineEmits(['apply'])
-const form = ref({ ...props.filters })
+const form = ref({ is_orphan: '', ...props.filters })
 </script>
 <style scoped>
 .file-filters, details div { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 15px; color: #475569; font-size: 13px; }

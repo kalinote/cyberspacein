@@ -1,7 +1,7 @@
 """对象目录、引用组和受代次保护的发布点。"""
 
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 import re
 from uuid import uuid4
@@ -24,6 +24,7 @@ FILE_TYPES = {
 SCHEMA = "catalog:v1"
 INDEXES = {
     "files": [
+        IndexModel([("is_orphan", 1), ("_id", 1)], partialFilterExpression={"is_orphan": True}),
         IndexModel(
             [("locator", 1)], unique=True, partialFilterExpression={"current": True}, name="current_locator"
         ),
@@ -193,6 +194,7 @@ async def observe(db, policy: Policy, obj: dict, run: str, *, manual=False) -> d
     initial = {
         "_id": uuid4().hex,
         **doc,
+        "is_orphan": False,
         "sha256": None,
         "created_at": now,
         "metadata": {},
@@ -375,6 +377,44 @@ async def stage(
         "last_seen_run": run,
         "updated_at": now,
     }, counts
+
+
+async def active_counts(db, ids):
+    """统计全部来源中仍与生效指针一致的引用，忽略待发布和已撤回的组。"""
+    pipeline = [
+        {"$match": {"file_id": {"$in": list(ids)}}},
+        {"$lookup": {"from": "file_sync_heads", "localField": "owner_key", "foreignField": "_id", "as": "head"}},
+        {"$unwind": "$head"},
+        {"$match": {"$expr": {"$eq": ["$set_id", "$head.set_id"]}}},
+        {"$group": {"_id": "$file_id", "count": {"$sum": 1}}},
+    ]
+    return {row["_id"]: row["count"] async for row in db.file_references.aggregate(pipeline)}
+
+
+async def mark_orphans(db, files, counts, now):
+    """只标记受管原件，给新上传留出入库时间；再次关联后清除标记。
+
+    Args:
+        db: 目录库。
+        files: 已限制存储范围的文件编号和记录。
+        counts: 包含全部来源和层的有效引用计数。
+        now: 本轮对账时间。
+    """
+    changes = {True: [], False: []}
+    for key, row in files.items():
+        if row["policy_domain"] != "legacy" or not row["current"]:
+            continue
+        stale = row["created_at"].replace(tzinfo=timezone.utc) <= now - timedelta(minutes=15)
+        orphan = key not in counts and stale and row["status"] == "available"
+        if row.get("is_orphan") != orphan:
+            changes[orphan].append(key)
+    for value, ids in changes.items():
+        if ids:
+            where = {"_id": {"$in": ids}, "current": True, "policy_domain": "legacy"}
+            if value:
+                where["status"] = "available"
+            await db.files.update_many(where, {"$set": {"is_orphan": value}})
+    return sum(map(len, changes.values()))
 
 
 async def publish(db, candidate: dict, previous: dict | None) -> str:

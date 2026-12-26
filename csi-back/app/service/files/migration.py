@@ -10,7 +10,9 @@ from botocore.exceptions import ClientError
 from elasticsearch import NotFoundError
 from pymongo import ReturnDocument
 
-from .catalog import ensure_indexes, object_fields, observe, publish, stage, withdraw
+from .catalog import (
+    active_counts, address, ensure_indexes, mark_orphans, object_fields, observe, publish, same_object, stage, withdraw,
+)
 from .extract import source_layers
 from .plans import RESTORABLE, Plan, signature
 from .policy import ES_TYPES, MONGO_TYPES, RULE, Policy, digest
@@ -381,21 +383,10 @@ class Scanner:
         """双向核对当前组、受管实体和物理对象。候选孤立项不会触发删除。"""
         if self.plan.scope == "objects":
             files = {r["_id"]: r for r in rows}
-            pipeline = [
-                {"$match": {"file_id": {"$in": list(files)}}},
-                {
-                    "$lookup": {
-                        "from": "file_sync_heads",
-                        "localField": "owner_key",
-                        "foreignField": "_id",
-                        "as": "head",
-                    }
-                },
-                {"$unwind": "$head"},
-                {"$match": {"$expr": {"$eq": ["$set_id", "$head.set_id"]}}},
-                {"$group": {"_id": "$file_id", "count": {"$sum": 1}}},
-            ]
-            totals = {r["_id"]: r["count"] async for r in self.db.file_references.aggregate(pipeline)}
+            totals = await active_counts(self.db, files)
+            if self.write:
+                await self.fence()
+                counts["flags_changed"] += await mark_orphans(self.db, files, totals, datetime.now(timezone.utc))
             for key, row in files.items():
                 counts["bytes"] += row["size"]
                 counts[row["status"]] += 1
@@ -403,7 +394,8 @@ class Scanner:
                 if key not in totals:
                     counts["unassigned_candidate"] += 1
                     counts["unassigned_bytes"] += row["size"]
-                    await self.issue(key, "unassigned_candidate")
+                    if self.doc.get("operator") != "periodic":
+                        await self.issue(key, "unassigned_candidate")
             for field in ("sha256", "sha256_candidate"):
                 hashes = {row.get(field) for row in rows if row.get(field)}
                 if not hashes:
@@ -428,7 +420,8 @@ class Scanner:
                         counts["duplicate_groups_" + field] += 1
                         counts["duplicate_objects_" + field] += group["count"]
                         counts["duplicate_bytes_" + field] += (group["count"] - 1) * group["_id"]["size"]
-                        await self.issue(group["_id"], "duplicate_" + field)
+                        if self.doc.get("operator") != "periodic":
+                            await self.issue(group["_id"], "duplicate_" + field)
             return
         heads = {
             r["_id"]: r
@@ -526,6 +519,11 @@ class Scanner:
                 if outcome not in ("verified", "metadata_checked"):
                     await self.issue(row["_id"], outcome)
         else:
+            known = {}
+            if self.doc.get("operator") == "periodic":
+                keys = [address(self.policy, obj["Key"]) for obj in rows]
+                async for doc in self.db.files.find({"current": True, "locator": {"$in": keys}, "status": "available"}):
+                    known[doc["storage"]["key"]] = doc
             for obj in rows:
                 if self.write and monotonic() >= self.renew_at:
                     await self.fence()
@@ -533,6 +531,12 @@ class Scanner:
                     counts["directory"] += 1
                     continue
                 try:
+                    if obj["Key"] in known and same_object(known[obj["Key"]], obj) and not known[obj["Key"]].get("missing_runs"):
+                        counts["unchanged"] += 1
+                        counts["objects"] += 1
+                        counts["bytes"] += obj["Size"]
+                        counts["available"] += 1
+                        continue
                     result = (
                         await observe(self.db, self.policy, obj, self.run)
                         if self.write

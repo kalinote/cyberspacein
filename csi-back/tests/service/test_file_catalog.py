@@ -41,6 +41,7 @@ from app.service.files.catalog import (
 from app.service.files.maintenance import FileAlertSource, summary
 from app.service.files.migration import Scanner, control, enqueue
 from app.service.files.plans import Plan, inspect_scope, signature
+from app.service.files.periodic import periodic
 from app.service.files.policy import FileSettings, Policy
 from app.service.files.reader import CATALOG, DOWNLOAD, PREVIEW, Reader
 from app.service.files.storage import BLOCK, checked_get, verify_object
@@ -191,6 +192,10 @@ class Source:
         }
         self.index_id = "index-A"
         self.drift = False
+
+    async def get_mapping(self, index):
+        fields = {key: {"type": "date"} for key in ("update_at", "crawled_at", "edit_at")}
+        return {index: {"mappings": {"properties": fields}}}
 
     async def get_settings(self, index, name):
         return {index: {"settings": {"index": {"uuid": self.index_id}}}}
@@ -438,6 +443,63 @@ async def test_publish_replay_revert_and_reconcile(db, setup):
     assert (await db.file_sync_heads.find_one({"layer": "collected_html"}))[
         "last_seen_run"
     ] == later["id"]
+    assert not storage.puts and not storage.reads
+
+
+async def test_periodic_and_orphan_visibility(db, setup, policy):
+    """增量窗口重叠、清单幂等，游离权限按全部生效指针复核。"""
+    es, storage, run = setup
+    es.rows.update(message={}, forum={})
+    await run("inventory", prefix="content_resource/")
+    key = "content_resource/" + "a" * 64 + ".png"
+    storage.objects[key] = storage.raw
+    for scope in es.rows:
+        await run("references", scope=scope)
+    first = await periodic(db, es, storage, policy, daily=True)
+    assert first["inventory:content_resource/"]["unchanged"] == 1
+    assert not await db.files.count_documents({"is_orphan": True})
+    await db.files.update_many({}, {"$set": {"created_at": datetime.now(timezone.utc) - timedelta(hours=1)}})
+    second = await periodic(db, es, storage, policy, daily=True)
+    assert second["objects:content_resource/"]["flags_changed"] == 1
+    orphan = await db.files.find_one({"is_orphan": True})
+    uid = orphan["_id"]
+    admin = Reader(db, es, policy, SimpleNamespace(id="a", is_system=True), [])
+    viewer = Reader(db, es, policy, SimpleNamespace(id="b", is_system=False), [CATALOG, PREVIEW])
+    assert (await admin.detail(uid))["reference_count"] == 0
+    assert (await admin.access(uid, "thumbnail"))[1]["_id"] == uid
+    with pytest.raises(NotFoundException):
+        await admin.access(uid, "download")
+    with pytest.raises(NotFoundException):
+        await viewer.detail(uid)
+    with pytest.raises(NotFoundException):
+        await viewer.access(uid, "preview")
+    token = safe_mode.set(True)
+    try:
+        assert not (await admin.search(FileQuery(is_orphan=True), grouped=True))["items"]
+    finally:
+        safe_mode.reset(token)
+    page = await admin.search(FileQuery(limit=1), grouped=True)
+    next_page = await admin.search(FileQuery(limit=1, cursor=page["cursor"]), grouped=True)
+    assert page["cursor"] and not next_page["cursor"]
+    assert {x["file"]["is_orphan"] for x in page["items"] + next_page["items"]} == {True, False}
+    assert not (await admin.search(FileQuery(is_orphan=True, owner_type="article"), grouped=True))["items"]
+    es.rows["article"]["a"]["cover_image"] = "https://file.test/old/" + key
+    await run("references", scope="article")
+    assert not (await admin.search(FileQuery(is_orphan=True), grouped=True))["items"]
+    with pytest.raises(NotFoundException):
+        await admin.access(uid, "thumbnail")
+    es.index_id = "production"
+    with pytest.raises(ValueError, match="不可晚于"):
+        await periodic(db, es, storage, policy, daily=False, bootstrap=datetime.now(timezone.utc))
+    for initial in (datetime.now(timezone.utc) - timedelta(days=1), None):
+        result = await periodic(db, es, storage, policy, daily=False, bootstrap=initial)
+        assert result["article"]["unchanged"] == 2
+    assert not (await db.files.find_one({"_id": uid}))["is_orphan"]
+    windows = await db.file_jobs.find({"plan.scope": "article", "plan.start": {"$ne": None}}).sort("created_at", 1).to_list(3)
+    assert len(windows) == 2 and windows[1]["plan"]["start"] < windows[0]["plan"]["end"]
+    es.index_id = "changed"
+    with pytest.raises(ValueError, match="身份变更"):
+        await periodic(db, es, storage, policy, daily=False, bootstrap=datetime.now(timezone.utc) - timedelta(days=2))
     assert not storage.puts and not storage.reads
 
 

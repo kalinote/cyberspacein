@@ -8,7 +8,7 @@ from app.schemas.files import FileQuery
 from app.service.auth.service import get_user_permissions
 from app.service.message import MEDIA, visible_chats
 
-from .catalog import file_type
+from .catalog import active_counts, file_type
 from .extract import title_for
 from .policy import ES_TYPES, PUBLIC_TYPES, Policy
 from .previews import preview_id
@@ -38,6 +38,7 @@ def describe_file(doc: dict, ref: dict) -> dict:
     meta = doc.get("metadata") or {}
     return {
         "id": doc["_id"],
+        "is_orphan": ref["owner_type"] == "orphan",
         "name": source["name"],
         "size": doc["size"],
         "file_type": kind,
@@ -385,18 +386,84 @@ class Reader:
             if objects is not None:
                 await objects.close()
 
+    @property
+    def can_review_orphans(self):
+        """没有业务来源可以核对权限，仅允许关闭安全模式的系统管理员复核。"""
+        return self.user.is_system and not safe_mode.get()
+
+    async def orphans(self, query: FileQuery, file_id=None):
+        """只生成临时展示信息，不写入虚构的业务引用。
+
+        Args:
+            query: 文件属性筛选，来源限定不能匹配游离文件。
+            file_id: 详情或预览请求指定的单一原件。
+        """
+        if not self.can_review_orphans or any((
+            query.owner_type, query.owner_id, query.role, query.platform, query.layer, query.archive_status,
+        )):
+            return
+        where = {
+            "current": True, "policy_domain": "legacy", "is_orphan": True, "status": "available",
+            "storage.storage_id": self.policy.config.storage_id, "storage.bucket": self.policy.bucket,
+            "_id": file_id or {"$gt": query.cursor or ""},
+        }
+        if query.start or query.end:
+            where["created_at"] = {k: v for k, v in (("$gte", query.start), ("$lt", query.end)) if v}
+        if query.sha256:
+            where["$or"] = [{key: query.sha256.lower()} for key in ("sha256", "sha256_candidate")]
+        if query.status and query.status != "available":
+            return
+        cursor = self.db.files.find(where).sort("_id", 1).batch_size(64)
+        try:
+            while batch := await cursor.to_list(64):
+                # 定时标记与新发布之间存在时间差，列表和每次读取均复查全部来源。
+                linked = await active_counts(self.db, [doc["_id"] for doc in batch])
+                for doc in batch:
+                    if doc["_id"] in linked:
+                        continue
+                    try:
+                        object_args(doc, self.policy)
+                    except ValueError:
+                        continue
+                    name = f"游离文件 · {doc['_id'][:12]}"
+                    if query.name and not name.casefold().startswith(query.name.casefold()):
+                        continue
+                    ref = {
+                        "_id": doc["_id"], "owner_type": "orphan", "owner_id": "", "layer": "", "role": "",
+                        "field": "", "slot": "", "position": 0, "platform": "", "archive_status": "archived",
+                        "error": "", "created_at": doc["created_at"],
+                        "source": {"name": name, "type": doc["file_type"], "size": doc["size"]},
+                    }
+                    item = self.present(ref, doc, {})
+                    if match_file(query, item["file"], ref):
+                        item["actions"] = [a for a in item["actions"] if a != "download"]
+                        yield item, ref, doc
+        finally:
+            await cursor.close()
+
     async def search(self, query: FileQuery, *, grouped=False, file_id=None):
         """只使用最后一个可见对象或引用的随机标识继续翻页。"""
         visible = self.visible(query, grouped=grouped, file_id=file_id)
+        loose = self.orphans(query)
         items, cursor = [], None
         try:
-            async for item in visible:
+            linked = await anext(visible, None) if query.is_orphan is not True else None
+            entry = await anext(loose, None) if grouped and not file_id and query.is_orphan is not False else None
+            while linked or entry:
                 if len(items) == query.limit:
                     cursor = items[-1]["file" if grouped else "reference"]["id"]
                     break
-                items.append(item)
+                if entry and (not linked or entry[0]["file"]["id"] < linked["file"]["id"]):
+                    items.append(entry[0])
+                    entry = await anext(loose, None)
+                else:
+                    items.append(linked)
+                    if entry and entry[0]["file"]["id"] == linked["file"]["id"]:
+                        entry = await anext(loose, None)
+                    linked = await anext(visible, None)
         finally:
             await visible.aclose()
+            await loose.aclose()
         if not file_id:
             await self.attach_posters(items)
         return {"items": items, "has_more": cursor is not None, "cursor": cursor}
@@ -411,6 +478,8 @@ class Reader:
                 ref = item["reference"]
                 records.add((ref["owner_type"], ref["owner_id"]))
         if not first:
+            async for item, _, _ in self.orphans(FileQuery(), file_id):
+                return {**item, "reference_count": 0, "owner_count": 0}
             raise NotFoundException(UNAVAILABLE)
         await self.attach_posters([first])
         return {**first, "reference_count": count, "owner_count": len(records)}
@@ -418,6 +487,10 @@ class Reader:
     async def access(self, ref_id, purpose):
         """每次重新验证引用、版本、用途和权限，原始对象键永远留在服务端。"""
         rows = await self.db.file_references.find({"_id": ref_id}).to_list(1)
+        if not rows and purpose in {"thumbnail", "preview"}:
+            async for item, ref, doc in self.orphans(FileQuery(), ref_id):
+                if purpose in item["actions"]:
+                    return ref, doc
         entries = await self.authorized(rows)
         if not entries:
             raise NotFoundException(UNAVAILABLE)

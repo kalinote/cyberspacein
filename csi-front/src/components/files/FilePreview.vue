@@ -18,6 +18,7 @@
       </button>
     </section>
     <span v-if="source && kind === 'document'" class="first-page">仅预览第一页</span>
+    <span v-if="item.file.is_orphan && (!source || isPicture)" class="orphan">游离文件</span>
     <button v-if="source && isPicture" type="button" class="zoom" @click="zoom = !zoom">
       <el-icon><component :is="zoom ? 'ZoomOut' : 'ZoomIn'" /></el-icon>{{ zoom ? '适应窗口' : '原始大小' }}
     </button>
@@ -101,6 +102,8 @@ onBeforeUnmount(() => {
 .first-page { position: absolute; top: 12px; left: 12px; border-radius: 6px; padding: 4px 10px; font-size: 12px; background: #0f172acc; pointer-events: none; }
 .preview-stage { min-width: 0; min-height: 0; flex: 1; position: relative; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); place-items: center; background: #152135; color: white; overflow: hidden; }
 .preview-stage.mobile { background: #080e18; }
+.orphan { position: absolute; right: 14px; bottom: 14px; padding: 4px 8px; font-size: 12px; border-radius: 6px; color: #854205; background: #fff1c6; pointer-events: none; }
+.orphan + button.zoom { right: auto; left: 14px; }
 .picture { width: 100%; height: 100%; cursor: zoom-in; overflow: auto; }
 .picture img { width: 100%; height: 100%; object-fit: contain; }
 .zoom .picture { cursor: zoom-out; }

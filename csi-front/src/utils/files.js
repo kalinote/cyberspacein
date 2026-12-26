@@ -63,6 +63,7 @@ export function sourcePath(ref) {
  */
 export function fileQuery(filters, term) {
   const values = {}
+  if (typeof filters.is_orphan === 'boolean') values.is_orphan = filters.is_orphan
   for (const key of ['file_type', 'owner_type', 'role', 'archive_status', 'status', 'platform', 'mime_type']) {
     if (filters[key]?.trim()) values[key] = filters[key].trim()
   }

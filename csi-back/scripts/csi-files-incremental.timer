@@ -1,0 +1,10 @@
+[Unit]
+Description=CSI 每十五分钟补偿文件登记和增量巡检
+
+[Timer]
+OnCalendar=*-*-* *:00,15,30,45:00
+Persistent=true
+Unit=csi-files@incremental.service
+
+[Install]
+WantedBy=timers.target

@@ -9,6 +9,7 @@
       </div>
       <dl>
         <dt>文件状态</dt><dd>{{ fileLabels[file.status] }}</dd>
+        <template v-if="file.is_orphan"><dt>关联状态</dt><dd>游离文件</dd></template>
         <dt>文件格式</dt><dd>{{ file.mime_type || file.extension || '未知' }}</dd>
         <template v-if="file.metadata.width && file.metadata.height">
           <dt>分辨率</dt><dd>{{ file.metadata.width }} × {{ file.metadata.height }}</dd>
@@ -43,6 +44,7 @@
     </template>
     <template v-else>
       <p class="info-cap">可见引用 · {{ item.reference_count }} 处</p>
+      <p v-if="file.is_orphan">当前没有生效的业务引用。原文件已保留。</p>
       <article v-for="{reference: ref} in sources" :key="ref.id">
         <div class="meta"><b>{{ sourceKinds[ref.owner_type] }}</b><span>{{ roles[ref.role] || ref.role }}</span>
           <span>{{ ref.platform }}</span></div>

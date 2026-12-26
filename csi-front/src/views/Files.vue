@@ -75,7 +75,8 @@
               <FileThumb v-if="active" :item="item" />
               <span class="caption">
                 <strong :title="fileName(item)">{{ fileName(item) }}</strong>
-                <small>{{ sourceKinds[item.reference.owner_type] }} · {{ roles[item.reference.role] || '文件' }}</small>
+                <small v-if="item.file?.is_orphan">暂无业务引用</small>
+                <small v-else>{{ sourceKinds[item.reference.owner_type] }} · {{ roles[item.reference.role] || '文件' }}</small>
               </span>
               <span class="type-size">
                 <span v-if="item.file">{{ fileKinds[item.file.file_type] || '其他' }} · </span>
@@ -133,7 +134,7 @@
     </template>
     <component :is="isMobile ? MobileSheet : ElDialog" v-model="panelOpen" :title="panelTitle" width="520px"
       append-to-body destroy-on-close class="file-modal">
-      <FileFilters v-if="panel === 'filter'" :owners="caps.owners" :filters="filters" :references="view === 'refs'" @apply="apply" />
+      <FileFilters v-if="panel === 'filter'" :owners="caps.owners" :orphans="caps.orphans" :filters="filters" :references="view === 'refs'" @apply="apply" />
       <FileUploads v-if="panel === 'upload'" :mobile="isMobile" @changed="fetchPage(false)" @open="inspect" />
       <FileInfo v-if="panel === 'info' && detail" :item="detail" :tab="infoTab" @references="infoTab = 'references'" />
       <div v-if="panel === 'reference' && loose" class="loose">
@@ -398,7 +399,7 @@ watch(fileId, async id => {
 })
 watch(view, () => {
   if (active.value && route.name === 'files' && !loadingCaps.value) {
-    const { status, archive_status, ...rest } = filters.value
+    const { status, archive_status, is_orphan, ...rest } = filters.value
     filters.value = rest
     fetchPage()
   }

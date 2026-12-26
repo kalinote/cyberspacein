@@ -56,6 +56,27 @@ def release(tmp_path, policy, monkeypatch):
     return policy
 
 
+@pytest.mark.parametrize("revision", [None, "any-revision"])
+def test_global_registration(release, revision):
+    """普通行动和修订均可登记，调试、混用环境和无授权的强制模式不参与。"""
+    release.config.sdk_revisions = "*"
+    nodes, edges = chain()
+    config = nodes[0].execution.config["component"]
+    graph.freeze_files(nodes, edges, revision)
+    assert "files" not in config
+    release.config.sdk_mode = "shadow"
+    graph.freeze_files(nodes, edges, revision, debug=True)
+    assert "files" not in config
+    graph.freeze_files(nodes, edges, revision)
+    assert config["files"]["forward"]
+    assert nodes[-1].execution.config["component"]["files"]["upstream"] == ["produce"]
+    nodes, edges = chain()
+    config = nodes[0].execution.config["component"]
+    config["local_releases"][graph.MEDIA]["sha256"] = "a" * 64
+    graph.freeze_files(nodes, edges, revision)
+    assert all("files" not in n.execution.config["component"] for n in nodes)
+
+
 def test_freeze_per_release_and_branch(release):
     """旧图和调试不分配权限，混合出边禁止流转，失配制品不能强制启用。"""
     nodes, edges = chain()
@@ -82,13 +103,14 @@ def test_freeze_per_release_and_branch(release):
 
 
 @pytest.fixture
-async def pipeline(db, setup, release):
+async def pipeline(db, setup, release, request):
     """在双端真实协议实现之间仅替换传输、对象存储和 ES。
 
     Args:
         db: 每个测试独占本机隔离数据库。
         setup: 只允许内存读写的存储和索引。
         release: 显式绑定的测试制品及环境。
+        request: 可选择生产全量登记或指定修订的强制确认方式。
     """
     await ensure_indexes(db)
     es, storage, _ = setup
@@ -105,7 +127,12 @@ async def pipeline(db, setup, release):
 
     es.mget = versioned
     nodes, edges = chain()
-    graph.freeze_files(nodes, edges, "selected")
+    if getattr(request, "param", None) == "shadow":
+        release.config.sdk_mode = "shadow"
+        release.config.sdk_revisions = "*"
+        graph.freeze_files(nodes, edges, None)
+    else:
+        graph.freeze_files(nodes, edges, "selected")
     state = SimpleNamespace(es=es, storage=storage, nodes=nodes, calls=[])
     loop = asyncio.get_running_loop()
     for node in nodes:
@@ -183,6 +210,7 @@ async def media(pipeline, *, owner="m", parts=2):
     return row, tokens
 
 
+@pytest.mark.parametrize("pipeline", ["shadow", "required"], indirect=True)
 async def test_full_receipt_replay_and_no_body_disclosure(db, pipeline):
     """先落持久回执，确认时复查 ES，重投不能多写业务行或生成重复引用。"""
     row, tokens = await media(pipeline)

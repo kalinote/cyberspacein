@@ -215,6 +215,7 @@ async def derive(db, client, policy, args):
             now = datetime.now(timezone.utc)
             asset = {
                 **object_fields(policy, current, manual=True), "source_id": doc["_id"], "policy_domain": "derived",
+                "is_orphan": False,
                 "sha256": checksum, "detected_mime": "image/jpeg", "verification_status": "verified",
                 "recipe": RECIPE, "origin": "derived", "created_at": now, "updated_at": now,
                 "observed_at": now, "verified_at": now,
